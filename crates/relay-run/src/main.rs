@@ -1,6 +1,7 @@
 mod lock;
 mod log_writer;
 mod spawn;
+mod timeout;
 
 fn main() {
     eprintln!("relay-run: not implemented yet");
@@ -40,6 +41,37 @@ mod spawn_tests {
         let body = std::fs::read_to_string(&log).unwrap();
         assert!(body.contains("hello world"));
         assert!(body.contains("a warning"));
+    }
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::spawn::*;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    fn fixture_sh() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/fake-claude/fake-claude.sh")
+    }
+
+    #[tokio::test]
+    async fn timeout_produces_124() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("run.log");
+        let mut env = std::collections::BTreeMap::new();
+        env.insert("FAKE_CLAUDE_SLEEP".into(), "10".into());
+
+        let outcome = spawn_and_stream(SpawnSpec {
+            program: fixture_sh(),
+            args: vec![],
+            cwd: None,
+            env,
+            log_path: log,
+            timeout: Duration::from_millis(300),
+        }).await.unwrap();
+        assert!(outcome.timed_out);
+        assert_eq!(outcome.exit_code, 124);
     }
 }
 
