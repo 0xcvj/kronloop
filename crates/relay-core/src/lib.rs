@@ -4,6 +4,7 @@ pub mod errors;
 
 pub use errors::{CoreError, CoreResult};
 
+pub mod cron;
 pub mod job;
 pub mod run;
 
@@ -32,5 +33,27 @@ mod tests {
         let s = serde_json::to_string(&j).unwrap();
         let j2: job::Job = serde_json::from_str(&s).unwrap();
         assert_eq!(j, j2);
+    }
+
+    #[test]
+    fn cron_parses_valid_five_field() {
+        assert!(cron::validate_expression("47 9 * * *").is_ok());
+        assert!(cron::validate_expression("0 0 1 1 0").is_ok());
+    }
+
+    #[test]
+    fn cron_rejects_subminute_like_garbage() {
+        assert!(cron::validate_expression("not a cron").is_err());
+        assert!(cron::validate_expression("").is_err());
+        assert!(cron::validate_expression("* * *").is_err());
+    }
+
+    #[test]
+    fn cron_next_fire_from_fixed_instant() {
+        use chrono::{TimeZone, Utc};
+        let anchor = Utc.with_ymd_and_hms(2026, 4, 24, 8, 0, 0).unwrap();
+        let next = cron::next_fire_after("30 9 * * *", anchor).unwrap();
+        let expected = Utc.with_ymd_and_hms(2026, 4, 24, 9, 30, 0).unwrap();
+        assert_eq!(next, expected);
     }
 }
