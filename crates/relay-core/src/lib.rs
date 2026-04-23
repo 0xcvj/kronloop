@@ -131,4 +131,34 @@ mod tests {
         assert!(matches!(err, CoreError::DuplicateName(_)));
         std::env::remove_var("RELAY_DATA_DIR");
     }
+
+    #[tokio::test]
+    async fn repo_run_lifecycle() {
+        let repo = db::Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("RELAY_DATA_DIR", tmp.path());
+        let dirs = paths::Dirs::resolve().unwrap();
+        dirs.ensure().unwrap();
+
+        let job = repo.create_job(&dirs, job::NewJob {
+            name: "r".into(), cron: "* * * * *".into(), prompt_body: "x".into(),
+            enabled: true, model: None, cwd: None, allowed_tools: None,
+            mcp: None, env: None, timeout_sec: None,
+        }).await.unwrap();
+
+        let run = repo.start_run(&dirs, &job.id, run::Trigger::Manual).await.unwrap();
+        assert!(run.ended_at.is_none());
+        assert!(run.exit_code.is_none());
+
+        repo.finish_run(&run.id, 0, 1234, false, None, None).await.unwrap();
+        let done = repo.get_run(&run.id).await.unwrap();
+        assert_eq!(done.exit_code, Some(0));
+        assert_eq!(done.duration_ms, Some(1234));
+
+        let rows = repo.list_runs(run::RunFilters {
+            job_id: Some(job.id.clone()), ..Default::default()
+        }).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        std::env::remove_var("RELAY_DATA_DIR");
+    }
 }

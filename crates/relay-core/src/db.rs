@@ -1,6 +1,7 @@
 use crate::errors::{CoreError, CoreResult};
 use crate::job::{Job, JobPatch, NewJob};
 use crate::paths::Dirs;
+use crate::run::{HeatmapDay, Run, RunFilters, Trigger};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use sqlx::ConnectOptions;
 use std::path::Path;
@@ -161,10 +162,8 @@ impl Repo {
         let env = patch.env.unwrap_or(current.env.clone());
         let timeout_sec = patch.timeout_sec.unwrap_or(current.timeout_sec);
 
-        if name != current.name {
-            if self.get_job_by_name(&name).await?.is_some() {
-                return Err(CoreError::DuplicateName(name));
-            }
+        if name != current.name && self.get_job_by_name(&name).await?.is_some() {
+            return Err(CoreError::DuplicateName(name));
         }
 
         let mut tx = self.pool.begin().await?;
@@ -209,5 +208,125 @@ impl Repo {
             std::fs::rename(src, dst)?;
         }
         Ok(())
+    }
+
+    pub async fn start_run(
+        &self,
+        dirs: &Dirs,
+        job_id: &str,
+        trigger: Trigger,
+    ) -> CoreResult<Run> {
+        let id = uuid::Uuid::now_v7().to_string();
+        let started = chrono::Utc::now().timestamp_millis();
+        let log_path = dirs.log_path(&id);
+        let trigger_str = match trigger {
+            Trigger::Scheduled => "scheduled",
+            Trigger::Manual => "manual",
+        };
+        sqlx::query(
+            "INSERT INTO runs (id, job_id, trigger, started_at, log_path, timed_out) \
+             VALUES (?1,?2,?3,?4,?5,0)",
+        )
+        .bind(&id)
+        .bind(job_id)
+        .bind(trigger_str)
+        .bind(started)
+        .bind(log_path.to_string_lossy().to_string())
+        .execute(&self.pool)
+        .await?;
+        self.get_run(&id).await
+    }
+
+    pub async fn finish_run(
+        &self,
+        run_id: &str,
+        exit_code: i32,
+        duration_ms: i64,
+        timed_out: bool,
+        tokens_in: Option<i64>,
+        tokens_out: Option<i64>,
+    ) -> CoreResult<()> {
+        let ended = chrono::Utc::now().timestamp_millis();
+        sqlx::query(
+            "UPDATE runs SET ended_at=?1, exit_code=?2, duration_ms=?3, \
+             timed_out=?4, tokens_in=?5, tokens_out=?6 WHERE id=?7",
+        )
+        .bind(ended)
+        .bind(exit_code)
+        .bind(duration_ms)
+        .bind(timed_out as i64)
+        .bind(tokens_in)
+        .bind(tokens_out)
+        .bind(run_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn get_run(&self, id: &str) -> CoreResult<Run> {
+        let row: Option<Run> = sqlx::query_as::<_, Run>(
+            "SELECT id, job_id, trigger, started_at, ended_at, exit_code, \
+             duration_ms, tokens_in, tokens_out, \
+             CAST(timed_out AS BOOLEAN) AS timed_out, log_path FROM runs WHERE id = ?1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.ok_or_else(|| CoreError::RunNotFound(id.into()))
+    }
+
+    pub async fn list_runs(&self, f: RunFilters) -> CoreResult<Vec<Run>> {
+        let mut sql = String::from(
+            "SELECT id, job_id, trigger, started_at, ended_at, exit_code, \
+             duration_ms, tokens_in, tokens_out, CAST(timed_out AS BOOLEAN) AS timed_out, \
+             log_path FROM runs WHERE 1=1",
+        );
+        if let Some(j) = &f.job_id {
+            sql.push_str(&format!(" AND job_id = '{}'", j.replace('\'', "''")));
+        }
+        if let Some(s) = f.since {
+            sql.push_str(&format!(" AND started_at >= {s}"));
+        }
+        if let Some(u) = f.until {
+            sql.push_str(&format!(" AND started_at <= {u}"));
+        }
+        if f.only_failed {
+            sql.push_str(" AND exit_code IS NOT NULL AND exit_code != 0");
+        }
+        sql.push_str(&format!(
+            " ORDER BY started_at DESC LIMIT {} OFFSET {}",
+            f.limit.clamp(1, 1000),
+            f.offset.max(0)
+        ));
+        let rows: Vec<Run> = sqlx::query_as::<_, Run>(&sql).fetch_all(&self.pool).await?;
+        Ok(rows)
+    }
+
+    pub async fn heatmap(&self, days: i64) -> CoreResult<Vec<HeatmapDay>> {
+        let since = chrono::Utc::now().timestamp_millis() - days * 86_400_000;
+        let rows: Vec<HeatmapDay> = sqlx::query_as::<_, HeatmapDay>(
+            "SELECT strftime('%Y-%m-%d', started_at/1000, 'unixepoch') AS day, \
+             COUNT(*) AS total, \
+             SUM(CASE WHEN exit_code != 0 THEN 1 ELSE 0 END) AS failures \
+             FROM runs WHERE started_at >= ?1 \
+             GROUP BY day ORDER BY day DESC",
+        )
+        .bind(since)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
+    pub async fn reap_orphan_runs(&self, older_than_ms: i64) -> CoreResult<u64> {
+        let cutoff = chrono::Utc::now().timestamp_millis() - older_than_ms;
+        let res = sqlx::query(
+            "UPDATE runs SET ended_at = ?1, exit_code = -1 \
+             WHERE exit_code IS NULL AND started_at < ?2",
+        )
+        .bind(chrono::Utc::now().timestamp_millis())
+        .bind(cutoff)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected())
     }
 }
