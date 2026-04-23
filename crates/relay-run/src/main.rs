@@ -3,9 +3,170 @@ mod log_writer;
 mod spawn;
 mod timeout;
 
-fn main() {
-    eprintln!("relay-run: not implemented yet");
-    std::process::exit(2);
+use anyhow::{Context, Result};
+use relay_core::{
+    db::Repo,
+    paths::Dirs,
+    run::Trigger,
+};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+const EXIT_DB_UNAVAILABLE: u8 = 1;
+const EXIT_JOB_NOT_FOUND: u8 = 2;
+const EXIT_PROMPT_MISSING: u8 = 3;
+#[allow(dead_code)]
+const EXIT_LOG_UNWRITABLE: u8 = 4;
+const EXIT_ALREADY_RUNNING: u8 = 5;
+const EXIT_CLAUDE_NOT_FOUND: u8 = 127;
+
+fn usage() -> ! {
+    eprintln!("usage: relay-run <job-name>");
+    std::process::exit(64);
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "relay_run=info".into()),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() != 2 {
+        usage();
+    }
+    let job_name = &args[1];
+
+    match run(job_name).await {
+        Ok(code) => ExitCode::from(code as u8),
+        Err(e) => {
+            eprintln!("relay-run error: {e:#}");
+            ExitCode::from(101)
+        }
+    }
+}
+
+async fn run(job_name: &str) -> Result<i32> {
+    let dirs = Dirs::resolve().context("resolve data dir")?;
+    dirs.ensure().context("create data dirs")?;
+
+    let db_path = dirs.db_path();
+    let repo = match tokio::time::timeout(Duration::from_secs(5), Repo::open_file(&db_path)).await {
+        Ok(Ok(r)) => r,
+        _ => {
+            let path = dirs.data.join(format!(
+                "logs/orphan-{}.log",
+                chrono::Utc::now().format("%Y%m%dT%H%M%S")
+            ));
+            let _ = std::fs::create_dir_all(path.parent().unwrap());
+            let _ = std::fs::write(
+                &path,
+                format!("DB unreachable: {}\n", db_path.display()),
+            );
+            return Ok(EXIT_DB_UNAVAILABLE as i32);
+        }
+    };
+
+    let job = match repo.get_job_by_name(job_name).await? {
+        Some(j) => j,
+        None => {
+            let path = dirs.data.join(format!(
+                "logs/orphan-{}.log",
+                chrono::Utc::now().format("%Y%m%dT%H%M%S")
+            ));
+            let _ = std::fs::write(&path, format!("Job not found: {job_name}\n"));
+            return Ok(EXIT_JOB_NOT_FOUND as i32);
+        }
+    };
+
+    let prompt_path = PathBuf::from(&job.prompt_path);
+    if !prompt_path.exists() {
+        let run_row = repo.start_run(&dirs, &job.id, Trigger::Scheduled).await?;
+        let mut w = log_writer::TimestampingWriter::open(&PathBuf::from(run_row.log_path.clone())).await
+            .map_err(|_| anyhow::anyhow!("log write failed"))?;
+        let _ = w.write_line(
+            format!("prompt file missing: {}\n", prompt_path.display()).as_bytes(),
+            log_writer::Stream::Stderr,
+        ).await;
+        repo.finish_run(&run_row.id, EXIT_PROMPT_MISSING as i32, 0, false, None, None).await?;
+        return Ok(EXIT_PROMPT_MISSING as i32);
+    }
+
+    let lock_path = dirs.lock_path(&job.id);
+    let _lock = match lock::JobLock::try_acquire(&lock_path)? {
+        Some(l) => l,
+        None => return Ok(EXIT_ALREADY_RUNNING as i32),
+    };
+
+    let trigger = match std::env::var("RELAY_RUN_TRIGGER").as_deref() {
+        Ok("manual") => Trigger::Manual,
+        _ => Trigger::Scheduled,
+    };
+    let run_row = repo.start_run(&dirs, &job.id, trigger).await?;
+    let log_path = PathBuf::from(&run_row.log_path);
+
+    let claude = match which_claude() {
+        Some(p) => p,
+        None => {
+            let mut w = log_writer::TimestampingWriter::open(&log_path).await
+                .map_err(|_| anyhow::anyhow!("log open failed"))?;
+            let path_env = std::env::var("PATH").unwrap_or_default();
+            let _ = w.write_line(
+                format!("`claude` not found. PATH={path_env}\n").as_bytes(),
+                log_writer::Stream::Stderr,
+            ).await;
+            repo.finish_run(&run_row.id, EXIT_CLAUDE_NOT_FOUND as i32, 0, false, None, None).await?;
+            return Ok(EXIT_CLAUDE_NOT_FOUND as i32);
+        }
+    };
+
+    let prompt = std::fs::read_to_string(&prompt_path).context("read prompt")?;
+    let mut args: Vec<String> = vec!["-p".into(), prompt];
+    if let Some(m) = &job.model {
+        args.push("--model".into());
+        args.push(m.clone());
+    }
+    if let Some(tools) = &job.allowed_tools {
+        args.push("--allowed-tools".into());
+        args.push(tools.join(","));
+    }
+
+    let mut env: BTreeMap<String, String> = std::env::vars().collect();
+    if let Some(extra) = &job.env {
+        for (k, v) in extra {
+            env.insert(k.clone(), v.clone());
+        }
+    }
+
+    let outcome = spawn::spawn_and_stream(spawn::SpawnSpec {
+        program: claude,
+        args,
+        cwd: job.cwd.as_ref().map(PathBuf::from),
+        env,
+        log_path: log_path.clone(),
+        timeout: Duration::from_secs(job.timeout_sec as u64),
+    }).await?;
+
+    repo.finish_run(
+        &run_row.id,
+        outcome.exit_code,
+        outcome.duration_ms,
+        outcome.timed_out,
+        None,
+        None,
+    ).await?;
+
+    Ok(outcome.exit_code)
+}
+
+fn which_claude() -> Option<PathBuf> {
+    which::which("claude").ok()
 }
 
 #[cfg(test)]
