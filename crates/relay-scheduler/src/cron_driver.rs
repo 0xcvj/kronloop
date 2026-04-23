@@ -1,23 +1,24 @@
-use crate::driver::{CmdOutput, CommandRunner, InstalledEntry, SchedulerDriver};
+use crate::driver::{CommandRunner, InstalledEntry, SchedulerDriver};
 use anyhow::{bail, Context, Result};
 use relay_core::job::Job;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 
 pub struct CronDriver<R: CommandRunner> {
     runner: R,
 }
 
 impl<R: CommandRunner> CronDriver<R> {
-    pub fn new(runner: R) -> Self { Self { runner } }
+    pub fn new(runner: R) -> Self {
+        Self { runner }
+    }
 
     fn read_crontab(&self) -> Result<String> {
         let out = self.runner.run("crontab", &["-l"], None)?;
         if out.code == 0 {
             Ok(out.stdout)
-        } else if out.stderr.contains("no crontab") {
-            Ok(String::new())
-        } else if out.code == 1 && out.stdout.is_empty() && out.stderr.is_empty() {
+        } else if out.stderr.contains("no crontab")
+            || (out.code == 1 && out.stdout.is_empty() && out.stderr.is_empty())
+        {
             Ok(String::new())
         } else {
             bail!("crontab -l failed (code {}): {}", out.code, out.stderr);
@@ -33,8 +34,12 @@ impl<R: CommandRunner> CronDriver<R> {
     }
 }
 
-fn begin_marker(uuid: &str) -> String { format!("# BEGIN relay: {uuid}") }
-fn end_marker(uuid: &str) -> String { format!("# END relay: {uuid}") }
+fn begin_marker(uuid: &str) -> String {
+    format!("# BEGIN relay: {uuid}")
+}
+fn end_marker(uuid: &str) -> String {
+    format!("# END relay: {uuid}")
+}
 
 fn strip_block(ct: &str, uuid: &str) -> String {
     let begin = begin_marker(uuid);
@@ -42,8 +47,14 @@ fn strip_block(ct: &str, uuid: &str) -> String {
     let mut out = String::with_capacity(ct.len());
     let mut in_block = false;
     for line in ct.lines() {
-        if line.trim() == begin { in_block = true; continue; }
-        if line.trim() == end { in_block = false; continue; }
+        if line.trim() == begin {
+            in_block = true;
+            continue;
+        }
+        if line.trim() == end {
+            in_block = false;
+            continue;
+        }
         if !in_block {
             out.push_str(line);
             out.push('\n');
@@ -90,17 +101,25 @@ impl<R: CommandRunner> SchedulerDriver for CronDriver<R> {
                 let uuid = rest.trim().to_string();
                 let mut name = String::new();
                 let mut cron = String::new();
-                while let Some(next) = iter.next() {
+                for next in iter.by_ref() {
                     let t = next.trim();
-                    if t == format!("# END relay: {uuid}") { break; }
+                    if t == format!("# END relay: {uuid}") {
+                        break;
+                    }
                     if let Some(rest) = t.strip_prefix("# Relay job: ") {
                         name = rest.to_string();
                     } else if !t.starts_with('#') && !t.is_empty() {
                         let toks: Vec<&str> = t.split_whitespace().take(5).collect();
-                        if toks.len() == 5 { cron = toks.join(" "); }
+                        if toks.len() == 5 {
+                            cron = toks.join(" ");
+                        }
                     }
                 }
-                out.push(InstalledEntry { job_uuid: uuid, name, cron });
+                out.push(InstalledEntry {
+                    job_uuid: uuid,
+                    name,
+                    cron,
+                });
             }
         }
         Ok(out)
@@ -110,11 +129,14 @@ impl<R: CommandRunner> SchedulerDriver for CronDriver<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::driver::CmdOutput;
     use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
 
     #[derive(Default)]
     struct MockRunner {
         crontab: Arc<Mutex<Option<String>>>,
+        #[allow(clippy::type_complexity)]
         calls: Arc<Mutex<Vec<(String, Vec<String>, Option<String>)>>>,
     }
 
@@ -130,14 +152,26 @@ mod tests {
             match (program, args) {
                 ("crontab", ["-l"]) => Ok(CmdOutput {
                     stdout: ct.clone().unwrap_or_default(),
-                    stderr: if ct.is_none() { "no crontab for test\n".into() } else { String::new() },
+                    stderr: if ct.is_none() {
+                        "no crontab for test\n".into()
+                    } else {
+                        String::new()
+                    },
                     code: if ct.is_none() { 1 } else { 0 },
                 }),
                 ("crontab", ["-"]) => {
                     *ct = Some(stdin.unwrap_or("").to_string());
-                    Ok(CmdOutput { stdout: String::new(), stderr: String::new(), code: 0 })
+                    Ok(CmdOutput {
+                        stdout: String::new(),
+                        stderr: String::new(),
+                        code: 0,
+                    })
                 }
-                _ => Ok(CmdOutput { stdout: String::new(), stderr: String::new(), code: 1 }),
+                _ => Ok(CmdOutput {
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    code: 1,
+                }),
             }
         }
     }
@@ -149,9 +183,15 @@ mod tests {
             cron: cron.into(),
             prompt_path: "/p".into(),
             enabled: true,
-            model: None, cwd: None, allowed_tools: None,
-            mcp: None, env: None, timeout_sec: 60,
-            deleted_at: None, created_at: 0, updated_at: 0,
+            model: None,
+            cwd: None,
+            allowed_tools: None,
+            mcp: None,
+            env: None,
+            timeout_sec: 60,
+            deleted_at: None,
+            created_at: 0,
+            updated_at: 0,
         }
     }
 
@@ -163,11 +203,14 @@ mod tests {
         let driver = CronDriver::new(runner);
 
         let job = sample_job("abc-123", "nightly", "0 3 * * *");
-        driver.install(&job, Path::new("/usr/local/bin/relay-run")).unwrap();
+        driver
+            .install(&job, Path::new("/usr/local/bin/relay-run"))
+            .unwrap();
 
         let written = ct.lock().unwrap().clone().unwrap();
         assert!(written.contains("# BEGIN relay: abc-123"));
-        assert!(written.contains("0 3 * * * RELAY_RUN_TRIGGER=scheduled /usr/local/bin/relay-run nightly"));
+        assert!(written
+            .contains("0 3 * * * RELAY_RUN_TRIGGER=scheduled /usr/local/bin/relay-run nightly"));
         assert!(written.contains("# END relay: abc-123"));
 
         let c = calls.lock().unwrap();
@@ -181,8 +224,12 @@ mod tests {
         let driver = CronDriver::new(runner);
 
         let job = sample_job("abc-123", "nightly", "0 3 * * *");
-        driver.install(&job, Path::new("/usr/local/bin/relay-run")).unwrap();
-        driver.install(&job, Path::new("/usr/local/bin/relay-run")).unwrap();
+        driver
+            .install(&job, Path::new("/usr/local/bin/relay-run"))
+            .unwrap();
+        driver
+            .install(&job, Path::new("/usr/local/bin/relay-run"))
+            .unwrap();
 
         let written = ct.lock().unwrap().clone().unwrap();
         assert_eq!(written.matches("# BEGIN relay: abc-123").count(), 1);
@@ -196,7 +243,8 @@ mod tests {
              # BEGIN relay: abc-123\n\
              # Relay job: nightly\n\
              0 3 * * * /usr/local/bin/relay-run nightly\n\
-             # END relay: abc-123\n".to_string()
+             # END relay: abc-123\n"
+                .to_string(),
         );
         let driver = CronDriver::new(runner);
         let entries = driver.list().unwrap();
@@ -214,7 +262,8 @@ mod tests {
             "0 0 * * * /home/me/backup.sh\n\
              # BEGIN relay: abc-123\n\
              0 3 * * * /usr/local/bin/relay-run nightly\n\
-             # END relay: abc-123\n".to_string()
+             # END relay: abc-123\n"
+                .to_string(),
         );
         let driver = CronDriver::new(runner);
         driver.uninstall("abc-123").unwrap();

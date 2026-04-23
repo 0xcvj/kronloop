@@ -3487,6 +3487,7 @@ version = "0.1.0-dev"
 dependencies = [
  "anyhow",
  "relay-core",
+ "serde",
  "tempfile",
  "thiserror 1.0.69",
  "tracing",

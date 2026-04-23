@@ -8,17 +8,30 @@ use std::path::Path;
 
 fn sample(id: &str, name: &str) -> Job {
     Job {
-        id: id.into(), name: name.into(), cron: "*/5 * * * *".into(),
-        prompt_path: "/p".into(), enabled: true,
-        model: None, cwd: None, allowed_tools: None,
-        mcp: None, env: None, timeout_sec: 60,
-        deleted_at: None, created_at: 0, updated_at: 0,
+        id: id.into(),
+        name: name.into(),
+        cron: "*/5 * * * *".into(),
+        prompt_path: "/p".into(),
+        enabled: true,
+        model: None,
+        cwd: None,
+        allowed_tools: None,
+        mcp: None,
+        env: None,
+        timeout_sec: 60,
+        deleted_at: None,
+        created_at: 0,
+        updated_at: 0,
     }
 }
 
 #[test]
 fn install_list_uninstall_roundtrip() {
-    if std::process::Command::new("crontab").arg("-l").output().is_err() {
+    if std::process::Command::new("crontab")
+        .arg("-l")
+        .output()
+        .is_err()
+    {
         eprintln!("skipping: no crontab on PATH");
         return;
     }
