@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = [
+    "src-tauri",
+    "crates/relay-core",
+    "crates/relay-scheduler",
+    "crates/relay-run",
+]
+
+[workspace.package]
+version = "0.1.0-dev"
+edition = "2021"
+rust-version = "1.77"
+license = "MIT"
+repository = "https://github.com/jace/relay"
+
+[workspace.dependencies]
+anyhow = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+cron = "0.12"
+directories = "5.0"
+garde = { version = "0.20", features = ["derives"] }
+notify = "6.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "chrono", "uuid", "migrate", "macros"] }
+thiserror = "1.0"
+tokio = { version = "1.40", features = ["macros", "rt-multi-thread", "fs", "process", "time", "signal", "io-util", "sync"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1.10", features = ["v7", "serde"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
