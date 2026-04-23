@@ -10,6 +10,7 @@ anyhow.workspace = true
 relay-core = { path = "../relay-core" }
 thiserror.workspace = true
 tracing.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
 tempfile = "3.10"
