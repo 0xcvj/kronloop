@@ -10,11 +10,11 @@ pub struct Job {
     pub model: Option<String>,
     pub cwd: Option<String>,
     /// JSON-encoded `Vec<String>` when stored in SQLite; decoded here.
-    #[sqlx(json)]
+    #[sqlx(json(nullable))]
     pub allowed_tools: Option<Vec<String>>,
-    #[sqlx(json)]
+    #[sqlx(json(nullable))]
     pub mcp: Option<Vec<String>>,
-    #[sqlx(json)]
+    #[sqlx(json(nullable))]
     pub env: Option<std::collections::BTreeMap<String, String>>,
     pub timeout_sec: i64,
     pub deleted_at: Option<i64>,

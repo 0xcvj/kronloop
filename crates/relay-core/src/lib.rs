@@ -76,4 +76,59 @@ mod tests {
         assert!(dirs.prompts.starts_with(tmp.path()));
         std::env::remove_var("RELAY_DATA_DIR");
     }
+
+    #[tokio::test]
+    async fn repo_create_and_get_job() {
+        let repo = db::Repo::open_in_memory().await.unwrap();
+        let new = job::NewJob {
+            name: "nightly".into(),
+            cron: "0 3 * * *".into(),
+            prompt_body: "run the nightly thing".into(),
+            enabled: true,
+            model: None,
+            cwd: None,
+            allowed_tools: None,
+            mcp: None,
+            env: None,
+            timeout_sec: Some(300),
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("RELAY_DATA_DIR", tmp.path());
+        let dirs = paths::Dirs::resolve().unwrap();
+        dirs.ensure().unwrap();
+
+        let j = repo.create_job(&dirs, new).await.unwrap();
+        assert_eq!(j.name, "nightly");
+        assert_eq!(j.timeout_sec, 300);
+
+        let j2 = repo.get_job(&j.id).await.unwrap();
+        assert_eq!(j2, j);
+
+        let jobs = repo.list_jobs(false).await.unwrap();
+        assert_eq!(jobs.len(), 1);
+
+        std::env::remove_var("RELAY_DATA_DIR");
+    }
+
+    #[tokio::test]
+    async fn repo_duplicate_name_rejected() {
+        let repo = db::Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("RELAY_DATA_DIR", tmp.path());
+        let dirs = paths::Dirs::resolve().unwrap();
+        dirs.ensure().unwrap();
+
+        let make = |name: &str| job::NewJob {
+            name: name.into(),
+            cron: "* * * * *".into(),
+            prompt_body: "x".into(),
+            enabled: true,
+            model: None, cwd: None, allowed_tools: None,
+            mcp: None, env: None, timeout_sec: None,
+        };
+        repo.create_job(&dirs, make("dup")).await.unwrap();
+        let err = repo.create_job(&dirs, make("dup")).await.unwrap_err();
+        assert!(matches!(err, CoreError::DuplicateName(_)));
+        std::env::remove_var("RELAY_DATA_DIR");
+    }
 }
