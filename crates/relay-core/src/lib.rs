@@ -5,6 +5,7 @@ pub mod errors;
 pub use errors::{CoreError, CoreResult};
 
 pub mod cron;
+pub mod db;
 pub mod job;
 pub mod paths;
 pub mod run;
@@ -56,6 +57,13 @@ mod tests {
         let next = cron::next_fire_after("30 9 * * *", anchor).unwrap();
         let expected = Utc.with_ymd_and_hms(2026, 4, 24, 9, 30, 0).unwrap();
         assert_eq!(next, expected);
+    }
+
+    #[tokio::test]
+    async fn repo_opens_and_migrates_in_memory() {
+        let repo = db::Repo::open_in_memory().await.unwrap();
+        let v = repo.settings_get("schema_version").await.unwrap();
+        assert_eq!(v.as_deref(), Some("1"));
     }
 
     #[test]
