@@ -66,6 +66,7 @@ impl Repo {
     }
 
     pub async fn create_job(&self, dirs: &Dirs, new: NewJob) -> CoreResult<Job> {
+        crate::schema::validate_new(&new)?;
         let id = uuid::Uuid::now_v7().to_string();
         let now = chrono::Utc::now().timestamp_millis();
         let prompt_path = dirs.prompt_path(&id);

@@ -9,6 +9,7 @@ pub mod db;
 pub mod job;
 pub mod paths;
 pub mod run;
+pub mod schema;
 
 #[cfg(test)]
 mod tests {
@@ -160,5 +161,51 @@ mod tests {
         }).await.unwrap();
         assert_eq!(rows.len(), 1);
         std::env::remove_var("RELAY_DATA_DIR");
+    }
+
+    #[test]
+    fn schema_valid_new_job() {
+        let nj = job::NewJob {
+            name: "ok".into(),
+            cron: "0 9 * * *".into(),
+            prompt_body: "hello".into(),
+            enabled: true,
+            model: None, cwd: None, allowed_tools: None,
+            mcp: None, env: None, timeout_sec: None,
+        };
+        schema::validate_new(&nj).unwrap();
+    }
+
+    #[test]
+    fn schema_rejects_empty_name() {
+        let nj = job::NewJob {
+            name: "".into(), cron: "* * * * *".into(), prompt_body: "x".into(),
+            enabled: true, model: None, cwd: None, allowed_tools: None,
+            mcp: None, env: None, timeout_sec: None,
+        };
+        let err = schema::validate_new(&nj).unwrap_err();
+        assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "name"));
+    }
+
+    #[test]
+    fn schema_rejects_bad_cron() {
+        let nj = job::NewJob {
+            name: "a".into(), cron: "not a cron".into(), prompt_body: "x".into(),
+            enabled: true, model: None, cwd: None, allowed_tools: None,
+            mcp: None, env: None, timeout_sec: None,
+        };
+        let err = schema::validate_new(&nj).unwrap_err();
+        assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "cron"));
+    }
+
+    #[test]
+    fn schema_rejects_empty_prompt() {
+        let nj = job::NewJob {
+            name: "a".into(), cron: "* * * * *".into(), prompt_body: "   ".into(),
+            enabled: true, model: None, cwd: None, allowed_tools: None,
+            mcp: None, env: None, timeout_sec: None,
+        };
+        let err = schema::validate_new(&nj).unwrap_err();
+        assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "prompt_body"));
     }
 }
