@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+fs2 = "0.4"
 chrono.workspace = true
 relay-core = { path = "../relay-core" }
 tokio.workspace = true
