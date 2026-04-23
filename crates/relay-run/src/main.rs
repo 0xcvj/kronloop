@@ -1,9 +1,46 @@
 mod lock;
 mod log_writer;
+mod spawn;
 
 fn main() {
     eprintln!("relay-run: not implemented yet");
     std::process::exit(2);
+}
+
+#[cfg(test)]
+mod spawn_tests {
+    use super::spawn::*;
+    use std::path::PathBuf;
+
+    fn fixture_sh() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/fake-claude/fake-claude.sh")
+    }
+
+    #[tokio::test]
+    async fn spawn_captures_stdout_stderr_and_exit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("run.log");
+        let mut env = std::collections::BTreeMap::new();
+        env.insert("FAKE_CLAUDE_STDOUT".into(), "hello world".into());
+        env.insert("FAKE_CLAUDE_STDERR".into(), "a warning".into());
+        env.insert("FAKE_CLAUDE_EXIT".into(), "7".into());
+
+        let outcome = spawn_and_stream(SpawnSpec {
+            program: fixture_sh(),
+            args: vec!["-p".into(), "noop".into()],
+            cwd: None,
+            env,
+            log_path: log.clone(),
+            timeout: std::time::Duration::from_secs(5),
+        }).await.unwrap();
+
+        assert_eq!(outcome.exit_code, 7);
+        assert!(!outcome.timed_out);
+        let body = std::fs::read_to_string(&log).unwrap();
+        assert!(body.contains("hello world"));
+        assert!(body.contains("a warning"));
+    }
 }
 
 #[cfg(test)]
