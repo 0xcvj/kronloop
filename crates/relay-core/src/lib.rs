@@ -6,6 +6,7 @@ pub use errors::{CoreError, CoreResult};
 
 pub mod cron;
 pub mod job;
+pub mod paths;
 pub mod run;
 
 #[cfg(test)]
@@ -55,5 +56,16 @@ mod tests {
         let next = cron::next_fire_after("30 9 * * *", anchor).unwrap();
         let expected = Utc.with_ymd_and_hms(2026, 4, 24, 9, 30, 0).unwrap();
         assert_eq!(next, expected);
+    }
+
+    #[test]
+    fn paths_override_via_env() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("RELAY_DATA_DIR", tmp.path());
+        let dirs = paths::Dirs::resolve().unwrap();
+        assert_eq!(dirs.data, tmp.path());
+        assert!(dirs.logs.starts_with(tmp.path()));
+        assert!(dirs.prompts.starts_with(tmp.path()));
+        std::env::remove_var("RELAY_DATA_DIR");
     }
 }
