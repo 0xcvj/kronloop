@@ -4,11 +4,7 @@ mod spawn;
 mod timeout;
 
 use anyhow::{Context, Result};
-use relay_core::{
-    db::Repo,
-    paths::Dirs,
-    run::Trigger,
-};
+use relay_core::{db::Repo, paths::Dirs, run::Trigger};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -65,10 +61,7 @@ async fn run(job_name: &str) -> Result<i32> {
                 chrono::Utc::now().format("%Y%m%dT%H%M%S")
             ));
             let _ = std::fs::create_dir_all(path.parent().unwrap());
-            let _ = std::fs::write(
-                &path,
-                format!("DB unreachable: {}\n", db_path.display()),
-            );
+            let _ = std::fs::write(&path, format!("DB unreachable: {}\n", db_path.display()));
             return Ok(EXIT_DB_UNAVAILABLE as i32);
         }
     };
@@ -88,13 +81,24 @@ async fn run(job_name: &str) -> Result<i32> {
     let prompt_path = PathBuf::from(&job.prompt_path);
     if !prompt_path.exists() {
         let run_row = repo.start_run(&dirs, &job.id, Trigger::Scheduled).await?;
-        let mut w = log_writer::TimestampingWriter::open(&PathBuf::from(run_row.log_path.clone())).await
+        let mut w = log_writer::TimestampingWriter::open(&PathBuf::from(run_row.log_path.clone()))
+            .await
             .map_err(|_| anyhow::anyhow!("log write failed"))?;
-        let _ = w.write_line(
-            format!("prompt file missing: {}\n", prompt_path.display()).as_bytes(),
-            log_writer::Stream::Stderr,
-        ).await;
-        repo.finish_run(&run_row.id, EXIT_PROMPT_MISSING as i32, 0, false, None, None).await?;
+        let _ = w
+            .write_line(
+                format!("prompt file missing: {}\n", prompt_path.display()).as_bytes(),
+                log_writer::Stream::Stderr,
+            )
+            .await;
+        repo.finish_run(
+            &run_row.id,
+            EXIT_PROMPT_MISSING as i32,
+            0,
+            false,
+            None,
+            None,
+        )
+        .await?;
         return Ok(EXIT_PROMPT_MISSING as i32);
     }
 
@@ -114,14 +118,25 @@ async fn run(job_name: &str) -> Result<i32> {
     let claude = match which_claude() {
         Some(p) => p,
         None => {
-            let mut w = log_writer::TimestampingWriter::open(&log_path).await
+            let mut w = log_writer::TimestampingWriter::open(&log_path)
+                .await
                 .map_err(|_| anyhow::anyhow!("log open failed"))?;
             let path_env = std::env::var("PATH").unwrap_or_default();
-            let _ = w.write_line(
-                format!("`claude` not found. PATH={path_env}\n").as_bytes(),
-                log_writer::Stream::Stderr,
-            ).await;
-            repo.finish_run(&run_row.id, EXIT_CLAUDE_NOT_FOUND as i32, 0, false, None, None).await?;
+            let _ = w
+                .write_line(
+                    format!("`claude` not found. PATH={path_env}\n").as_bytes(),
+                    log_writer::Stream::Stderr,
+                )
+                .await;
+            repo.finish_run(
+                &run_row.id,
+                EXIT_CLAUDE_NOT_FOUND as i32,
+                0,
+                false,
+                None,
+                None,
+            )
+            .await?;
             return Ok(EXIT_CLAUDE_NOT_FOUND as i32);
         }
     };
@@ -151,7 +166,8 @@ async fn run(job_name: &str) -> Result<i32> {
         env,
         log_path: log_path.clone(),
         timeout: Duration::from_secs(job.timeout_sec as u64),
-    }).await?;
+    })
+    .await?;
 
     repo.finish_run(
         &run_row.id,
@@ -160,7 +176,8 @@ async fn run(job_name: &str) -> Result<i32> {
         outcome.timed_out,
         None,
         None,
-    ).await?;
+    )
+    .await?;
 
     Ok(outcome.exit_code)
 }
@@ -195,7 +212,9 @@ mod spawn_tests {
             env,
             log_path: log.clone(),
             timeout: std::time::Duration::from_secs(5),
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
 
         assert_eq!(outcome.exit_code, 7);
         assert!(!outcome.timed_out);
@@ -230,7 +249,9 @@ mod timeout_tests {
             env,
             log_path: log,
             timeout: Duration::from_millis(300),
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         assert!(outcome.timed_out);
         assert_eq!(outcome.exit_code, 124);
     }
@@ -251,7 +272,10 @@ mod tests {
         drop(w);
 
         let mut s = String::new();
-        std::fs::File::open(&path).unwrap().read_to_string(&mut s).unwrap();
+        std::fs::File::open(&path)
+            .unwrap()
+            .read_to_string(&mut s)
+            .unwrap();
         let lines: Vec<&str> = s.lines().collect();
         assert_eq!(lines.len(), 2);
         assert!(lines[0].contains("OUT") && lines[0].contains("hello"));

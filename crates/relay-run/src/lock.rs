@@ -14,7 +14,11 @@ impl JobLock {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).with_context(|| format!("mkdir {parent:?}"))?;
         }
-        let file = OpenOptions::new().create(true).write(true).truncate(false).open(path)?;
+        let file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(path)?;
         match file.try_lock_exclusive() {
             Ok(()) => Ok(Some(Self { file })),
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
@@ -25,6 +29,8 @@ impl JobLock {
 
 impl Drop for JobLock {
     fn drop(&mut self) {
+        // fs2::FileExt::unlock, not std::fs::File::unlock (stable since 1.89).
+        #[allow(clippy::incompatible_msrv)]
         let _ = self.file.unlock();
     }
 }

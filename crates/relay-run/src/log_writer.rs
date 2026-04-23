@@ -18,8 +18,14 @@ impl TimestampingWriter {
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
-        let f = OpenOptions::new().create(true).append(true).open(path).await?;
-        Ok(Self { inner: BufWriter::new(f) })
+        let f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .await?;
+        Ok(Self {
+            inner: BufWriter::new(f),
+        })
     }
 
     pub async fn write_line(&mut self, line: &[u8], stream: Stream) -> std::io::Result<()> {

@@ -3,16 +3,22 @@ use std::process::Command;
 
 fn bin() -> std::path::PathBuf {
     let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop(); p.pop();
+    p.pop();
+    p.pop();
     p.push("target");
-    p.push(if cfg!(debug_assertions) { "debug" } else { "release" });
+    p.push(if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    });
     p.push("relay-run");
     p
 }
 
 fn fixture_fake_claude_dir() -> std::path::PathBuf {
     let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop(); p.pop();
+    p.pop();
+    p.pop();
     p.push("tests");
     p.push("fixtures");
     p.push("fake-claude");
@@ -21,7 +27,8 @@ fn fixture_fake_claude_dir() -> std::path::PathBuf {
 
 fn bootstrap(dir: &std::path::Path, name: &str, cron: &str, prompt: &str, timeout: i64) {
     let migration_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent().unwrap()
+        .parent()
+        .unwrap()
         .join("relay-core/migrations/0001_init.sql");
     let migration = std::fs::read_to_string(&migration_path).unwrap();
     let migration_bytes = std::fs::read(&migration_path).unwrap();
@@ -40,8 +47,9 @@ fn bootstrap(dir: &std::path::Path, name: &str, cron: &str, prompt: &str, timeou
             success         BOOLEAN NOT NULL,\
             checksum        BLOB NOT NULL,\
             execution_time  INTEGER NOT NULL\
-        )"
-    ).unwrap();
+        )",
+    )
+    .unwrap();
     conn.execute(
         "INSERT OR IGNORE INTO _sqlx_migrations(version, description, success, checksum, execution_time) \
          VALUES(?1,?2,1,?3,0)",
@@ -58,11 +66,14 @@ fn bootstrap(dir: &std::path::Path, name: &str, cron: &str, prompt: &str, timeou
             format!("{name}-id"),
             name,
             cron,
-            dir.join(format!("prompts/{name}-id.md")).to_string_lossy().to_string(),
+            dir.join(format!("prompts/{name}-id.md"))
+                .to_string_lossy()
+                .to_string(),
             timeout,
             now,
         ],
-    ).unwrap();
+    )
+    .unwrap();
 }
 
 #[test]
@@ -72,7 +83,8 @@ fn job_not_found_exits_2() {
         .env("RELAY_DATA_DIR", tmp.path())
         .env("PATH", fixture_fake_claude_dir())
         .arg("does-not-exist")
-        .output().unwrap();
+        .output()
+        .unwrap();
     assert_eq!(out.status.code(), Some(2));
 }
 
@@ -84,9 +96,12 @@ fn missing_claude_exits_127_and_logs_path() {
         .env("RELAY_DATA_DIR", tmp.path())
         .env("PATH", "")
         .arg("job1")
-        .output().unwrap();
+        .output()
+        .unwrap();
     assert_eq!(out.status.code(), Some(127));
-    let logs: Vec<_> = std::fs::read_dir(tmp.path().join("logs")).unwrap().collect();
+    let logs: Vec<_> = std::fs::read_dir(tmp.path().join("logs"))
+        .unwrap()
+        .collect();
     assert!(!logs.is_empty());
     let contents = std::fs::read_to_string(logs[0].as_ref().unwrap().path()).unwrap();
     assert!(contents.contains("PATH="));
@@ -111,9 +126,12 @@ fn happy_path_exits_0_and_writes_log() {
         .env("PATH", &test_path)
         .env("FAKE_CLAUDE_STDOUT", "hello from fake")
         .arg("job2")
-        .output().unwrap();
+        .output()
+        .unwrap();
     assert_eq!(out.status.code(), Some(0));
-    let logs: Vec<_> = std::fs::read_dir(tmp.path().join("logs")).unwrap().collect();
+    let logs: Vec<_> = std::fs::read_dir(tmp.path().join("logs"))
+        .unwrap()
+        .collect();
     let contents = std::fs::read_to_string(logs[0].as_ref().unwrap().path()).unwrap();
     assert!(contents.contains("hello from fake"));
 }
@@ -137,13 +155,15 @@ fn concurrent_second_run_exits_5() {
         .env("PATH", &test_path)
         .env("FAKE_CLAUDE_SLEEP", "2")
         .arg("job3")
-        .spawn().unwrap();
+        .spawn()
+        .unwrap();
     std::thread::sleep(std::time::Duration::from_millis(300));
     let second = Command::new(bin())
         .env("RELAY_DATA_DIR", tmp.path())
         .env("PATH", &test_path)
         .arg("job3")
-        .output().unwrap();
+        .output()
+        .unwrap();
     assert_eq!(second.status.code(), Some(5));
     let _ = first.wait_with_output();
 }
