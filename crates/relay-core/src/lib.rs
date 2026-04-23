@@ -124,8 +124,12 @@ mod tests {
             cron: "* * * * *".into(),
             prompt_body: "x".into(),
             enabled: true,
-            model: None, cwd: None, allowed_tools: None,
-            mcp: None, env: None, timeout_sec: None,
+            model: None,
+            cwd: None,
+            allowed_tools: None,
+            mcp: None,
+            env: None,
+            timeout_sec: None,
         };
         repo.create_job(&dirs, make("dup")).await.unwrap();
         let err = repo.create_job(&dirs, make("dup")).await.unwrap_err();
@@ -141,24 +145,46 @@ mod tests {
         let dirs = paths::Dirs::resolve().unwrap();
         dirs.ensure().unwrap();
 
-        let job = repo.create_job(&dirs, job::NewJob {
-            name: "r".into(), cron: "* * * * *".into(), prompt_body: "x".into(),
-            enabled: true, model: None, cwd: None, allowed_tools: None,
-            mcp: None, env: None, timeout_sec: None,
-        }).await.unwrap();
+        let job = repo
+            .create_job(
+                &dirs,
+                job::NewJob {
+                    name: "r".into(),
+                    cron: "* * * * *".into(),
+                    prompt_body: "x".into(),
+                    enabled: true,
+                    model: None,
+                    cwd: None,
+                    allowed_tools: None,
+                    mcp: None,
+                    env: None,
+                    timeout_sec: None,
+                },
+            )
+            .await
+            .unwrap();
 
-        let run = repo.start_run(&dirs, &job.id, run::Trigger::Manual).await.unwrap();
+        let run = repo
+            .start_run(&dirs, &job.id, run::Trigger::Manual)
+            .await
+            .unwrap();
         assert!(run.ended_at.is_none());
         assert!(run.exit_code.is_none());
 
-        repo.finish_run(&run.id, 0, 1234, false, None, None).await.unwrap();
+        repo.finish_run(&run.id, 0, 1234, false, None, None)
+            .await
+            .unwrap();
         let done = repo.get_run(&run.id).await.unwrap();
         assert_eq!(done.exit_code, Some(0));
         assert_eq!(done.duration_ms, Some(1234));
 
-        let rows = repo.list_runs(run::RunFilters {
-            job_id: Some(job.id.clone()), ..Default::default()
-        }).await.unwrap();
+        let rows = repo
+            .list_runs(run::RunFilters {
+                job_id: Some(job.id.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
         assert_eq!(rows.len(), 1);
         std::env::remove_var("RELAY_DATA_DIR");
     }
@@ -170,8 +196,12 @@ mod tests {
             cron: "0 9 * * *".into(),
             prompt_body: "hello".into(),
             enabled: true,
-            model: None, cwd: None, allowed_tools: None,
-            mcp: None, env: None, timeout_sec: None,
+            model: None,
+            cwd: None,
+            allowed_tools: None,
+            mcp: None,
+            env: None,
+            timeout_sec: None,
         };
         schema::validate_new(&nj).unwrap();
     }
@@ -179,9 +209,16 @@ mod tests {
     #[test]
     fn schema_rejects_empty_name() {
         let nj = job::NewJob {
-            name: "".into(), cron: "* * * * *".into(), prompt_body: "x".into(),
-            enabled: true, model: None, cwd: None, allowed_tools: None,
-            mcp: None, env: None, timeout_sec: None,
+            name: "".into(),
+            cron: "* * * * *".into(),
+            prompt_body: "x".into(),
+            enabled: true,
+            model: None,
+            cwd: None,
+            allowed_tools: None,
+            mcp: None,
+            env: None,
+            timeout_sec: None,
         };
         let err = schema::validate_new(&nj).unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "name"));
@@ -190,9 +227,16 @@ mod tests {
     #[test]
     fn schema_rejects_bad_cron() {
         let nj = job::NewJob {
-            name: "a".into(), cron: "not a cron".into(), prompt_body: "x".into(),
-            enabled: true, model: None, cwd: None, allowed_tools: None,
-            mcp: None, env: None, timeout_sec: None,
+            name: "a".into(),
+            cron: "not a cron".into(),
+            prompt_body: "x".into(),
+            enabled: true,
+            model: None,
+            cwd: None,
+            allowed_tools: None,
+            mcp: None,
+            env: None,
+            timeout_sec: None,
         };
         let err = schema::validate_new(&nj).unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "cron"));
@@ -201,9 +245,16 @@ mod tests {
     #[test]
     fn schema_rejects_empty_prompt() {
         let nj = job::NewJob {
-            name: "a".into(), cron: "* * * * *".into(), prompt_body: "   ".into(),
-            enabled: true, model: None, cwd: None, allowed_tools: None,
-            mcp: None, env: None, timeout_sec: None,
+            name: "a".into(),
+            cron: "* * * * *".into(),
+            prompt_body: "   ".into(),
+            enabled: true,
+            model: None,
+            cwd: None,
+            allowed_tools: None,
+            mcp: None,
+            env: None,
+            timeout_sec: None,
         };
         let err = schema::validate_new(&nj).unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "prompt_body"));

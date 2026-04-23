@@ -47,7 +47,7 @@ impl Default for RunFilters {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
 pub struct HeatmapDay {
-    pub day: String,      // "YYYY-MM-DD"
+    pub day: String, // "YYYY-MM-DD"
     pub total: i64,
     pub failures: i64,
 }

@@ -16,15 +16,13 @@ pub struct Repo {
 
 impl Repo {
     pub async fn open_file(path: &Path) -> CoreResult<Self> {
-        let opts = SqliteConnectOptions::from_str(&format!(
-            "sqlite://{}?mode=rwc",
-            path.display()
-        ))?
-        .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-        .synchronous(sqlx::sqlite::SqliteSynchronous::Normal)
-        .busy_timeout(std::time::Duration::from_secs(5))
-        .foreign_keys(true)
-        .disable_statement_logging();
+        let opts =
+            SqliteConnectOptions::from_str(&format!("sqlite://{}?mode=rwc", path.display()))?
+                .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+                .synchronous(sqlx::sqlite::SqliteSynchronous::Normal)
+                .busy_timeout(std::time::Duration::from_secs(5))
+                .foreign_keys(true)
+                .disable_statement_logging();
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
             .connect_with(opts)
@@ -34,8 +32,7 @@ impl Repo {
     }
 
     pub async fn open_in_memory() -> CoreResult<Self> {
-        let opts = SqliteConnectOptions::from_str("sqlite::memory:")?
-            .foreign_keys(true);
+        let opts = SqliteConnectOptions::from_str("sqlite::memory:")?.foreign_keys(true);
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(opts)
@@ -45,11 +42,10 @@ impl Repo {
     }
 
     pub async fn settings_get(&self, key: &str) -> CoreResult<Option<String>> {
-        let row: Option<(String,)> =
-            sqlx::query_as("SELECT value FROM settings WHERE key = ?1")
-                .bind(key)
-                .fetch_optional(&self.pool)
-                .await?;
+        let row: Option<(String,)> = sqlx::query_as("SELECT value FROM settings WHERE key = ?1")
+            .bind(key)
+            .fetch_optional(&self.pool)
+            .await?;
         Ok(row.map(|(v,)| v))
     }
 
@@ -88,7 +84,11 @@ impl Repo {
         .bind(new.enabled as i64)
         .bind(new.model.as_deref())
         .bind(new.cwd.as_deref())
-        .bind(new.allowed_tools.as_ref().map(|v| serde_json::to_string(v).unwrap()))
+        .bind(
+            new.allowed_tools
+                .as_ref()
+                .map(|v| serde_json::to_string(v).unwrap()),
+        )
         .bind(new.mcp.as_ref().map(|v| serde_json::to_string(v).unwrap()))
         .bind(new.env.as_ref().map(|v| serde_json::to_string(v).unwrap()))
         .bind(new.timeout_sec.unwrap_or(600))
@@ -144,12 +144,7 @@ impl Repo {
         Ok(rows)
     }
 
-    pub async fn update_job(
-        &self,
-        dirs: &Dirs,
-        id: &str,
-        patch: JobPatch,
-    ) -> CoreResult<Job> {
+    pub async fn update_job(&self, dirs: &Dirs, id: &str, patch: JobPatch) -> CoreResult<Job> {
         let current = self.get_job(id).await?;
         let now = chrono::Utc::now().timestamp_millis();
 
@@ -177,7 +172,11 @@ impl Repo {
         .bind(enabled as i64)
         .bind(model.as_deref())
         .bind(cwd.as_deref())
-        .bind(allowed_tools.as_ref().map(|v| serde_json::to_string(v).unwrap()))
+        .bind(
+            allowed_tools
+                .as_ref()
+                .map(|v| serde_json::to_string(v).unwrap()),
+        )
         .bind(mcp.as_ref().map(|v| serde_json::to_string(v).unwrap()))
         .bind(env.as_ref().map(|v| serde_json::to_string(v).unwrap()))
         .bind(timeout_sec)
@@ -194,13 +193,11 @@ impl Repo {
 
     pub async fn soft_delete_job(&self, dirs: &Dirs, id: &str) -> CoreResult<()> {
         let now = chrono::Utc::now().timestamp_millis();
-        sqlx::query(
-            "UPDATE jobs SET enabled = 0, deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
-        )
-        .bind(now)
-        .bind(id)
-        .execute(&self.pool)
-        .await?;
+        sqlx::query("UPDATE jobs SET enabled = 0, deleted_at = ?1, updated_at = ?1 WHERE id = ?2")
+            .bind(now)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
 
         let src = dirs.prompt_path(id);
         if src.exists() {
@@ -211,12 +208,7 @@ impl Repo {
         Ok(())
     }
 
-    pub async fn start_run(
-        &self,
-        dirs: &Dirs,
-        job_id: &str,
-        trigger: Trigger,
-    ) -> CoreResult<Run> {
+    pub async fn start_run(&self, dirs: &Dirs, job_id: &str, trigger: Trigger) -> CoreResult<Run> {
         let id = uuid::Uuid::now_v7().to_string();
         let started = chrono::Utc::now().timestamp_millis();
         let log_path = dirs.log_path(&id);

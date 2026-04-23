@@ -23,11 +23,23 @@ impl Dirs {
         let logs = data.join("logs");
         let runs = data.join("runs");
         let backups = data.join("backups");
-        Ok(Self { data, prompts, logs, runs, backups })
+        Ok(Self {
+            data,
+            prompts,
+            logs,
+            runs,
+            backups,
+        })
     }
 
     pub fn ensure(&self) -> CoreResult<()> {
-        for d in [&self.data, &self.prompts, &self.logs, &self.runs, &self.backups] {
+        for d in [
+            &self.data,
+            &self.prompts,
+            &self.logs,
+            &self.runs,
+            &self.backups,
+        ] {
             std::fs::create_dir_all(d)?;
         }
         Ok(())

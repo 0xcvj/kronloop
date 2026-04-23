@@ -3,7 +3,10 @@ use crate::errors::{CoreError, CoreResult};
 use crate::job::NewJob;
 
 fn err(field: &str, msg: impl Into<String>) -> CoreError {
-    CoreError::Validation { field: field.into(), message: msg.into() }
+    CoreError::Validation {
+        field: field.into(),
+        message: msg.into(),
+    }
 }
 
 fn valid_name_char(c: char) -> bool {
