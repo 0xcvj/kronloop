@@ -1,5 +1,5 @@
 import { useNavigate, useParams } from "react-router-dom";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -64,6 +64,8 @@ export default function Editor() {
     navigate("/");
   }
 
+  const handleCronChange = useCallback((c: string) => setForm(prev => ({ ...prev, cron: c })), []);
+
   return (
     <div className="max-w-2xl space-y-6">
       <h1 className="font-serif text-4xl">{isNew ? "New job" : "Edit job"}</h1>
@@ -75,7 +77,7 @@ export default function Editor() {
 
       <div className="space-y-2">
         <Label>Schedule</Label>
-        <SchedulePicker value={form.cron} onChange={c => setForm({ ...form, cron: c })} />
+        <SchedulePicker value={form.cron} onChange={handleCronChange} />
       </div>
 
       <div className="space-y-2">

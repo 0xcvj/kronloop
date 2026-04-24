@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
@@ -12,7 +12,10 @@ export function SchedulePicker({
 }: { value: string; onChange: (cron: string) => void }) {
   const [preset, setPreset] = useState<Preset>(() => parseCron(value));
 
-  useEffect(() => { onChange(toCron(preset)); }, [preset, onChange]);
+  const onChangeRef = useRef(onChange);
+  useEffect(() => { onChangeRef.current = onChange; });
+
+  useEffect(() => { onChangeRef.current(toCron(preset)); }, [preset]);
 
   return (
     <div className="space-y-3">
