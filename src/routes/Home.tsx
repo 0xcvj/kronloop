@@ -1,5 +1,6 @@
 import { Button } from "@/components/ui/button";
-import { useJobs, useRunNow, qk } from "@/lib/queries";
+import { Switch } from "@/components/ui/switch";
+import { useJobs, useRunNow, useUpdateJob, useDeleteJob, qk } from "@/lib/queries";
 import { Link } from "react-router-dom";
 import { useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
@@ -33,19 +34,42 @@ export default function Home() {
         <EmptyState />
       ) : (
         <ul className="space-y-2">
-          {jobs.map(j => (
-            <li key={j.id} className="flex items-center gap-4 border rounded-md p-4">
-              <span className={`h-2 w-2 rounded-full ${j.enabled ? "bg-green-500" : "bg-muted-foreground"}`} />
-              <div className="flex-1">
-                <Link to={`/editor/${j.id}`} className="font-medium hover:underline">{j.name}</Link>
-                <p className="text-sm text-muted-foreground font-mono">{j.cron}</p>
-                <NextFire cron={j.cron} enabled={j.enabled} />
-              </div>
-              <Button size="sm" variant="outline" onClick={() => runNow.mutate(j.id)}>Run now</Button>
-            </li>
-          ))}
+          {jobs.map(j => <JobRow key={j.id} id={j.id} name={j.name} cron={j.cron} enabled={j.enabled} onRunNow={() => runNow.mutate(j.id)} />)}
         </ul>
       )}
     </div>
+  );
+}
+
+function JobRow({ id, name, cron, enabled, onRunNow }: { id: string; name: string; cron: string; enabled: boolean; onRunNow: () => void }) {
+  const update = useUpdateJob(id);
+  const remove = useDeleteJob();
+  return (
+    <li className="flex items-center gap-4 border rounded-md p-4">
+      <span className={`h-2 w-2 rounded-full ${enabled ? "bg-green-500" : "bg-muted-foreground"}`} />
+      <div className="flex-1 min-w-0">
+        <Link to={`/editor/${id}`} className="font-medium hover:underline">{name}</Link>
+        <p className="text-sm text-muted-foreground font-mono">{cron}</p>
+        <NextFire cron={cron} enabled={enabled} />
+      </div>
+      <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2">
+          <Switch checked={enabled} onCheckedChange={(v) => update.mutate({ enabled: v })} aria-label={enabled ? "Disable job" : "Enable job"} />
+          <span className="text-xs text-muted-foreground w-10">{enabled ? "On" : "Off"}</span>
+        </div>
+        <Button size="sm" variant="outline" onClick={onRunNow}>Run now</Button>
+        <Link to={`/editor/${id}`}><Button size="sm" variant="outline">Edit</Button></Link>
+        <Button
+          size="sm"
+          variant="outline"
+          className="text-destructive hover:bg-destructive/10"
+          onClick={() => {
+            if (confirm(`Delete job "${name}"? This cannot be undone.`)) remove.mutate(id);
+          }}
+        >
+          Delete
+        </Button>
+      </div>
+    </li>
   );
 }

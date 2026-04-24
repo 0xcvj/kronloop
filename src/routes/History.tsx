@@ -15,26 +15,35 @@ export default function History() {
         <Heatmap />
       </div>
 
-      <table className="w-full text-sm">
-        <thead className="text-muted-foreground text-left">
-          <tr className="border-b"><th className="py-2">When</th><th>Job</th><th>Trigger</th><th>Status</th><th>Duration</th></tr>
-        </thead>
-        <tbody>
-          {runs.map(r => (
-            <tr key={r.id} className="border-b hover:bg-muted/30">
-              <td className="py-2 font-mono">{new Date(r.started_at).toLocaleString()}</td>
-              <td><Link to={`/runs/${r.id}`} className="hover:underline">{r.job_id.slice(0, 8)}…</Link></td>
-              <td>{r.trigger}</td>
-              <td>
-                {r.exit_code === null ? <Badge variant="secondary">running</Badge>
-                  : r.exit_code === 0 ? <Badge className="bg-emerald-600">ok</Badge>
-                  : <Badge variant="destructive">exit {r.exit_code}</Badge>}
-              </td>
-              <td>{r.duration_ms ? `${(r.duration_ms / 1000).toFixed(1)}s` : "—"}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      {runs.length === 0 ? (
+        <div className="rounded-md border border-dashed py-16 text-center">
+          <p className="font-serif text-2xl mb-2">No runs yet</p>
+          <p className="text-sm text-muted-foreground">
+            Once a job fires — on schedule or via <span className="font-mono">Run now</span> — its history will show up here.
+          </p>
+        </div>
+      ) : (
+        <table className="w-full text-sm">
+          <thead className="text-muted-foreground text-left">
+            <tr className="border-b"><th className="py-2">When</th><th>Job</th><th>Trigger</th><th>Status</th><th>Duration</th></tr>
+          </thead>
+          <tbody>
+            {runs.map(r => (
+              <tr key={r.id} className="border-b hover:bg-muted/30">
+                <td className="py-2 font-mono">{new Date(r.started_at).toLocaleString()}</td>
+                <td><Link to={`/runs/${r.id}`} className="hover:underline">{r.job_id.slice(0, 8)}…</Link></td>
+                <td>{r.trigger}</td>
+                <td>
+                  {r.exit_code === null ? <Badge variant="secondary">running</Badge>
+                    : r.exit_code === 0 ? <Badge className="bg-emerald-600">ok</Badge>
+                    : <Badge variant="destructive">exit {r.exit_code}</Badge>}
+                </td>
+                <td>{r.duration_ms ? `${(r.duration_ms / 1000).toFixed(1)}s` : "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </div>
   );
 }
