@@ -10,17 +10,23 @@ pub struct LaunchdDriver<R: CommandRunner> {
 
 impl<R: CommandRunner> LaunchdDriver<R> {
     pub fn new(runner: R, launch_agents_dir: PathBuf) -> Self {
-        Self { runner, launch_agents_dir }
+        Self {
+            runner,
+            launch_agents_dir,
+        }
     }
 
     fn plist_path(&self, uuid: &str) -> PathBuf {
-        self.launch_agents_dir.join(format!("app.relay.{uuid}.plist"))
+        self.launch_agents_dir
+            .join(format!("app.relay.{uuid}.plist"))
     }
 }
 
 fn build_plist(job: &Job, runner_path: &Path) -> plist::Value {
     use plist::Value;
-    let parts: Vec<i32> = job.cron.split_whitespace()
+    let parts: Vec<i32> = job
+        .cron
+        .split_whitespace()
         .filter_map(|s| s.parse::<i32>().ok())
         .collect();
     // 5-field cron: minute hour dom month dow. launchd wants separate keys.
@@ -29,17 +35,30 @@ fn build_plist(job: &Job, runner_path: &Path) -> plist::Value {
         _ => (None, None),
     };
     let mut calendar = plist::Dictionary::new();
-    if let Some(m) = min { calendar.insert("Minute".into(), Value::Integer(m.into())); }
-    if let Some(h) = hr { calendar.insert("Hour".into(), Value::Integer(h.into())); }
+    if let Some(m) = min {
+        calendar.insert("Minute".into(), Value::Integer(m.into()));
+    }
+    if let Some(h) = hr {
+        calendar.insert("Hour".into(), Value::Integer(h.into()));
+    }
 
     let mut dict = plist::Dictionary::new();
-    dict.insert("Label".into(), Value::String(format!("app.relay.{}", job.id)));
-    dict.insert("ProgramArguments".into(), Value::Array(vec![
-        Value::String(runner_path.to_string_lossy().into_owned()),
-        Value::String(job.name.clone()),
-    ]));
+    dict.insert(
+        "Label".into(),
+        Value::String(format!("app.relay.{}", job.id)),
+    );
+    dict.insert(
+        "ProgramArguments".into(),
+        Value::Array(vec![
+            Value::String(runner_path.to_string_lossy().into_owned()),
+            Value::String(job.name.clone()),
+        ]),
+    );
     let mut env = plist::Dictionary::new();
-    env.insert("RELAY_RUN_TRIGGER".into(), Value::String("scheduled".into()));
+    env.insert(
+        "RELAY_RUN_TRIGGER".into(),
+        Value::String("scheduled".into()),
+    );
     dict.insert("EnvironmentVariables".into(), Value::Dictionary(env));
     dict.insert("StartCalendarInterval".into(), Value::Dictionary(calendar));
     dict.insert("RunAtLoad".into(), Value::Boolean(false));
@@ -56,8 +75,12 @@ impl<R: CommandRunner> SchedulerDriver for LaunchdDriver<R> {
         std::fs::write(&path, bytes)?;
 
         // Unload then load (idempotent).
-        let _ = self.runner.run("launchctl", &["unload", path.to_str().unwrap()], None);
-        let out = self.runner.run("launchctl", &["load", "-w", path.to_str().unwrap()], None)?;
+        let _ = self
+            .runner
+            .run("launchctl", &["unload", path.to_str().unwrap()], None);
+        let out = self
+            .runner
+            .run("launchctl", &["load", "-w", path.to_str().unwrap()], None)?;
         if out.code != 0 {
             bail!("launchctl load failed: {}", out.stderr);
         }
@@ -67,7 +90,9 @@ impl<R: CommandRunner> SchedulerDriver for LaunchdDriver<R> {
     fn uninstall(&self, job_uuid: &str) -> Result<()> {
         let path = self.plist_path(job_uuid);
         if path.exists() {
-            let _ = self.runner.run("launchctl", &["unload", path.to_str().unwrap()], None);
+            let _ = self
+                .runner
+                .run("launchctl", &["unload", path.to_str().unwrap()], None);
             std::fs::remove_file(&path)?;
         }
         Ok(())
@@ -82,20 +107,48 @@ impl<R: CommandRunner> SchedulerDriver for LaunchdDriver<R> {
         for entry in entries.flatten() {
             let path = entry.path();
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if let Some(uuid) = name.strip_prefix("app.relay.").and_then(|n| n.strip_suffix(".plist")) {
+            if let Some(uuid) = name
+                .strip_prefix("app.relay.")
+                .and_then(|n| n.strip_suffix(".plist"))
+            {
                 // Parse plist.
-                let v: plist::Value = plist::from_file(&path).map_err(|e| anyhow!("parse plist {path:?}: {e}"))?;
-                let dict = v.as_dictionary().ok_or_else(|| anyhow!("not a plist dict"))?;
-                let args = dict.get("ProgramArguments").and_then(|v| v.as_array())
+                let v: plist::Value =
+                    plist::from_file(&path).map_err(|e| anyhow!("parse plist {path:?}: {e}"))?;
+                let dict = v
+                    .as_dictionary()
+                    .ok_or_else(|| anyhow!("not a plist dict"))?;
+                let args = dict
+                    .get("ProgramArguments")
+                    .and_then(|v| v.as_array())
                     .ok_or_else(|| anyhow!("no ProgramArguments"))?;
-                let name = args.get(1).and_then(|v| v.as_string()).unwrap_or("").to_string();
-                let interval = dict.get("StartCalendarInterval").and_then(|v| v.as_dictionary());
-                let cron = interval.map(|d| {
-                    let min = d.get("Minute").and_then(|v| v.as_signed_integer()).map(|n| n.to_string()).unwrap_or("*".into());
-                    let hr = d.get("Hour").and_then(|v| v.as_signed_integer()).map(|n| n.to_string()).unwrap_or("*".into());
-                    format!("{min} {hr} * * *")
-                }).unwrap_or_default();
-                out.push(InstalledEntry { job_uuid: uuid.to_string(), name, cron });
+                let name = args
+                    .get(1)
+                    .and_then(|v| v.as_string())
+                    .unwrap_or("")
+                    .to_string();
+                let interval = dict
+                    .get("StartCalendarInterval")
+                    .and_then(|v| v.as_dictionary());
+                let cron = interval
+                    .map(|d| {
+                        let min = d
+                            .get("Minute")
+                            .and_then(|v| v.as_signed_integer())
+                            .map(|n| n.to_string())
+                            .unwrap_or("*".into());
+                        let hr = d
+                            .get("Hour")
+                            .and_then(|v| v.as_signed_integer())
+                            .map(|n| n.to_string())
+                            .unwrap_or("*".into());
+                        format!("{min} {hr} * * *")
+                    })
+                    .unwrap_or_default();
+                out.push(InstalledEntry {
+                    job_uuid: uuid.to_string(),
+                    name,
+                    cron,
+                });
             }
         }
         Ok(out)
@@ -108,23 +161,38 @@ mod tests {
     use crate::driver::CmdOutput;
     use std::sync::{Arc, Mutex};
 
-    struct MockRunner { calls: Arc<Mutex<Vec<Vec<String>>>> }
+    struct MockRunner {
+        calls: Arc<Mutex<Vec<Vec<String>>>>,
+    }
     impl CommandRunner for MockRunner {
         fn run(&self, program: &str, args: &[&str], _stdin: Option<&str>) -> Result<CmdOutput> {
             let mut all = vec![program.to_string()];
             all.extend(args.iter().map(|s| s.to_string()));
             self.calls.lock().unwrap().push(all);
-            Ok(CmdOutput { stdout: String::new(), stderr: String::new(), code: 0 })
+            Ok(CmdOutput {
+                stdout: String::new(),
+                stderr: String::new(),
+                code: 0,
+            })
         }
     }
 
     fn sample(id: &str, name: &str, cron: &str) -> Job {
         Job {
-            id: id.into(), name: name.into(), cron: cron.into(),
-            prompt_path: "/p".into(), enabled: true,
-            model: None, cwd: None, allowed_tools: None,
-            mcp: None, env: None, timeout_sec: 60,
-            deleted_at: None, created_at: 0, updated_at: 0,
+            id: id.into(),
+            name: name.into(),
+            cron: cron.into(),
+            prompt_path: "/p".into(),
+            enabled: true,
+            model: None,
+            cwd: None,
+            allowed_tools: None,
+            mcp: None,
+            env: None,
+            timeout_sec: 60,
+            deleted_at: None,
+            created_at: 0,
+            updated_at: 0,
         }
     }
 
@@ -132,9 +200,16 @@ mod tests {
     fn install_writes_plist_and_loads() {
         let tmp = tempfile::tempdir().unwrap();
         let calls = Arc::new(Mutex::new(vec![]));
-        let driver = LaunchdDriver::new(MockRunner { calls: calls.clone() }, tmp.path().to_path_buf());
+        let driver = LaunchdDriver::new(
+            MockRunner {
+                calls: calls.clone(),
+            },
+            tmp.path().to_path_buf(),
+        );
         let job = sample("abc-123", "nightly", "47 9 * * *");
-        driver.install(&job, Path::new("/usr/local/bin/relay-run")).unwrap();
+        driver
+            .install(&job, Path::new("/usr/local/bin/relay-run"))
+            .unwrap();
         let plist_path = tmp.path().join("app.relay.abc-123.plist");
         assert!(plist_path.exists());
         let contents = std::fs::read_to_string(&plist_path).unwrap();
