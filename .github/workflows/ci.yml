@@ -25,6 +25,11 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev
       - name: Install cargo-nextest
         uses: taiki-e/install-action@nextest
+      - name: Stage relay-run sidecar
+        # Tauri's build.rs validates `externalBin` at compile time, so the
+        # triple-suffixed sidecar must exist before any cargo command that
+        # touches the `relay` crate (clippy --all-targets, cargo build, …).
+        run: node scripts/stage-sidecar.mjs --release
       - name: Format
         if: runner.os == 'Linux'
         run: cargo fmt --all -- --check
@@ -49,4 +54,4 @@ jobs:
         with: { node-version: 20, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
-      - run: pnpm test --run
+      - run: pnpm test -- --run
