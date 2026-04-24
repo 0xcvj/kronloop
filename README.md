@@ -1,14 +1,45 @@
 # Relay
 
-Cross-platform desktop app for scheduling Claude Code runs.
+Schedule Claude Code runs from a beautiful desktop app. Cross-platform: Linux, macOS, Windows.
 
-Status: pre-v0.1 in active development. See [design spec](../Obsidian/docs/superpowers/specs/2026-04-23-relay-desktop-app-design.md) and [plan](../Obsidian/docs/superpowers/plans/2026-04-23-relay-desktop-app.md).
+## Install (v0.1 — unsigned)
+
+Download the latest release from [GitHub Releases](https://github.com/jace/relay/releases).
+
+- **macOS (.dmg)** — open, drag Relay.app to Applications. First launch: right-click the icon → Open → Open.
+- **Windows (.msi)** — double-click to install. First launch: SmartScreen may appear → More info → Run anyway.
+- **Linux (.AppImage)** — `chmod +x Relay-*.AppImage && ./Relay-*.AppImage`.
+- **Linux (.deb)** — `sudo dpkg -i Relay_*.deb`.
+
+Signed, auto-updating builds ship in v0.2.
 
 ## Prerequisites
 
-- [Claude Code](https://docs.claude.com/en/docs/claude-code) installed and authenticated
-- An active Claude subscription
+- [Claude Code](https://docs.claude.com/en/docs/claude-code) installed and authenticated.
+- An active Claude subscription.
+
+Relay does not ship or replicate Claude Code; it schedules runs of your local `claude -p` on your terms.
+
+## How it works
+
+Relay writes one entry in your native OS scheduler (`cron`, `launchd`, or Task Scheduler) per enabled job. Each entry calls a small helper binary (`relay-run`) that spawns `claude -p` with your saved prompt, logs the output, and records the run. The app itself is an editor and observer — **scheduled runs fire even if the app is closed, crashed, or uninstalled** until you explicitly remove the job.
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) (coming soon).
+```bash
+git clone https://github.com/jace/relay
+cd relay
+pnpm install
+pnpm tauri dev
+```
+
+Run tests:
+```bash
+cargo test --workspace
+pnpm typecheck && pnpm test --run
+pnpm e2e
+```
+
+## License
+
+MIT.
