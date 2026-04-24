@@ -20,7 +20,24 @@ pub fn run() {
         .manage(state)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
-        .invoke_handler(tauri::generate_handler![])
+        .invoke_handler(tauri::generate_handler![
+            commands::jobs::list_jobs,
+            commands::jobs::get_job,
+            commands::jobs::create_job,
+            commands::jobs::update_job,
+            commands::jobs::delete_job,
+            commands::runs::list_runs,
+            commands::runs::run_now,
+            commands::runs::tail_log,
+            commands::runs::heatmap,
+            commands::scheduler::install_job,
+            commands::scheduler::uninstall_job,
+            commands::scheduler::list_installed,
+            commands::scheduler::repair_entries,
+            commands::system::detect_claude_binary,
+            commands::system::pick_directory,
+            commands::system::prepare_for_uninstall,
+        ])
         .run(tauri::generate_context!())
         .expect("tauri run");
 }
