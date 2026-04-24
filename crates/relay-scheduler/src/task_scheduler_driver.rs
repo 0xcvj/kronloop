@@ -18,9 +18,11 @@ fn task_name(uuid: &str) -> String {
 }
 
 /// Turn `minute hour dom mon dow` into `schtasks` triggers. We support:
-/// - daily: `M H * * *`   -> /SC DAILY /ST H:M
-/// - weekly: `M H * * D`  -> /SC WEEKLY /D <Mon|...> /ST H:M
-/// - hourly: `M * * * *`  -> /SC HOURLY /MO 1 /ST 00:M
+/// - daily:   `M H * * *`   -> /SC DAILY /ST H:M
+/// - weekly:  `M H * * D`   -> /SC WEEKLY /D <Mon|...> /ST H:M
+/// - hourly:  `M * * * *`   -> /SC HOURLY /MO 1 /ST 00:M
+/// - monthly: `M H D * *`   -> /SC MONTHLY /D <day> /ST H:M
+/// - yearly:  `M H D N *`   -> /SC MONTHLY /D <day> /M <JAN|...> /ST H:M
 ///
 /// Anything else falls through to /SC MINUTE /MO 1 as a safety net (and we log).
 fn cron_to_schtasks_args(cron: &str) -> Vec<String> {
@@ -30,17 +32,15 @@ fn cron_to_schtasks_args(cron: &str) -> Vec<String> {
     }
     let (min, hr, dom, mon, dow) = (parts[0], parts[1], parts[2], parts[3], parts[4]);
     let is_num = |s: &str| s.parse::<u32>().is_ok();
+    let hhmm = |h: &str, m: &str| {
+        format!(
+            "{:0>2}:{:0>2}",
+            h.parse::<u32>().unwrap(),
+            m.parse::<u32>().unwrap()
+        )
+    };
     if is_num(min) && is_num(hr) && dom == "*" && mon == "*" && dow == "*" {
-        return vec![
-            "/SC".into(),
-            "DAILY".into(),
-            "/ST".into(),
-            format!(
-                "{:0>2}:{:0>2}",
-                hr.parse::<u32>().unwrap(),
-                min.parse::<u32>().unwrap()
-            ),
-        ];
+        return vec!["/SC".into(), "DAILY".into(), "/ST".into(), hhmm(hr, min)];
     }
     if is_num(min) && is_num(hr) && dom == "*" && mon == "*" && is_num(dow) {
         const DAYS: [&str; 7] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
@@ -51,11 +51,7 @@ fn cron_to_schtasks_args(cron: &str) -> Vec<String> {
             "/D".into(),
             DAYS[d].into(),
             "/ST".into(),
-            format!(
-                "{:0>2}:{:0>2}",
-                hr.parse::<u32>().unwrap(),
-                min.parse::<u32>().unwrap()
-            ),
+            hhmm(hr, min),
         ];
     }
     if is_num(min) && hr == "*" && dom == "*" && mon == "*" && dow == "*" {
@@ -66,6 +62,34 @@ fn cron_to_schtasks_args(cron: &str) -> Vec<String> {
             "1".into(),
             "/ST".into(),
             format!("00:{:0>2}", min.parse::<u32>().unwrap()),
+        ];
+    }
+    // Yearly: specific day-of-month and month.
+    if is_num(min) && is_num(hr) && is_num(dom) && is_num(mon) && dow == "*" {
+        const MONTHS: [&str; 12] = [
+            "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+        ];
+        let m_idx = mon.parse::<usize>().unwrap_or(1).clamp(1, 12) - 1;
+        return vec![
+            "/SC".into(),
+            "MONTHLY".into(),
+            "/D".into(),
+            dom.parse::<u32>().unwrap().to_string(),
+            "/M".into(),
+            MONTHS[m_idx].into(),
+            "/ST".into(),
+            hhmm(hr, min),
+        ];
+    }
+    // Monthly: specific day-of-month, any month.
+    if is_num(min) && is_num(hr) && is_num(dom) && mon == "*" && dow == "*" {
+        return vec![
+            "/SC".into(),
+            "MONTHLY".into(),
+            "/D".into(),
+            dom.parse::<u32>().unwrap().to_string(),
+            "/ST".into(),
+            hhmm(hr, min),
         ];
     }
     vec!["/SC".into(), "MINUTE".into(), "/MO".into(), "1".into()]
@@ -187,6 +211,30 @@ mod tests {
     fn weekly_cron_becomes_sc_weekly_mon() {
         let a = cron_to_schtasks_args("0 9 * * 1");
         assert_eq!(a, vec!["/SC", "WEEKLY", "/D", "MON", "/ST", "09:00"]);
+    }
+
+    #[test]
+    fn monthly_cron_becomes_sc_monthly() {
+        let a = cron_to_schtasks_args("0 9 15 * *");
+        assert_eq!(a, vec!["/SC", "MONTHLY", "/D", "15", "/ST", "09:00"]);
+    }
+
+    #[test]
+    fn yearly_cron_becomes_sc_monthly_with_month() {
+        let a = cron_to_schtasks_args("0 9 1 1 *");
+        assert_eq!(
+            a,
+            vec!["/SC", "MONTHLY", "/D", "1", "/M", "JAN", "/ST", "09:00"]
+        );
+    }
+
+    #[test]
+    fn yearly_cron_july_maps_to_jul() {
+        let a = cron_to_schtasks_args("30 14 4 7 *");
+        assert_eq!(
+            a,
+            vec!["/SC", "MONTHLY", "/D", "4", "/M", "JUL", "/ST", "14:30"]
+        );
     }
 
     #[test]

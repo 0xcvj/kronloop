@@ -24,22 +24,36 @@ impl<R: CommandRunner> LaunchdDriver<R> {
 
 fn build_plist(job: &Job, runner_path: &Path) -> plist::Value {
     use plist::Value;
-    let parts: Vec<i32> = job
-        .cron
-        .split_whitespace()
-        .filter_map(|s| s.parse::<i32>().ok())
-        .collect();
     // 5-field cron: minute hour dom month dow. launchd wants separate keys.
-    let (min, hr) = match parts.as_slice() {
-        [min, hr, ..] => (Some(*min), Some(*hr)),
-        _ => (None, None),
-    };
+    // For each field: a plain numeric literal maps to the corresponding plist
+    // key; `*` or any more complex expression (ranges, lists, steps) causes
+    // that key to be omitted, which launchd treats as "any". This means
+    // monthly cron (e.g. `0 9 15 * *`) emits Day/Hour/Minute and yearly cron
+    // (e.g. `0 9 1 1 *`) emits Month/Day/Hour/Minute.
+    let parts: Vec<&str> = job.cron.split_whitespace().collect();
+    let field = |idx: usize| -> Option<i32> { parts.get(idx).and_then(|s| s.parse::<i32>().ok()) };
+    let min = field(0);
+    let hr = field(1);
+    let dom = field(2);
+    let mon = field(3);
+    let dow = field(4);
+
     let mut calendar = plist::Dictionary::new();
     if let Some(m) = min {
         calendar.insert("Minute".into(), Value::Integer(m.into()));
     }
     if let Some(h) = hr {
         calendar.insert("Hour".into(), Value::Integer(h.into()));
+    }
+    if let Some(d) = dom {
+        calendar.insert("Day".into(), Value::Integer(d.into()));
+    }
+    if let Some(m) = mon {
+        calendar.insert("Month".into(), Value::Integer(m.into()));
+    }
+    if let Some(w) = dow {
+        // launchd Weekday uses 0=Sunday, matching cron's dow semantics.
+        calendar.insert("Weekday".into(), Value::Integer(w.into()));
     }
 
     let mut dict = plist::Dictionary::new();
@@ -131,17 +145,20 @@ impl<R: CommandRunner> SchedulerDriver for LaunchdDriver<R> {
                     .and_then(|v| v.as_dictionary());
                 let cron = interval
                     .map(|d| {
-                        let min = d
-                            .get("Minute")
-                            .and_then(|v| v.as_signed_integer())
-                            .map(|n| n.to_string())
-                            .unwrap_or("*".into());
-                        let hr = d
-                            .get("Hour")
-                            .and_then(|v| v.as_signed_integer())
-                            .map(|n| n.to_string())
-                            .unwrap_or("*".into());
-                        format!("{min} {hr} * * *")
+                        let field = |key: &str| {
+                            d.get(key)
+                                .and_then(|v| v.as_signed_integer())
+                                .map(|n| n.to_string())
+                                .unwrap_or_else(|| "*".into())
+                        };
+                        format!(
+                            "{} {} {} {} {}",
+                            field("Minute"),
+                            field("Hour"),
+                            field("Day"),
+                            field("Month"),
+                            field("Weekday")
+                        )
                     })
                     .unwrap_or_default();
                 out.push(InstalledEntry {
@@ -232,6 +249,83 @@ mod tests {
         assert_eq!(entries[0].job_uuid, "abc-123");
         assert_eq!(entries[0].name, "nightly");
         assert_eq!(entries[0].cron, "47 9 * * *");
+    }
+
+    #[test]
+    fn monthly_cron_includes_day_but_no_month() {
+        let job = sample("abc-123", "monthly", "0 9 15 * *");
+        let plist = build_plist(&job, Path::new("/bin/true"));
+        let dict = plist.as_dictionary().unwrap();
+        let cal = dict
+            .get("StartCalendarInterval")
+            .and_then(|v| v.as_dictionary())
+            .unwrap();
+        assert_eq!(
+            cal.get("Minute").and_then(|v| v.as_signed_integer()),
+            Some(0)
+        );
+        assert_eq!(cal.get("Hour").and_then(|v| v.as_signed_integer()), Some(9));
+        assert_eq!(cal.get("Day").and_then(|v| v.as_signed_integer()), Some(15));
+        assert!(cal.get("Month").is_none());
+        assert!(cal.get("Weekday").is_none());
+    }
+
+    #[test]
+    fn yearly_cron_includes_day_and_month() {
+        let job = sample("abc-123", "yearly", "0 9 1 1 *");
+        let plist = build_plist(&job, Path::new("/bin/true"));
+        let dict = plist.as_dictionary().unwrap();
+        let cal = dict
+            .get("StartCalendarInterval")
+            .and_then(|v| v.as_dictionary())
+            .unwrap();
+        assert_eq!(
+            cal.get("Minute").and_then(|v| v.as_signed_integer()),
+            Some(0)
+        );
+        assert_eq!(cal.get("Hour").and_then(|v| v.as_signed_integer()), Some(9));
+        assert_eq!(cal.get("Day").and_then(|v| v.as_signed_integer()), Some(1));
+        assert_eq!(
+            cal.get("Month").and_then(|v| v.as_signed_integer()),
+            Some(1)
+        );
+        assert!(cal.get("Weekday").is_none());
+    }
+
+    #[test]
+    fn weekly_cron_includes_weekday_only() {
+        let job = sample("abc-123", "weekly", "0 9 * * 1");
+        let plist = build_plist(&job, Path::new("/bin/true"));
+        let dict = plist.as_dictionary().unwrap();
+        let cal = dict
+            .get("StartCalendarInterval")
+            .and_then(|v| v.as_dictionary())
+            .unwrap();
+        assert_eq!(
+            cal.get("Weekday").and_then(|v| v.as_signed_integer()),
+            Some(1)
+        );
+        assert!(cal.get("Day").is_none());
+        assert!(cal.get("Month").is_none());
+    }
+
+    #[test]
+    fn daily_cron_includes_only_time_fields() {
+        let job = sample("abc-123", "daily", "30 9 * * *");
+        let plist = build_plist(&job, Path::new("/bin/true"));
+        let dict = plist.as_dictionary().unwrap();
+        let cal = dict
+            .get("StartCalendarInterval")
+            .and_then(|v| v.as_dictionary())
+            .unwrap();
+        assert_eq!(
+            cal.get("Minute").and_then(|v| v.as_signed_integer()),
+            Some(30)
+        );
+        assert_eq!(cal.get("Hour").and_then(|v| v.as_signed_integer()), Some(9));
+        assert!(cal.get("Day").is_none());
+        assert!(cal.get("Month").is_none());
+        assert!(cal.get("Weekday").is_none());
     }
 
     #[test]
