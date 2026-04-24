@@ -2,8 +2,12 @@ use crate::commands::jobs::ApiError;
 use crate::state::AppState;
 
 #[tauri::command]
-pub async fn detect_claude_binary(_state: tauri::State<'_, AppState>) -> Result<Option<String>, ApiError> {
-    Ok(which::which("claude").ok().map(|p| p.to_string_lossy().into_owned()))
+pub async fn detect_claude_binary(
+    _state: tauri::State<'_, AppState>,
+) -> Result<Option<String>, ApiError> {
+    Ok(which::which("claude")
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned()))
 }
 #[tauri::command]
 pub async fn pick_directory(_app: tauri::AppHandle) -> Result<Option<String>, ApiError> {
@@ -12,7 +16,10 @@ pub async fn pick_directory(_app: tauri::AppHandle) -> Result<Option<String>, Ap
 }
 #[tauri::command]
 pub async fn prepare_for_uninstall(state: tauri::State<'_, AppState>) -> Result<u64, ApiError> {
-    let entries = state.scheduler.list().map_err(|e| ApiError::Internal(e.to_string()))?;
+    let entries = state
+        .scheduler
+        .list()
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     let mut n = 0;
     for e in &entries {
         let _ = state.scheduler.uninstall(&e.job_uuid);

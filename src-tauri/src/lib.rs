@@ -23,7 +23,7 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .setup(move |app| {
             let handle = app.handle().clone();
-            let _ = events::start_watcher(handle, &data_dir);
+            events::start_watcher(handle, &data_dir);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

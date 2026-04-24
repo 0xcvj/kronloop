@@ -33,21 +33,17 @@ pub async fn list_jobs(state: tauri::State<'_, AppState>) -> Result<Vec<Job>, Ap
 }
 
 #[tauri::command]
-pub async fn get_job(
-    state: tauri::State<'_, AppState>,
-    id: String,
-) -> Result<Job, ApiError> {
+pub async fn get_job(state: tauri::State<'_, AppState>, id: String) -> Result<Job, ApiError> {
     Ok(state.repo.get_job(&id).await?)
 }
 
 #[tauri::command]
-pub async fn create_job(
-    state: tauri::State<'_, AppState>,
-    new: NewJob,
-) -> Result<Job, ApiError> {
+pub async fn create_job(state: tauri::State<'_, AppState>, new: NewJob) -> Result<Job, ApiError> {
     let job = state.repo.create_job(&state.dirs, new).await?;
     if job.enabled {
-        state.scheduler.install(&job, &state.runner_path)
+        state
+            .scheduler
+            .install(&job, &state.runner_path)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
     }
     Ok(job)
@@ -63,20 +59,23 @@ pub async fn update_job(
     let updated = state.repo.update_job(&state.dirs, &id, patch).await?;
     let was_enabled = before.enabled;
     let now_enabled = updated.enabled;
-    if was_enabled { state.scheduler.uninstall(&id).ok(); }
+    if was_enabled {
+        state.scheduler.uninstall(&id).ok();
+    }
     if now_enabled {
-        state.scheduler.install(&updated, &state.runner_path)
+        state
+            .scheduler
+            .install(&updated, &state.runner_path)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
     }
     Ok(updated)
 }
 
 #[tauri::command]
-pub async fn delete_job(
-    state: tauri::State<'_, AppState>,
-    id: String,
-) -> Result<(), ApiError> {
-    state.scheduler.uninstall(&id)
+pub async fn delete_job(state: tauri::State<'_, AppState>, id: String) -> Result<(), ApiError> {
+    state
+        .scheduler
+        .uninstall(&id)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     state.repo.soft_delete_job(&state.dirs, &id).await?;
     Ok(())

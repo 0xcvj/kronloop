@@ -26,10 +26,13 @@ pub async fn run_now(
             .env("RELAY_RUN_TRIGGER", "manual")
             .env("RELAY_DATA_DIR", &data_dir);
         let status = cmd.status().await;
-        let _ = app.emit("run_finished", serde_json::json!({
-            "job_id": job.id,
-            "exit_code": status.ok().and_then(|s| s.code()),
-        }));
+        let _ = app.emit(
+            "run_finished",
+            serde_json::json!({
+                "job_id": job.id,
+                "exit_code": status.ok().and_then(|s| s.code()),
+            }),
+        );
     });
     Ok(())
 }

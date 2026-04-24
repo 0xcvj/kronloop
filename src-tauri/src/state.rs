@@ -17,8 +17,19 @@ impl AppState {
         // Dev: binary in target/debug. Packaged: will be set by tauri.conf.json `resources`.
         let runner_path = std::env::current_exe()?
             .parent()
-            .map(|p| p.join(if cfg!(windows) { "relay-run.exe" } else { "relay-run" }))
+            .map(|p| {
+                p.join(if cfg!(windows) {
+                    "relay-run.exe"
+                } else {
+                    "relay-run"
+                })
+            })
             .unwrap_or_else(|| std::path::PathBuf::from("relay-run"));
-        Ok(Self { repo, dirs, scheduler, runner_path })
+        Ok(Self {
+            repo,
+            dirs,
+            scheduler,
+            runner_path,
+        })
     }
 }
