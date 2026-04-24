@@ -2,6 +2,7 @@ import { Link, NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { useRef } from "react";
 import { useGSAP } from "@gsap/react";
 import gsap from "gsap";
+import { useClaudeBinary } from "@/lib/queries";
 import Home from "./routes/Home";
 import Editor from "./routes/Editor";
 import History from "./routes/History";
@@ -11,6 +12,7 @@ import Settings from "./routes/Settings";
 export default function App() {
   const { pathname } = useLocation();
   const mainRef = useRef<HTMLDivElement>(null);
+  const { data: claudePath } = useClaudeBinary();
 
   useGSAP(() => {
     gsap.fromTo(
@@ -21,23 +23,30 @@ export default function App() {
   }, { dependencies: [pathname], scope: mainRef });
 
   return (
-    <div className="min-h-screen grid grid-cols-[240px_1fr]">
-      <aside className="border-r bg-muted/30 p-6 flex flex-col gap-1">
-        <Link to="/" className="font-serif text-3xl mb-8">Relay</Link>
-        <NavItem to="/">Home</NavItem>
-        <NavItem to="/editor/new">New job</NavItem>
-        <NavItem to="/history">History</NavItem>
-        <NavItem to="/settings">Settings</NavItem>
-      </aside>
-      <main ref={mainRef} className="p-10 overflow-auto">
-        <Routes>
-          <Route path="/" element={<Home />} />
-          <Route path="/editor/:id" element={<Editor />} />
-          <Route path="/history" element={<History />} />
-          <Route path="/runs/:id" element={<RunDetail />} />
-          <Route path="/settings" element={<Settings />} />
-        </Routes>
-      </main>
+    <div className="min-h-screen flex flex-col">
+      {claudePath === null && (
+        <div className="bg-destructive/10 border-b border-destructive/30 px-6 py-3 text-sm">
+          Claude Code isn't on your PATH. Jobs can be saved but won't run until it's installed.
+        </div>
+      )}
+      <div className="flex-1 grid grid-cols-[240px_1fr]">
+        <aside className="border-r bg-muted/30 p-6 flex flex-col gap-1">
+          <Link to="/" className="font-serif text-3xl mb-8">Relay</Link>
+          <NavItem to="/">Home</NavItem>
+          <NavItem to="/editor/new">New job</NavItem>
+          <NavItem to="/history">History</NavItem>
+          <NavItem to="/settings">Settings</NavItem>
+        </aside>
+        <main ref={mainRef} className="p-10 overflow-auto">
+          <Routes>
+            <Route path="/" element={<Home />} />
+            <Route path="/editor/:id" element={<Editor />} />
+            <Route path="/history" element={<History />} />
+            <Route path="/runs/:id" element={<RunDetail />} />
+            <Route path="/settings" element={<Settings />} />
+          </Routes>
+        </main>
+      </div>
     </div>
   );
 }

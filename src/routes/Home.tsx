@@ -6,6 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useQueryClient } from "@tanstack/react-query";
 import { NextFire } from "@/components/NextFire";
 import { fireFirstSuccess } from "@/components/Confetti";
+import { EmptyState } from "@/components/EmptyState";
 
 export default function Home() {
   const { data: jobs = [], isLoading } = useJobs();
@@ -29,7 +30,7 @@ export default function Home() {
         <Link to="/editor/new"><Button>New job</Button></Link>
       </div>
       {jobs.length === 0 ? (
-        <p className="text-muted-foreground">No jobs yet. Create one to get started.</p>
+        <EmptyState />
       ) : (
         <ul className="space-y-2">
           {jobs.map(j => (
