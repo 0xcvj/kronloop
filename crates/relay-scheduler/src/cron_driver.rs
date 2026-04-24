@@ -189,6 +189,7 @@ mod tests {
             mcp: None,
             env: None,
             timeout_sec: 60,
+            dangerously_skip_permissions: false,
             deleted_at: None,
             created_at: 0,
             updated_at: 0,

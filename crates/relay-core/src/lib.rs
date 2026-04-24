@@ -29,6 +29,7 @@ mod tests {
             mcp: None,
             env: None,
             timeout_sec: 600,
+            dangerously_skip_permissions: false,
             deleted_at: None,
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_000_000,
@@ -64,7 +65,7 @@ mod tests {
     async fn repo_opens_and_migrates_in_memory() {
         let repo = db::Repo::open_in_memory().await.unwrap();
         let v = repo.settings_get("schema_version").await.unwrap();
-        assert_eq!(v.as_deref(), Some("1"));
+        assert_eq!(v.as_deref(), Some("2"));
     }
 
     #[test]
@@ -92,6 +93,7 @@ mod tests {
             mcp: None,
             env: None,
             timeout_sec: Some(300),
+            dangerously_skip_permissions: false,
         };
         let tmp = tempfile::tempdir().unwrap();
         std::env::set_var("RELAY_DATA_DIR", tmp.path());
@@ -107,6 +109,67 @@ mod tests {
 
         let jobs = repo.list_jobs(false).await.unwrap();
         assert_eq!(jobs.len(), 1);
+
+        std::env::remove_var("RELAY_DATA_DIR");
+    }
+
+    #[tokio::test]
+    async fn repo_dangerously_skip_permissions_roundtrip() {
+        let repo = db::Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("RELAY_DATA_DIR", tmp.path());
+        let dirs = paths::Dirs::resolve().unwrap();
+        dirs.ensure().unwrap();
+
+        let j = repo
+            .create_job(
+                &dirs,
+                job::NewJob {
+                    name: "unattended".into(),
+                    cron: "0 0 * * *".into(),
+                    prompt_body: "x".into(),
+                    enabled: true,
+                    model: None,
+                    cwd: None,
+                    allowed_tools: None,
+                    mcp: None,
+                    env: None,
+                    timeout_sec: None,
+                    dangerously_skip_permissions: true,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(j.dangerously_skip_permissions);
+        let fetched = repo.get_job(&j.id).await.unwrap();
+        assert!(fetched.dangerously_skip_permissions);
+
+        let updated = repo
+            .update_job(
+                &dirs,
+                &j.id,
+                job::JobPatch {
+                    dangerously_skip_permissions: Some(false),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!updated.dangerously_skip_permissions);
+
+        // Omitting the field on patch preserves the prior value.
+        let preserved = repo
+            .update_job(
+                &dirs,
+                &j.id,
+                job::JobPatch {
+                    name: Some("renamed".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!preserved.dangerously_skip_permissions);
 
         std::env::remove_var("RELAY_DATA_DIR");
     }
@@ -130,6 +193,7 @@ mod tests {
             mcp: None,
             env: None,
             timeout_sec: None,
+            dangerously_skip_permissions: false,
         };
         repo.create_job(&dirs, make("dup")).await.unwrap();
         let err = repo.create_job(&dirs, make("dup")).await.unwrap_err();
@@ -159,6 +223,7 @@ mod tests {
                     mcp: None,
                     env: None,
                     timeout_sec: None,
+                    dangerously_skip_permissions: false,
                 },
             )
             .await
@@ -202,6 +267,7 @@ mod tests {
             mcp: None,
             env: None,
             timeout_sec: None,
+            dangerously_skip_permissions: false,
         };
         schema::validate_new(&nj).unwrap();
     }
@@ -219,6 +285,7 @@ mod tests {
             mcp: None,
             env: None,
             timeout_sec: None,
+            dangerously_skip_permissions: false,
         };
         let err = schema::validate_new(&nj).unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "name"));
@@ -237,6 +304,7 @@ mod tests {
             mcp: None,
             env: None,
             timeout_sec: None,
+            dangerously_skip_permissions: false,
         };
         let err = schema::validate_new(&nj).unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "cron"));
@@ -255,6 +323,7 @@ mod tests {
             mcp: None,
             env: None,
             timeout_sec: None,
+            dangerously_skip_permissions: false,
         };
         let err = schema::validate_new(&nj).unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "prompt_body"));
@@ -282,6 +351,7 @@ mod tests {
                     mcp: None,
                     env: None,
                     timeout_sec: None,
+                    dangerously_skip_permissions: false,
                 },
             )
             .await
@@ -318,6 +388,7 @@ mod tests {
                     mcp: None,
                     env: None,
                     timeout_sec: None,
+                    dangerously_skip_permissions: false,
                 },
             )
             .await
@@ -360,6 +431,7 @@ mod tests {
                     mcp: None,
                     env: None,
                     timeout_sec: None,
+                    dangerously_skip_permissions: false,
                 },
             )
             .await
@@ -402,6 +474,7 @@ mod tests {
                     mcp: None,
                     env: None,
                     timeout_sec: None,
+                    dangerously_skip_permissions: false,
                 },
             )
             .await

@@ -22,6 +22,7 @@ const defaultForm: NewJob = {
   mcp: null,
   env: null,
   timeout_sec: 600,
+  dangerously_skip_permissions: false,
 };
 
 export default function Editor() {
@@ -64,6 +65,7 @@ export default function Editor() {
       mcp: job.mcp,
       env: job.env,
       timeout_sec: job.timeout_sec,
+      dangerously_skip_permissions: job.dangerously_skip_permissions,
     });
   }, [job?.id]);
 
@@ -86,6 +88,7 @@ export default function Editor() {
         enabled: form.enabled, model: form.model, cwd: form.cwd,
         allowed_tools: form.allowed_tools, mcp: form.mcp, env: form.env,
         timeout_sec: form.timeout_sec ?? undefined,
+        dangerously_skip_permissions: form.dangerously_skip_permissions,
       });
     }
     sessionStorage.removeItem(DRAFT_KEY);
@@ -122,6 +125,19 @@ export default function Editor() {
       <div className="flex items-center gap-3">
         <Switch checked={form.enabled} onCheckedChange={v => setForm({ ...form, enabled: v })} />
         <Label>Enabled</Label>
+      </div>
+
+      <div className="flex items-start gap-3">
+        <Switch
+          checked={form.dangerously_skip_permissions}
+          onCheckedChange={v => setForm({ ...form, dangerously_skip_permissions: v })}
+        />
+        <div>
+          <Label>Skip permission prompts</Label>
+          <p className="text-xs text-muted-foreground mt-1 max-w-md">
+            Runs <span className="font-mono">claude --dangerously-skip-permissions</span> so scheduled jobs can use tools without human approval. Relay has no TTY to respond to prompts, so unattended jobs that use tools need this on.
+          </p>
+        </div>
       </div>
 
       <div className="flex gap-2">

@@ -151,6 +151,9 @@ async fn run(job_name: &str) -> Result<i32> {
         args.push("--allowed-tools".into());
         args.push(tools.join(","));
     }
+    if job.dangerously_skip_permissions {
+        args.push("--dangerously-skip-permissions".into());
+    }
 
     let mut env: BTreeMap<String, String> = std::env::vars().collect();
     if let Some(extra) = &job.env {

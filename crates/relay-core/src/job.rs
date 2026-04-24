@@ -17,6 +17,7 @@ pub struct Job {
     #[sqlx(json(nullable))]
     pub env: Option<std::collections::BTreeMap<String, String>>,
     pub timeout_sec: i64,
+    pub dangerously_skip_permissions: bool,
     pub deleted_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
@@ -34,6 +35,8 @@ pub struct NewJob {
     pub mcp: Option<Vec<String>>,
     pub env: Option<std::collections::BTreeMap<String, String>>,
     pub timeout_sec: Option<i64>,
+    #[serde(default)]
+    pub dangerously_skip_permissions: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -48,4 +51,5 @@ pub struct JobPatch {
     pub mcp: Option<Option<Vec<String>>>,
     pub env: Option<Option<std::collections::BTreeMap<String, String>>>,
     pub timeout_sec: Option<i64>,
+    pub dangerously_skip_permissions: Option<bool>,
 }
