@@ -13,6 +13,8 @@ export function SchedulePicker({
   const [preset, setPreset] = useState<Preset>(() => parseCron(value));
 
   const onChangeRef = useRef(onChange);
+  // Keep ref current so the sync effect below always calls the latest prop
+  // without listing `onChange` as a dependency of that effect.
   useEffect(() => { onChangeRef.current = onChange; });
 
   useEffect(() => { onChangeRef.current(toCron(preset)); }, [preset]);
