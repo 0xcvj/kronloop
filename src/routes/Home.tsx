@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { useQueryClient } from "@tanstack/react-query";
+import { NextFire } from "@/components/NextFire";
 
 export default function Home() {
   const { data: jobs = [], isLoading } = useJobs();
@@ -35,6 +36,7 @@ export default function Home() {
               <div className="flex-1">
                 <Link to={`/editor/${j.id}`} className="font-medium hover:underline">{j.name}</Link>
                 <p className="text-sm text-muted-foreground font-mono">{j.cron}</p>
+                <NextFire cron={j.cron} enabled={j.enabled} />
               </div>
               <Button size="sm" variant="outline" onClick={() => runNow.mutate(j.id)}>Run now</Button>
             </li>
