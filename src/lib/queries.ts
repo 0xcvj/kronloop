@@ -1,0 +1,66 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ipc } from "./ipc";
+import type { JobPatch, NewJob, RunFilters } from "@/types/relay";
+
+export const qk = {
+  jobs: ["jobs"] as const,
+  job: (id: string) => ["job", id] as const,
+  runs: (filters: RunFilters) => ["runs", filters] as const,
+  heatmap: (days: number) => ["heatmap", days] as const,
+  installed: ["installed"] as const,
+  claude: ["claude-binary"] as const,
+};
+
+export function useJobs() {
+  return useQuery({ queryKey: qk.jobs, queryFn: ipc.listJobs });
+}
+export function useJob(id: string | undefined) {
+  return useQuery({
+    queryKey: id ? qk.job(id) : ["job", "none"],
+    queryFn: () => ipc.getJob(id!),
+    enabled: !!id,
+  });
+}
+export function useCreateJob() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (nj: NewJob) => ipc.createJob(nj),
+    onSuccess: () => qc.invalidateQueries({ queryKey: qk.jobs }),
+  });
+}
+export function useUpdateJob(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (patch: JobPatch) => ipc.updateJob(id, patch),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: qk.jobs });
+      qc.invalidateQueries({ queryKey: qk.job(id) });
+    },
+  });
+}
+export function useDeleteJob() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => ipc.deleteJob(id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: qk.jobs }),
+  });
+}
+export function useRuns(filters: RunFilters) {
+  return useQuery({ queryKey: qk.runs(filters), queryFn: () => ipc.listRuns(filters) });
+}
+export function useRunNow() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => ipc.runNow(id),
+    onSuccess: (_d, id) => {
+      qc.invalidateQueries({ queryKey: qk.jobs });
+      qc.invalidateQueries({ queryKey: qk.job(id) });
+    },
+  });
+}
+export function useHeatmap(days: number) {
+  return useQuery({ queryKey: qk.heatmap(days), queryFn: () => ipc.heatmap(days) });
+}
+export function useClaudeBinary() {
+  return useQuery({ queryKey: qk.claude, queryFn: ipc.detectClaudeBinary });
+}
