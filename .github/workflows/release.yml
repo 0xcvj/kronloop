@@ -44,16 +44,24 @@ jobs:
         run: node scripts/stage-sidecar.mjs --release --target=${{ matrix.target }}
       - name: Build Tauri
         run: pnpm tauri build --target ${{ matrix.target }}
+      - name: List bundle output (debug)
+        # If this tree is empty the upload glob silently uploads nothing
+        # and the `release` job fails with "pattern does not match". Keep
+        # this step for easy diagnosis if Tauri ever moves output paths.
+        shell: bash
+        run: |
+          echo "== target/${{ matrix.target }}/release/bundle =="
+          ls -laR target/${{ matrix.target }}/release/bundle/ || true
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: relay-${{ matrix.target }}
           path: |
-            src-tauri/target/${{ matrix.target }}/release/bundle/**/*.AppImage
-            src-tauri/target/${{ matrix.target }}/release/bundle/**/*.deb
-            src-tauri/target/${{ matrix.target }}/release/bundle/**/*.dmg
-            src-tauri/target/${{ matrix.target }}/release/bundle/**/*.msi
-            src-tauri/target/${{ matrix.target }}/release/bundle/**/*.exe
+            target/${{ matrix.target }}/release/bundle/**/*.AppImage
+            target/${{ matrix.target }}/release/bundle/**/*.deb
+            target/${{ matrix.target }}/release/bundle/**/*.dmg
+            target/${{ matrix.target }}/release/bundle/**/*.msi
+            target/${{ matrix.target }}/release/bundle/**/*.exe
 
   release:
     needs: build
@@ -62,6 +70,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+      - name: List downloaded artifacts (debug)
+        run: find artifacts -type f | head -40
       - uses: softprops/action-gh-release@v2
         with:
           draft: true
