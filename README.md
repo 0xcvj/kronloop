@@ -11,7 +11,7 @@ Download the latest release from [GitHub Releases](https://github.com/0xcvj/rela
 - **Linux (.AppImage)** — `chmod +x Relay-*.AppImage && ./Relay-*.AppImage`.
 - **Linux (.deb)** — `sudo dpkg -i Relay_*.deb`.
 
-Signed, auto-updating builds ship in v0.2.
+Signed, auto-updating builds ship in v0.2 — see [docs/v0.2-auto-update.md](docs/v0.2-auto-update.md) for the plan.
 
 ## Prerequisites
 
