@@ -4,8 +4,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "A Tauri App"
-authors = ["you"]
+description = "Schedule Claude Code runs from a beautiful desktop app."
+authors = ["Jacegrnd"]
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

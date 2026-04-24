@@ -25,10 +25,17 @@
     "active": true,
     "targets": "all",
     "externalBin": ["binaries/relay-run"],
+    "publisher": "Jacegrnd",
+    "homepage": "https://github.com/0xcvj/relay",
+    "copyright": "Copyright © 2026 Jacegrnd",
+    "category": "Utility",
+    "shortDescription": "Schedule Claude Code runs from a desktop app.",
+    "longDescription": "Relay is a cross-platform desktop app that schedules Claude Code runs via your native OS scheduler (cron / launchd / Task Scheduler). Scheduled runs fire even when Relay is closed.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
+      "icons/icon.png",
       "icons/icon.icns",
       "icons/icon.ico"
     ]
