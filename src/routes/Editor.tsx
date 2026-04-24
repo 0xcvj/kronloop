@@ -9,24 +9,46 @@ import { useCreateJob, useJob, useUpdateJob, useDeleteJob } from "@/lib/queries"
 import type { NewJob } from "@/types/relay";
 import { SchedulePicker } from "@/components/SchedulePicker";
 
+const DRAFT_KEY = "relay:draft:new";
+
+const defaultForm: NewJob = {
+  name: "",
+  cron: "0 9 * * *",
+  prompt_body: "",
+  enabled: true,
+  model: null,
+  cwd: null,
+  allowed_tools: null,
+  mcp: null,
+  env: null,
+  timeout_sec: 600,
+};
+
 export default function Editor() {
   const { id } = useParams();
   const isNew = id === "new";
   const navigate = useNavigate();
   const { data: job } = useJob(isNew ? undefined : id);
 
-  const [form, setForm] = useState<NewJob>({
-    name: "",
-    cron: "0 9 * * *",
-    prompt_body: "",
-    enabled: true,
-    model: null,
-    cwd: null,
-    allowed_tools: null,
-    mcp: null,
-    env: null,
-    timeout_sec: 600,
+  const [form, setForm] = useState<NewJob>(() => {
+    if (!isNew) return defaultForm;
+    try {
+      const raw = sessionStorage.getItem(DRAFT_KEY);
+      if (raw) return JSON.parse(raw) as NewJob;
+    } catch {
+      // fall through to defaults silently
+    }
+    return defaultForm;
   });
+
+  useEffect(() => {
+    if (!isNew) return;
+    try {
+      sessionStorage.setItem(DRAFT_KEY, JSON.stringify(form));
+    } catch {
+      // ignore storage failures (e.g. quota)
+    }
+  }, [isNew, form]);
 
   useEffect(() => {
     if (job) {
@@ -61,6 +83,12 @@ export default function Editor() {
         timeout_sec: form.timeout_sec ?? undefined,
       });
     }
+    sessionStorage.removeItem(DRAFT_KEY);
+    navigate("/");
+  }
+
+  function onCancel() {
+    sessionStorage.removeItem(DRAFT_KEY);
     navigate("/");
   }
 
@@ -93,11 +121,15 @@ export default function Editor() {
 
       <div className="flex gap-2">
         <Button onClick={onSave}>Save</Button>
-        <Button variant="outline" onClick={() => navigate("/")}>Cancel</Button>
+        <Button variant="outline" onClick={onCancel}>Cancel</Button>
         {!isNew && (
           <Button variant="destructive" className="ml-auto"
                   onClick={async () => {
-                    if (confirm("Delete this job?")) { await remove.mutateAsync(id!); navigate("/"); }
+                    if (confirm("Delete this job?")) {
+                      await remove.mutateAsync(id!);
+                      sessionStorage.removeItem(DRAFT_KEY);
+                      navigate("/");
+                    }
                   }}>
             Delete
           </Button>
