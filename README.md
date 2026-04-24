@@ -4,7 +4,7 @@ Schedule Claude Code runs from a beautiful desktop app. Cross-platform: Linux, m
 
 ## Install (v0.1 — unsigned)
 
-Download the latest release from [GitHub Releases](https://github.com/jace/relay/releases).
+Download the latest release from [GitHub Releases](https://github.com/0xcvj/relay/releases).
 
 - **macOS (.dmg)** — open, drag Relay.app to Applications. First launch: right-click the icon → Open → Open.
 - **Windows (.msi)** — double-click to install. First launch: SmartScreen may appear → More info → Run anyway.
@@ -27,7 +27,7 @@ Relay writes one entry in your native OS scheduler (`cron`, `launchd`, or Task S
 ## Development
 
 ```bash
-git clone https://github.com/jace/relay
+git clone https://github.com/0xcvj/relay
 cd relay
 pnpm install
 pnpm tauri dev
