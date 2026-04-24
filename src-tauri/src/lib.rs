@@ -23,14 +23,13 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .setup(move |app| {
-            // Initialize AppState here so we can hand the resource resolver
-            // (via AppHandle) to `AppState::initialize`, which uses it to
-            // locate the bundled `relay-run` sidecar.
-            let app_handle = app.handle().clone();
+            // Initialize AppState on the shared tokio runtime so async
+            // resources (sqlite pool, etc.) are spawned on it.
             let state = handle
-                .block_on(AppState::initialize(&app_handle))
+                .block_on(AppState::initialize())
                 .expect("init app state");
             let data_dir = state.dirs.data.clone();
+            let app_handle = app.handle().clone();
             app.manage(state);
             events::start_watcher(app_handle, &data_dir);
             Ok(())

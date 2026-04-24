@@ -18,7 +18,7 @@
 //   TAURI_ENV_TARGET_TRIPLE   If set (as Tauri sets it for hooks), used as the
 //                             default target triple.
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, existsSync } from 'node:fs';
+import { copyFileSync, mkdirSync, existsSync, readdirSync, unlinkSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -81,9 +81,23 @@ if (!existsSync(srcBin)) {
 }
 
 const destDir = join(repoRoot, 'src-tauri', 'binaries');
+// Tauri's naming: `<name>-<triple>[.exe]` — extension goes AFTER the triple.
+const destName = `relay-run-${target}${exe}`;
+
+// Remove stale sidecars from other target triples so the bundler only picks
+// up the current target's binary. Without this, a developer who builds for
+// multiple triples locally would ship every staged sidecar in the bundle.
+if (existsSync(destDir)) {
+  for (const f of readdirSync(destDir)) {
+    if (f.startsWith('relay-run-') && f !== destName) {
+      unlinkSync(join(destDir, f));
+      console.log(`[stage-sidecar] removed stale sidecar ${f}`);
+    }
+  }
+}
+
 mkdirSync(destDir, { recursive: true });
 
-// Tauri's naming: `<name>-<triple>[.exe]` — extension goes AFTER the triple.
-const destBin = join(destDir, `relay-run-${target}${exe}`);
+const destBin = join(destDir, destName);
 copyFileSync(srcBin, destBin);
 console.log(`[stage-sidecar] staged ${srcBin} -> ${destBin}`);
