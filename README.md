@@ -9,6 +9,10 @@
   Cross-platform: Linux, macOS, Windows.
 </p>
 
+<p align="center">
+  <video src="https://github.com/user-attachments/assets/9c93f0c1-3c47-4dc8-aa3c-8b22ec6fc035" controls muted playsinline width="720"></video>
+</p>
+
 ## Install (v0.1 — unsigned)
 
 Download the latest release from [GitHub Releases](https://github.com/0xcvj/relay/releases).
