@@ -3609,6 +3609,8 @@ name = "relay-scheduler"
 version = "0.1.0-dev"
 dependencies = [
  "anyhow",
+ "directories",
+ "plist",
  "relay-core",
  "serde",
  "tempfile",
