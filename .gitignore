@@ -12,6 +12,8 @@ dist-ssr/
 # Tauri
 src-tauri/target/
 src-tauri/gen/
+# Staged sidecar binaries (populated by scripts/stage-sidecar.mjs before build)
+src-tauri/binaries/
 
 # Editor
 .vscode/

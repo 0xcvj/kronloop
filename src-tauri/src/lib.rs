@@ -3,6 +3,7 @@ pub mod events;
 pub mod state;
 
 use state::AppState;
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -14,16 +15,24 @@ pub fn run() {
         .init();
 
     let rt = tokio::runtime::Runtime::new().expect("tokio rt");
-    let state = rt.block_on(AppState::initialize()).expect("init app state");
-    let data_dir = state.dirs.data.clone();
+    // Preserve a handle to the tokio runtime so async state initialization
+    // inside `setup` can block on it; without this the runtime would drop.
+    let handle = rt.handle().clone();
 
     tauri::Builder::default()
-        .manage(state)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .setup(move |app| {
-            let handle = app.handle().clone();
-            events::start_watcher(handle, &data_dir);
+            // Initialize AppState here so we can hand the resource resolver
+            // (via AppHandle) to `AppState::initialize`, which uses it to
+            // locate the bundled `relay-run` sidecar.
+            let app_handle = app.handle().clone();
+            let state = handle
+                .block_on(AppState::initialize(&app_handle))
+                .expect("init app state");
+            let data_dir = state.dirs.data.clone();
+            app.manage(state);
+            events::start_watcher(app_handle, &data_dir);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -46,4 +55,8 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("tauri run");
+
+    // `rt` is held across the blocking `.run()` call above so the spawned
+    // tokio workers stay alive for the app's lifetime; it is dropped here.
+    let _ = rt;
 }

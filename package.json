@@ -10,7 +10,11 @@
     "tauri": "tauri",
     "typecheck": "tsc --noEmit",
     "test": "vitest",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "stage-sidecar": "node scripts/stage-sidecar.mjs",
+    "stage-sidecar:release": "node scripts/stage-sidecar.mjs --release",
+    "dev:all": "node scripts/stage-sidecar.mjs && vite",
+    "build:all": "node scripts/stage-sidecar.mjs --release && tsc && vite build"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.2.8",

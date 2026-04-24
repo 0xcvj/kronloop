@@ -1,0 +1,89 @@
+#!/usr/bin/env node
+// Build and stage the `relay-run` workspace binary as a Tauri sidecar.
+//
+// Tauri's `externalBin` bundling expects each sidecar as `<name>-<target-triple>`
+// (plus `.exe` on Windows, appended *after* the triple). Our workspace produces
+// a plain `target/<triple>/release/relay-run[.exe]`, so this script bridges the
+// gap: it invokes `cargo build -p relay-run` with the right profile/target and
+// copies the output into `src-tauri/binaries/relay-run-<triple>[.exe]`.
+//
+// Invoked automatically by `beforeDevCommand` and `beforeBuildCommand` in
+// tauri.conf.json, and explicitly from .github/workflows/release.yml for CI.
+//
+// Flags:
+//   --release       Build with --release (default: debug, for `tauri dev`)
+//   --target=<t>    Target triple to build for (default: host triple)
+//
+// Environment variables:
+//   TAURI_ENV_TARGET_TRIPLE   If set (as Tauri sets it for hooks), used as the
+//                             default target triple.
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(here, '..');
+
+function run(cmd, args, opts = {}) {
+  const res = spawnSync(cmd, args, { stdio: 'inherit', ...opts });
+  if (res.status !== 0) {
+    console.error(`[stage-sidecar] ${cmd} ${args.join(' ')} failed`);
+    process.exit(res.status ?? 1);
+  }
+  return res;
+}
+
+function capture(cmd, args) {
+  const res = spawnSync(cmd, args, { encoding: 'utf8' });
+  if (res.status !== 0) return '';
+  return (res.stdout || '').trim();
+}
+
+const args = process.argv.slice(2);
+const release = args.includes('--release');
+const targetArg = args.find((a) => a.startsWith('--target='));
+const target =
+  (targetArg && targetArg.split('=')[1]) ||
+  process.env.TAURI_ENV_TARGET_TRIPLE ||
+  capture('rustc', ['--print', 'host-tuple']) ||
+  // Fallback for rustc < 1.84 that lacks --print host-tuple
+  (capture('rustc', ['-vV']).split('\n').find((l) => l.startsWith('host:')) || '')
+    .split(/\s+/)[1];
+
+if (!target) {
+  console.error('[stage-sidecar] could not determine target triple');
+  process.exit(1);
+}
+
+const isWindows = target.includes('windows');
+const exe = isWindows ? '.exe' : '';
+const profile = release ? 'release' : 'debug';
+
+console.log(
+  `[stage-sidecar] building relay-run (${profile}) for ${target}`,
+);
+
+const cargoArgs = ['build', '-p', 'relay-run', '--target', target];
+if (release) cargoArgs.push('--release');
+run('cargo', cargoArgs, { cwd: repoRoot });
+
+const srcBin = join(
+  repoRoot,
+  'target',
+  target,
+  profile,
+  `relay-run${exe}`,
+);
+if (!existsSync(srcBin)) {
+  console.error(`[stage-sidecar] expected binary missing: ${srcBin}`);
+  process.exit(1);
+}
+
+const destDir = join(repoRoot, 'src-tauri', 'binaries');
+mkdirSync(destDir, { recursive: true });
+
+// Tauri's naming: `<name>-<triple>[.exe]` — extension goes AFTER the triple.
+const destBin = join(destDir, `relay-run-${target}${exe}`);
+copyFileSync(srcBin, destBin);
+console.log(`[stage-sidecar] staged ${srcBin} -> ${destBin}`);
