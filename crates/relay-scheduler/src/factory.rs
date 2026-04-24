@@ -10,11 +10,16 @@ pub fn default_driver() -> Result<Box<dyn SchedulerDriver>> {
     }
     #[cfg(target_os = "macos")]
     {
-        anyhow::bail!("macOS driver not yet implemented");
+        let home = directories::UserDirs::new()
+            .ok_or_else(|| anyhow::anyhow!("no home dir"))?;
+        let dir = home.home_dir().join("Library/LaunchAgents");
+        return Ok(Box::new(crate::launchd_driver::LaunchdDriver::new(
+            crate::RealCommandRunner, dir)));
     }
     #[cfg(target_os = "windows")]
     {
-        anyhow::bail!("Windows driver not yet implemented");
+        return Ok(Box::new(crate::task_scheduler_driver::TaskSchedulerDriver::new(
+            crate::RealCommandRunner)));
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
