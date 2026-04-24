@@ -1,0 +1,22 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  Job, NewJob, JobPatch, Run, RunFilters, HeatmapDay, InstalledEntry,
+} from "@/types/relay";
+
+export const ipc = {
+  listJobs: () => invoke<Job[]>("list_jobs"),
+  getJob: (id: string) => invoke<Job>("get_job", { id }),
+  createJob: (newJob: NewJob) => invoke<Job>("create_job", { new: newJob }),
+  updateJob: (id: string, patch: JobPatch) => invoke<Job>("update_job", { id, patch }),
+  deleteJob: (id: string) => invoke<void>("delete_job", { id }),
+  listRuns: (filters: RunFilters) => invoke<Run[]>("list_runs", { filters }),
+  runNow: (id: string) => invoke<void>("run_now", { id }),
+  tailLog: (runId: string) => invoke<string>("tail_log", { runId }),
+  heatmap: (days: number) => invoke<HeatmapDay[]>("heatmap", { days }),
+  installJob: (id: string) => invoke<void>("install_job", { id }),
+  uninstallJob: (id: string) => invoke<void>("uninstall_job", { id }),
+  listInstalled: () => invoke<InstalledEntry[]>("list_installed"),
+  repairEntries: () => invoke<number>("repair_entries"),
+  detectClaudeBinary: () => invoke<string | null>("detect_claude_binary"),
+  prepareForUninstall: () => invoke<number>("prepare_for_uninstall"),
+};

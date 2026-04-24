@@ -1,0 +1,77 @@
+export interface Job {
+  id: string;
+  name: string;
+  cron: string;
+  prompt_path: string;
+  enabled: boolean;
+  model: string | null;
+  cwd: string | null;
+  allowed_tools: string[] | null;
+  mcp: string[] | null;
+  env: Record<string, string> | null;
+  timeout_sec: number;
+  deleted_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface NewJob {
+  name: string;
+  cron: string;
+  prompt_body: string;
+  enabled: boolean;
+  model: string | null;
+  cwd: string | null;
+  allowed_tools: string[] | null;
+  mcp: string[] | null;
+  env: Record<string, string> | null;
+  timeout_sec: number | null;
+}
+
+export interface JobPatch {
+  name?: string;
+  cron?: string;
+  prompt_body?: string;
+  enabled?: boolean;
+  model?: string | null;
+  cwd?: string | null;
+  allowed_tools?: string[] | null;
+  mcp?: string[] | null;
+  env?: Record<string, string> | null;
+  timeout_sec?: number;
+}
+
+export type Trigger = "scheduled" | "manual";
+
+export interface Run {
+  id: string;
+  job_id: string;
+  trigger: Trigger;
+  started_at: number;
+  ended_at: number | null;
+  exit_code: number | null;
+  duration_ms: number | null;
+  tokens_in: number | null;
+  tokens_out: number | null;
+  timed_out: boolean;
+  log_path: string;
+}
+
+export interface RunFilters {
+  job_id: string | null;
+  since: number | null;
+  until: number | null;
+  only_failed: boolean;
+  limit: number;
+  offset: number;
+}
+
+export interface HeatmapDay { day: string; total: number; failures: number; }
+
+export interface InstalledEntry { job_uuid: string; name: string; cron: string; }
+
+export type ApiError =
+  | { kind: "validation"; field: string; message: string }
+  | { kind: "not_found"; message: string }
+  | { kind: "conflict"; message: string }
+  | { kind: "internal"; message: string };
