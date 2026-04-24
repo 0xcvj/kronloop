@@ -7,12 +7,12 @@ use serde::Serialize;
 pub enum ApiError {
     #[error("validation failed on `{field}`: {message}")]
     Validation { field: String, message: String },
-    #[error("{0}")]
-    NotFound(String),
-    #[error("{0}")]
-    Conflict(String),
-    #[error("{0}")]
-    Internal(String),
+    #[error("{message}")]
+    NotFound { message: String },
+    #[error("{message}")]
+    Conflict { message: String },
+    #[error("{message}")]
+    Internal { message: String },
 }
 
 impl From<relay_core::CoreError> for ApiError {
@@ -20,9 +20,9 @@ impl From<relay_core::CoreError> for ApiError {
         use relay_core::CoreError as C;
         match e {
             C::Validation { field, message } => ApiError::Validation { field, message },
-            C::JobNotFound(n) | C::RunNotFound(n) => ApiError::NotFound(n),
-            C::DuplicateName(n) => ApiError::Conflict(format!("name `{n}` already exists")),
-            other => ApiError::Internal(other.to_string()),
+            C::JobNotFound(n) | C::RunNotFound(n) => ApiError::NotFound { message: n },
+            C::DuplicateName(n) => ApiError::Conflict { message: format!("name `{n}` already exists") },
+            other => ApiError::Internal { message: other.to_string() },
         }
     }
 }
@@ -44,7 +44,7 @@ pub async fn create_job(state: tauri::State<'_, AppState>, new: NewJob) -> Resul
         state
             .scheduler
             .install(&job, &state.runner_path)
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+            .map_err(|e| ApiError::Internal { message: e.to_string() })?;
     }
     Ok(job)
 }
@@ -66,7 +66,7 @@ pub async fn update_job(
         state
             .scheduler
             .install(&updated, &state.runner_path)
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+            .map_err(|e| ApiError::Internal { message: e.to_string() })?;
     }
     Ok(updated)
 }
@@ -76,7 +76,42 @@ pub async fn delete_job(state: tauri::State<'_, AppState>, id: String) -> Result
     state
         .scheduler
         .uninstall(&id)
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        .map_err(|e| ApiError::Internal { message: e.to_string() })?;
     state.repo.soft_delete_job(&state.dirs, &id).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_error_not_found_serializes() {
+        let e = ApiError::NotFound { message: "nope".into() };
+        let s = serde_json::to_string(&e).unwrap();
+        assert!(s.contains("\"kind\":\"not_found\""));
+        assert!(s.contains("\"message\":\"nope\""));
+    }
+
+    #[test]
+    fn api_error_conflict_serializes() {
+        let e = ApiError::Conflict { message: "dup".into() };
+        let s = serde_json::to_string(&e).unwrap();
+        assert!(s.contains("\"kind\":\"conflict\""));
+    }
+
+    #[test]
+    fn api_error_internal_serializes() {
+        let e = ApiError::Internal { message: "boom".into() };
+        let s = serde_json::to_string(&e).unwrap();
+        assert!(s.contains("\"kind\":\"internal\""));
+    }
+
+    #[test]
+    fn api_error_validation_serializes() {
+        let e = ApiError::Validation { field: "name".into(), message: "bad".into() };
+        let s = serde_json::to_string(&e).unwrap();
+        assert!(s.contains("\"kind\":\"validation\""));
+        assert!(s.contains("\"field\":\"name\""));
+    }
 }

@@ -8,14 +8,14 @@ pub async fn install_job(state: tauri::State<'_, AppState>, id: String) -> Resul
     state
         .scheduler
         .install(&job, &state.runner_path)
-        .map_err(|e| ApiError::Internal(e.to_string()))
+        .map_err(|e| ApiError::Internal { message: e.to_string() })
 }
 #[tauri::command]
 pub async fn uninstall_job(state: tauri::State<'_, AppState>, id: String) -> Result<(), ApiError> {
     state
         .scheduler
         .uninstall(&id)
-        .map_err(|e| ApiError::Internal(e.to_string()))
+        .map_err(|e| ApiError::Internal { message: e.to_string() })
 }
 #[tauri::command]
 pub async fn list_installed(
@@ -24,7 +24,7 @@ pub async fn list_installed(
     state
         .scheduler
         .list()
-        .map_err(|e| ApiError::Internal(e.to_string()))
+        .map_err(|e| ApiError::Internal { message: e.to_string() })
 }
 #[tauri::command]
 pub async fn repair_entries(state: tauri::State<'_, AppState>) -> Result<u64, ApiError> {
@@ -34,7 +34,7 @@ pub async fn repair_entries(state: tauri::State<'_, AppState>) -> Result<u64, Ap
         state
             .scheduler
             .install(j, &state.runner_path)
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+            .map_err(|e| ApiError::Internal { message: e.to_string() })?;
         n += 1;
     }
     Ok(n)

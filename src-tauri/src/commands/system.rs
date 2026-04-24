@@ -19,7 +19,7 @@ pub async fn prepare_for_uninstall(state: tauri::State<'_, AppState>) -> Result<
     let entries = state
         .scheduler
         .list()
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        .map_err(|e| ApiError::Internal { message: e.to_string() })?;
     let mut n = 0;
     for e in &entries {
         let _ = state.scheduler.uninstall(&e.job_uuid);
