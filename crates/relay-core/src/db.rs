@@ -146,6 +146,7 @@ impl Repo {
 
     pub async fn update_job(&self, dirs: &Dirs, id: &str, patch: JobPatch) -> CoreResult<Job> {
         let current = self.get_job(id).await?;
+        crate::schema::validate_patch(&patch, &current)?;
         let now = chrono::Utc::now().timestamp_millis();
 
         let name = patch.name.unwrap_or(current.name.clone());

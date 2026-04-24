@@ -259,4 +259,90 @@ mod tests {
         let err = schema::validate_new(&nj).unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "prompt_body"));
     }
+
+    #[tokio::test]
+    async fn update_rejects_shell_metachar_in_name() {
+        let repo = db::Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("RELAY_DATA_DIR", tmp.path());
+        let dirs = paths::Dirs::resolve().unwrap();
+        dirs.ensure().unwrap();
+
+        let j = repo.create_job(&dirs, job::NewJob {
+            name: "good".into(), cron: "* * * * *".into(), prompt_body: "x".into(),
+            enabled: true, model: None, cwd: None, allowed_tools: None,
+            mcp: None, env: None, timeout_sec: None,
+        }).await.unwrap();
+
+        let bad = job::JobPatch {
+            name: Some("bad; rm -rf /".into()),
+            ..Default::default()
+        };
+        let err = repo.update_job(&dirs, &j.id, bad).await.unwrap_err();
+        assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "name"));
+        std::env::remove_var("RELAY_DATA_DIR");
+    }
+
+    #[tokio::test]
+    async fn update_rejects_bad_cron_via_patch() {
+        let repo = db::Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("RELAY_DATA_DIR", tmp.path());
+        let dirs = paths::Dirs::resolve().unwrap();
+        dirs.ensure().unwrap();
+
+        let j = repo.create_job(&dirs, job::NewJob {
+            name: "good".into(), cron: "* * * * *".into(), prompt_body: "x".into(),
+            enabled: true, model: None, cwd: None, allowed_tools: None,
+            mcp: None, env: None, timeout_sec: None,
+        }).await.unwrap();
+
+        let err = repo.update_job(&dirs, &j.id, job::JobPatch {
+            cron: Some("not a cron".into()), ..Default::default()
+        }).await.unwrap_err();
+        assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "cron"));
+        std::env::remove_var("RELAY_DATA_DIR");
+    }
+
+    #[tokio::test]
+    async fn update_rejects_out_of_range_timeout() {
+        let repo = db::Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("RELAY_DATA_DIR", tmp.path());
+        let dirs = paths::Dirs::resolve().unwrap();
+        dirs.ensure().unwrap();
+
+        let j = repo.create_job(&dirs, job::NewJob {
+            name: "good".into(), cron: "* * * * *".into(), prompt_body: "x".into(),
+            enabled: true, model: None, cwd: None, allowed_tools: None,
+            mcp: None, env: None, timeout_sec: None,
+        }).await.unwrap();
+
+        let err = repo.update_job(&dirs, &j.id, job::JobPatch {
+            timeout_sec: Some(999_999), ..Default::default()
+        }).await.unwrap_err();
+        assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "timeout_sec"));
+        std::env::remove_var("RELAY_DATA_DIR");
+    }
+
+    #[tokio::test]
+    async fn update_accepts_valid_rename() {
+        let repo = db::Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("RELAY_DATA_DIR", tmp.path());
+        let dirs = paths::Dirs::resolve().unwrap();
+        dirs.ensure().unwrap();
+
+        let j = repo.create_job(&dirs, job::NewJob {
+            name: "good".into(), cron: "* * * * *".into(), prompt_body: "x".into(),
+            enabled: true, model: None, cwd: None, allowed_tools: None,
+            mcp: None, env: None, timeout_sec: None,
+        }).await.unwrap();
+
+        let updated = repo.update_job(&dirs, &j.id, job::JobPatch {
+            name: Some("renamed-ok".into()), ..Default::default()
+        }).await.unwrap();
+        assert_eq!(updated.name, "renamed-ok");
+        std::env::remove_var("RELAY_DATA_DIR");
+    }
 }
