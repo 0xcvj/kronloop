@@ -5,6 +5,7 @@ import { useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { useQueryClient } from "@tanstack/react-query";
 import { NextFire } from "@/components/NextFire";
+import { fireFirstSuccess } from "@/components/Confetti";
 
 export default function Home() {
   const { data: jobs = [], isLoading } = useJobs();
@@ -12,7 +13,8 @@ export default function Home() {
   const qc = useQueryClient();
 
   useEffect(() => {
-    const un = listen("run_finished", () => {
+    const un = listen<{ exit_code: number | null }>("run_finished", (ev) => {
+      if (ev.payload.exit_code === 0) fireFirstSuccess();
       qc.invalidateQueries({ queryKey: qk.jobs });
       qc.invalidateQueries({ queryKey: ["runs"] });
     });
