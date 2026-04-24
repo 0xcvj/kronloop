@@ -7,6 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { useCreateJob, useJob, useUpdateJob, useDeleteJob } from "@/lib/queries";
 import type { NewJob } from "@/types/relay";
+import { SchedulePicker } from "@/components/SchedulePicker";
 
 export default function Editor() {
   const { id } = useParams();
@@ -73,9 +74,8 @@ export default function Editor() {
       </div>
 
       <div className="space-y-2">
-        <Label>Schedule (cron)</Label>
-        <Input className="font-mono" value={form.cron} onChange={e => setForm({ ...form, cron: e.target.value })} />
-        <p className="text-xs text-muted-foreground">5-field cron. e.g. <code className="font-mono">0 9 * * *</code> for every day at 9:00.</p>
+        <Label>Schedule</Label>
+        <SchedulePicker value={form.cron} onChange={c => setForm({ ...form, cron: c })} />
       </div>
 
       <div className="space-y-2">
