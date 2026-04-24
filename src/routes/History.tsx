@@ -1,24 +1,36 @@
+import { Heatmap } from "@/components/Heatmap";
 import { useRuns } from "@/lib/queries";
+import { Badge } from "@/components/ui/badge";
+import { Link } from "react-router-dom";
 
 export default function History() {
   const { data: runs = [] } = useRuns({
     job_id: null, since: null, until: null, only_failed: false, limit: 200, offset: 0,
   });
+
   return (
-    <div>
-      <h1 className="font-serif text-4xl mb-6">History</h1>
+    <div className="space-y-10">
+      <div>
+        <h1 className="font-serif text-4xl mb-4">History</h1>
+        <Heatmap />
+      </div>
+
       <table className="w-full text-sm">
         <thead className="text-muted-foreground text-left">
-          <tr><th>When</th><th>Job</th><th>Trigger</th><th>Exit</th><th>Duration</th></tr>
+          <tr className="border-b"><th className="py-2">When</th><th>Job</th><th>Trigger</th><th>Status</th><th>Duration</th></tr>
         </thead>
         <tbody>
           {runs.map(r => (
-            <tr key={r.id} className="border-t">
+            <tr key={r.id} className="border-b hover:bg-muted/30">
               <td className="py-2 font-mono">{new Date(r.started_at).toLocaleString()}</td>
-              <td>{r.job_id.slice(0, 8)}…</td>
+              <td><Link to={`/runs/${r.id}`} className="hover:underline">{r.job_id.slice(0, 8)}…</Link></td>
               <td>{r.trigger}</td>
-              <td>{r.exit_code ?? "—"}</td>
-              <td>{r.duration_ms ? `${r.duration_ms}ms` : "—"}</td>
+              <td>
+                {r.exit_code === null ? <Badge variant="secondary">running</Badge>
+                  : r.exit_code === 0 ? <Badge className="bg-emerald-600">ok</Badge>
+                  : <Badge variant="destructive">exit {r.exit_code}</Badge>}
+              </td>
+              <td>{r.duration_ms ? `${(r.duration_ms / 1000).toFixed(1)}s` : "—"}</td>
             </tr>
           ))}
         </tbody>
