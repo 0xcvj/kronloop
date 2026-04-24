@@ -1,4 +1,7 @@
-import { Link, NavLink, Route, Routes } from "react-router-dom";
+import { Link, NavLink, Route, Routes, useLocation } from "react-router-dom";
+import { useRef } from "react";
+import { useGSAP } from "@gsap/react";
+import gsap from "gsap";
 import Home from "./routes/Home";
 import Editor from "./routes/Editor";
 import History from "./routes/History";
@@ -6,6 +9,17 @@ import RunDetail from "./routes/RunDetail";
 import Settings from "./routes/Settings";
 
 export default function App() {
+  const { pathname } = useLocation();
+  const mainRef = useRef<HTMLDivElement>(null);
+
+  useGSAP(() => {
+    gsap.fromTo(
+      mainRef.current,
+      { opacity: 0, y: 8 },
+      { opacity: 1, y: 0, duration: 0.3, ease: "power2.out" }
+    );
+  }, { dependencies: [pathname], scope: mainRef });
+
   return (
     <div className="min-h-screen grid grid-cols-[240px_1fr]">
       <aside className="border-r bg-muted/30 p-6 flex flex-col gap-1">
@@ -15,7 +29,7 @@ export default function App() {
         <NavItem to="/history">History</NavItem>
         <NavItem to="/settings">Settings</NavItem>
       </aside>
-      <main className="p-10 overflow-auto">
+      <main ref={mainRef} className="p-10 overflow-auto">
         <Routes>
           <Route path="/" element={<Home />} />
           <Route path="/editor/:id" element={<Editor />} />
