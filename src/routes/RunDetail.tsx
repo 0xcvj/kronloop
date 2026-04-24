@@ -1,6 +1,7 @@
 import { useParams } from "react-router-dom";
 import { ipc } from "@/lib/ipc";
 import { useQuery } from "@tanstack/react-query";
+import { LogViewer } from "@/components/LogViewer";
 
 export default function RunDetail() {
   const { id } = useParams();
@@ -10,9 +11,9 @@ export default function RunDetail() {
     refetchInterval: 1000,
   });
   return (
-    <div>
-      <h1 className="font-serif text-4xl mb-6">Run {id?.slice(0, 8)}…</h1>
-      <pre className="bg-muted rounded-md p-4 font-mono text-xs whitespace-pre-wrap">{log}</pre>
+    <div className="space-y-6">
+      <h1 className="font-serif text-4xl">Run {id?.slice(0, 8)}…</h1>
+      <LogViewer text={log} />
     </div>
   );
 }
