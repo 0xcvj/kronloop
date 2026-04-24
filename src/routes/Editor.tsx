@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
-import { useCreateJob, useJob, useUpdateJob, useDeleteJob } from "@/lib/queries";
+import { useCreateJob, useJob, usePrompt, useUpdateJob, useDeleteJob } from "@/lib/queries";
 import type { NewJob } from "@/types/relay";
 import { SchedulePicker } from "@/components/SchedulePicker";
 
@@ -29,6 +29,7 @@ export default function Editor() {
   const isNew = id === "new";
   const navigate = useNavigate();
   const { data: job } = useJob(isNew ? undefined : id);
+  const { data: savedPrompt } = usePrompt(isNew ? undefined : id);
 
   const [form, setForm] = useState<NewJob>(() => {
     if (!isNew) return defaultForm;
@@ -51,21 +52,25 @@ export default function Editor() {
   }, [isNew, form]);
 
   useEffect(() => {
-    if (job) {
-      setForm({
-        name: job.name,
-        cron: job.cron,
-        prompt_body: "",
-        enabled: job.enabled,
-        model: job.model,
-        cwd: job.cwd,
-        allowed_tools: job.allowed_tools,
-        mcp: job.mcp,
-        env: job.env,
-        timeout_sec: job.timeout_sec,
-      });
-    }
-  }, [job]);
+    if (!job) return;
+    setForm({
+      name: job.name,
+      cron: job.cron,
+      prompt_body: "",
+      enabled: job.enabled,
+      model: job.model,
+      cwd: job.cwd,
+      allowed_tools: job.allowed_tools,
+      mcp: job.mcp,
+      env: job.env,
+      timeout_sec: job.timeout_sec,
+    });
+  }, [job?.id]);
+
+  useEffect(() => {
+    if (savedPrompt === undefined) return;
+    setForm((prev) => ({ ...prev, prompt_body: savedPrompt }));
+  }, [savedPrompt]);
 
   const create = useCreateJob();
   const update = useUpdateJob(id || "");

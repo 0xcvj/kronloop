@@ -6,6 +6,7 @@ import type {
 export const ipc = {
   listJobs: () => invoke<Job[]>("list_jobs"),
   getJob: (id: string) => invoke<Job>("get_job", { id }),
+  getPrompt: (id: string) => invoke<string>("get_prompt", { id }),
   createJob: (newJob: NewJob) => invoke<Job>("create_job", { new: newJob }),
   updateJob: (id: string, patch: JobPatch) => invoke<Job>("update_job", { id, patch }),
   deleteJob: (id: string) => invoke<void>("delete_job", { id }),

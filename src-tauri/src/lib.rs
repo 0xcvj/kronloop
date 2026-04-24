@@ -37,6 +37,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::jobs::list_jobs,
             commands::jobs::get_job,
+            commands::jobs::get_prompt,
             commands::jobs::create_job,
             commands::jobs::update_job,
             commands::jobs::delete_job,

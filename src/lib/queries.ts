@@ -5,6 +5,7 @@ import type { JobPatch, NewJob, RunFilters } from "@/types/relay";
 export const qk = {
   jobs: ["jobs"] as const,
   job: (id: string) => ["job", id] as const,
+  prompt: (id: string) => ["prompt", id] as const,
   runs: (filters: RunFilters) => ["runs", filters] as const,
   heatmap: (days: number) => ["heatmap", days] as const,
   installed: ["installed"] as const,
@@ -18,6 +19,13 @@ export function useJob(id: string | undefined) {
   return useQuery({
     queryKey: id ? qk.job(id) : ["job", "none"],
     queryFn: () => ipc.getJob(id!),
+    enabled: !!id,
+  });
+}
+export function usePrompt(id: string | undefined) {
+  return useQuery({
+    queryKey: id ? qk.prompt(id) : ["prompt", "none"],
+    queryFn: () => ipc.getPrompt(id!),
     enabled: !!id,
   });
 }
@@ -35,6 +43,7 @@ export function useUpdateJob(id: string) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: qk.jobs });
       qc.invalidateQueries({ queryKey: qk.job(id) });
+      qc.invalidateQueries({ queryKey: qk.prompt(id) });
     },
   });
 }

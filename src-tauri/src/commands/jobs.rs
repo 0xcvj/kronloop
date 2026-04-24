@@ -42,6 +42,20 @@ pub async fn get_job(state: tauri::State<'_, AppState>, id: String) -> Result<Jo
 }
 
 #[tauri::command]
+pub async fn get_prompt(state: tauri::State<'_, AppState>, id: String) -> Result<String, ApiError> {
+    // Confirms the job exists (and isn't soft-deleted) before touching the fs.
+    let _ = state.repo.get_job(&id).await?;
+    let path = state.dirs.prompt_path(&id);
+    match std::fs::read_to_string(&path) {
+        Ok(body) => Ok(body),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(ApiError::Internal {
+            message: format!("read prompt {}: {e}", path.display()),
+        }),
+    }
+}
+
+#[tauri::command]
 pub async fn create_job(state: tauri::State<'_, AppState>, new: NewJob) -> Result<Job, ApiError> {
     let job = state.repo.create_job(&state.dirs, new).await?;
     if job.enabled {
@@ -81,12 +95,12 @@ pub async fn update_job(
 
 #[tauri::command]
 pub async fn delete_job(state: tauri::State<'_, AppState>, id: String) -> Result<(), ApiError> {
-    state
-        .scheduler
-        .uninstall(&id)
-        .map_err(|e| ApiError::Internal {
-            message: e.to_string(),
-        })?;
+    // Best-effort uninstall: a stale or missing OS entry must never block
+    // deletion, otherwise the user is stuck with a "ghost" job they can't
+    // remove. We log the failure and continue to the DB soft-delete.
+    if let Err(e) = state.scheduler.uninstall(&id) {
+        tracing::warn!("scheduler uninstall failed for {id}: {e}; continuing with soft-delete");
+    }
     state.repo.soft_delete_job(&state.dirs, &id).await?;
     Ok(())
 }
