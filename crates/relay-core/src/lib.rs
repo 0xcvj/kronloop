@@ -268,11 +268,24 @@ mod tests {
         let dirs = paths::Dirs::resolve().unwrap();
         dirs.ensure().unwrap();
 
-        let j = repo.create_job(&dirs, job::NewJob {
-            name: "good".into(), cron: "* * * * *".into(), prompt_body: "x".into(),
-            enabled: true, model: None, cwd: None, allowed_tools: None,
-            mcp: None, env: None, timeout_sec: None,
-        }).await.unwrap();
+        let j = repo
+            .create_job(
+                &dirs,
+                job::NewJob {
+                    name: "good".into(),
+                    cron: "* * * * *".into(),
+                    prompt_body: "x".into(),
+                    enabled: true,
+                    model: None,
+                    cwd: None,
+                    allowed_tools: None,
+                    mcp: None,
+                    env: None,
+                    timeout_sec: None,
+                },
+            )
+            .await
+            .unwrap();
 
         let bad = job::JobPatch {
             name: Some("bad; rm -rf /".into()),
@@ -291,15 +304,36 @@ mod tests {
         let dirs = paths::Dirs::resolve().unwrap();
         dirs.ensure().unwrap();
 
-        let j = repo.create_job(&dirs, job::NewJob {
-            name: "good".into(), cron: "* * * * *".into(), prompt_body: "x".into(),
-            enabled: true, model: None, cwd: None, allowed_tools: None,
-            mcp: None, env: None, timeout_sec: None,
-        }).await.unwrap();
+        let j = repo
+            .create_job(
+                &dirs,
+                job::NewJob {
+                    name: "good".into(),
+                    cron: "* * * * *".into(),
+                    prompt_body: "x".into(),
+                    enabled: true,
+                    model: None,
+                    cwd: None,
+                    allowed_tools: None,
+                    mcp: None,
+                    env: None,
+                    timeout_sec: None,
+                },
+            )
+            .await
+            .unwrap();
 
-        let err = repo.update_job(&dirs, &j.id, job::JobPatch {
-            cron: Some("not a cron".into()), ..Default::default()
-        }).await.unwrap_err();
+        let err = repo
+            .update_job(
+                &dirs,
+                &j.id,
+                job::JobPatch {
+                    cron: Some("not a cron".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "cron"));
         std::env::remove_var("RELAY_DATA_DIR");
     }
@@ -312,15 +346,36 @@ mod tests {
         let dirs = paths::Dirs::resolve().unwrap();
         dirs.ensure().unwrap();
 
-        let j = repo.create_job(&dirs, job::NewJob {
-            name: "good".into(), cron: "* * * * *".into(), prompt_body: "x".into(),
-            enabled: true, model: None, cwd: None, allowed_tools: None,
-            mcp: None, env: None, timeout_sec: None,
-        }).await.unwrap();
+        let j = repo
+            .create_job(
+                &dirs,
+                job::NewJob {
+                    name: "good".into(),
+                    cron: "* * * * *".into(),
+                    prompt_body: "x".into(),
+                    enabled: true,
+                    model: None,
+                    cwd: None,
+                    allowed_tools: None,
+                    mcp: None,
+                    env: None,
+                    timeout_sec: None,
+                },
+            )
+            .await
+            .unwrap();
 
-        let err = repo.update_job(&dirs, &j.id, job::JobPatch {
-            timeout_sec: Some(999_999), ..Default::default()
-        }).await.unwrap_err();
+        let err = repo
+            .update_job(
+                &dirs,
+                &j.id,
+                job::JobPatch {
+                    timeout_sec: Some(999_999),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "timeout_sec"));
         std::env::remove_var("RELAY_DATA_DIR");
     }
@@ -333,15 +388,36 @@ mod tests {
         let dirs = paths::Dirs::resolve().unwrap();
         dirs.ensure().unwrap();
 
-        let j = repo.create_job(&dirs, job::NewJob {
-            name: "good".into(), cron: "* * * * *".into(), prompt_body: "x".into(),
-            enabled: true, model: None, cwd: None, allowed_tools: None,
-            mcp: None, env: None, timeout_sec: None,
-        }).await.unwrap();
+        let j = repo
+            .create_job(
+                &dirs,
+                job::NewJob {
+                    name: "good".into(),
+                    cron: "* * * * *".into(),
+                    prompt_body: "x".into(),
+                    enabled: true,
+                    model: None,
+                    cwd: None,
+                    allowed_tools: None,
+                    mcp: None,
+                    env: None,
+                    timeout_sec: None,
+                },
+            )
+            .await
+            .unwrap();
 
-        let updated = repo.update_job(&dirs, &j.id, job::JobPatch {
-            name: Some("renamed-ok".into()), ..Default::default()
-        }).await.unwrap();
+        let updated = repo
+            .update_job(
+                &dirs,
+                &j.id,
+                job::JobPatch {
+                    name: Some("renamed-ok".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
         assert_eq!(updated.name, "renamed-ok");
         std::env::remove_var("RELAY_DATA_DIR");
     }
