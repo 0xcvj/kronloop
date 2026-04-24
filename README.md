@@ -1,6 +1,13 @@
-# Relay
+<p align="center">
+  <img src="src-tauri/icons/icon.png" alt="Relay" width="160" />
+</p>
 
-Schedule Claude Code runs from a beautiful desktop app. Cross-platform: Linux, macOS, Windows.
+<h1 align="center">Relay</h1>
+
+<p align="center">
+  Schedule Claude Code runs from a beautiful desktop app.<br />
+  Cross-platform: Linux, macOS, Windows.
+</p>
 
 ## Install (v0.1 — unsigned)
 
