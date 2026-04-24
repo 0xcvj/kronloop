@@ -1,16 +1,55 @@
-use crate::state::AppState;
-use relay_core::run::{Run, RunFilters, HeatmapDay};
 use crate::commands::jobs::ApiError;
+use crate::state::AppState;
+use relay_core::run::{HeatmapDay, Run, RunFilters};
+use tauri::Emitter;
 
 #[tauri::command]
-pub async fn list_runs(state: tauri::State<'_, AppState>, filters: RunFilters) -> Result<Vec<Run>, ApiError> {
+pub async fn list_runs(
+    state: tauri::State<'_, AppState>,
+    filters: RunFilters,
+) -> Result<Vec<Run>, ApiError> {
     Ok(state.repo.list_runs(filters).await?)
 }
+
 #[tauri::command]
-pub async fn run_now(_state: tauri::State<'_, AppState>, _id: String) -> Result<(), ApiError> { Ok(()) }
+pub async fn run_now(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<(), ApiError> {
+    let job = state.repo.get_job(&id).await?;
+    let runner = state.runner_path.clone();
+    let data_dir = state.dirs.data.clone();
+    tokio::spawn(async move {
+        let mut cmd = tokio::process::Command::new(&runner);
+        cmd.arg(&job.name)
+            .env("RELAY_RUN_TRIGGER", "manual")
+            .env("RELAY_DATA_DIR", &data_dir);
+        let status = cmd.status().await;
+        let _ = app.emit("run_finished", serde_json::json!({
+            "job_id": job.id,
+            "exit_code": status.ok().and_then(|s| s.code()),
+        }));
+    });
+    Ok(())
+}
+
 #[tauri::command]
-pub async fn tail_log(_state: tauri::State<'_, AppState>, _run_id: String) -> Result<String, ApiError> { Ok(String::new()) }
+pub async fn tail_log(
+    state: tauri::State<'_, AppState>,
+    run_id: String,
+) -> Result<String, ApiError> {
+    let run = state.repo.get_run(&run_id).await?;
+    match tokio::fs::read_to_string(&run.log_path).await {
+        Ok(s) => Ok(s),
+        Err(_) => Ok(String::new()),
+    }
+}
+
 #[tauri::command]
-pub async fn heatmap(state: tauri::State<'_, AppState>, days: i64) -> Result<Vec<HeatmapDay>, ApiError> {
+pub async fn heatmap(
+    state: tauri::State<'_, AppState>,
+    days: i64,
+) -> Result<Vec<HeatmapDay>, ApiError> {
     Ok(state.repo.heatmap(days).await?)
 }
