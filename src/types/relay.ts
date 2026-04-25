@@ -11,6 +11,7 @@ export interface Job {
   env: Record<string, string> | null;
   timeout_sec: number;
   dangerously_skip_permissions: boolean;
+  post_run_hook: string | null;
   deleted_at: number | null;
   created_at: number;
   updated_at: number;
@@ -28,6 +29,7 @@ export interface NewJob {
   env: Record<string, string> | null;
   timeout_sec: number | null;
   dangerously_skip_permissions: boolean;
+  post_run_hook: string | null;
 }
 
 export interface JobPatch {
@@ -42,6 +44,7 @@ export interface JobPatch {
   env?: Record<string, string> | null;
   timeout_sec?: number;
   dangerously_skip_permissions?: boolean;
+  post_run_hook?: string | null;
 }
 
 export type Trigger = "scheduled" | "manual";
