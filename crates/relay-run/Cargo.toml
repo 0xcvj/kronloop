@@ -29,3 +29,4 @@ tokio = { workspace = true, features = ["rt", "macros", "fs", "io-util"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 chrono = { workspace = true }
 sha2 = "0.10"
+serde_json = { workspace = true }
