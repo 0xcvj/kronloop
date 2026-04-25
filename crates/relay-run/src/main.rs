@@ -185,12 +185,18 @@ async fn run(job_name: &str) -> Result<i32> {
 
     if let Some(hook_path) = job.post_run_hook.as_deref() {
         let duration_sec = (outcome.duration_ms / 1000).max(0) as u64;
+        let hook_env: BTreeMap<String, String> = job
+            .env
+            .as_ref()
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            .unwrap_or_default();
         hook::run(
             std::path::Path::new(hook_path),
             &job.name,
             outcome.exit_code,
             &log_path,
             duration_sec,
+            &hook_env,
         )
         .await;
     }

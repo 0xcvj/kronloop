@@ -4,6 +4,7 @@
 // runs.exit_code — that field is owned exclusively by the claude process.
 
 use crate::log_writer::{Stream, TimestampingWriter};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -14,12 +15,16 @@ const HOOK_TIMEOUT: Duration = Duration::from_secs(30);
 const HOOK_KILL_GRACE: Duration = Duration::from_secs(10);
 
 /// Run the post-run hook. Errors are logged into the run log and swallowed.
+///
+/// `env_extras` are layered on top of the inherited process env so the hook
+/// sees the same job-level overrides (NTFY_TOPIC, etc.) as the claude run did.
 pub async fn run(
     hook: &Path,
     job_name: &str,
     rc: i32,
     log_path: &Path,
     duration_sec: u64,
+    env_extras: &BTreeMap<String, String>,
 ) {
     if !hook.exists() {
         append(log_path, &format!("hook not found: {}\n", hook.display())).await;
@@ -34,6 +39,9 @@ pub async fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    for (k, v) in env_extras {
+        cmd.env(k, v);
+    }
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
