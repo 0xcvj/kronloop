@@ -30,6 +30,7 @@ mod tests {
             env: None,
             timeout_sec: 600,
             dangerously_skip_permissions: false,
+            post_run_hook: None,
             deleted_at: None,
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_000_000,
@@ -65,7 +66,7 @@ mod tests {
     async fn repo_opens_and_migrates_in_memory() {
         let repo = db::Repo::open_in_memory().await.unwrap();
         let v = repo.settings_get("schema_version").await.unwrap();
-        assert_eq!(v.as_deref(), Some("2"));
+        assert_eq!(v.as_deref(), Some("3"));
     }
 
     #[test]
@@ -94,6 +95,7 @@ mod tests {
             env: None,
             timeout_sec: Some(300),
             dangerously_skip_permissions: false,
+            post_run_hook: None,
         };
         let tmp = tempfile::tempdir().unwrap();
         std::env::set_var("RELAY_DATA_DIR", tmp.path());
@@ -136,6 +138,7 @@ mod tests {
                     env: None,
                     timeout_sec: None,
                     dangerously_skip_permissions: true,
+                    post_run_hook: None,
                 },
             )
             .await
@@ -175,6 +178,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn repo_post_run_hook_roundtrip() {
+        let repo = db::Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("RELAY_DATA_DIR", tmp.path());
+        let dirs = paths::Dirs::resolve().unwrap();
+        dirs.ensure().unwrap();
+
+        let j = repo
+            .create_job(
+                &dirs,
+                job::NewJob {
+                    name: "with-hook".into(),
+                    cron: "0 0 * * *".into(),
+                    prompt_body: "x".into(),
+                    enabled: true,
+                    model: None,
+                    cwd: None,
+                    allowed_tools: None,
+                    mcp: None,
+                    env: None,
+                    timeout_sec: None,
+                    dangerously_skip_permissions: false,
+                    post_run_hook: Some("/usr/local/bin/notify".into()),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(j.post_run_hook.as_deref(), Some("/usr/local/bin/notify"));
+
+        let fetched = repo.get_job(&j.id).await.unwrap();
+        assert_eq!(fetched.post_run_hook.as_deref(), Some("/usr/local/bin/notify"));
+
+        let cleared = repo
+            .update_job(
+                &dirs,
+                &j.id,
+                job::JobPatch {
+                    post_run_hook: Some(None),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(cleared.post_run_hook, None);
+
+        let reset = repo
+            .update_job(
+                &dirs,
+                &j.id,
+                job::JobPatch {
+                    post_run_hook: Some(Some("/opt/hook".into())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(reset.post_run_hook.as_deref(), Some("/opt/hook"));
+
+        let preserved = repo
+            .update_job(
+                &dirs,
+                &j.id,
+                job::JobPatch {
+                    name: Some("renamed-with-hook".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(preserved.post_run_hook.as_deref(), Some("/opt/hook"));
+
+        std::env::remove_var("RELAY_DATA_DIR");
+    }
+
+    #[tokio::test]
     async fn repo_duplicate_name_rejected() {
         let repo = db::Repo::open_in_memory().await.unwrap();
         let tmp = tempfile::tempdir().unwrap();
@@ -194,6 +272,7 @@ mod tests {
             env: None,
             timeout_sec: None,
             dangerously_skip_permissions: false,
+            post_run_hook: None,
         };
         repo.create_job(&dirs, make("dup")).await.unwrap();
         let err = repo.create_job(&dirs, make("dup")).await.unwrap_err();
@@ -224,6 +303,7 @@ mod tests {
                     env: None,
                     timeout_sec: None,
                     dangerously_skip_permissions: false,
+                    post_run_hook: None,
                 },
             )
             .await
@@ -268,6 +348,7 @@ mod tests {
             env: None,
             timeout_sec: None,
             dangerously_skip_permissions: false,
+            post_run_hook: None,
         };
         schema::validate_new(&nj).unwrap();
     }
@@ -286,6 +367,7 @@ mod tests {
             env: None,
             timeout_sec: None,
             dangerously_skip_permissions: false,
+            post_run_hook: None,
         };
         let err = schema::validate_new(&nj).unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "name"));
@@ -305,6 +387,7 @@ mod tests {
             env: None,
             timeout_sec: None,
             dangerously_skip_permissions: false,
+            post_run_hook: None,
         };
         let err = schema::validate_new(&nj).unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "cron"));
@@ -324,6 +407,7 @@ mod tests {
             env: None,
             timeout_sec: None,
             dangerously_skip_permissions: false,
+            post_run_hook: None,
         };
         let err = schema::validate_new(&nj).unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "prompt_body"));
@@ -352,6 +436,7 @@ mod tests {
                     env: None,
                     timeout_sec: None,
                     dangerously_skip_permissions: false,
+                    post_run_hook: None,
                 },
             )
             .await
@@ -389,6 +474,7 @@ mod tests {
                     env: None,
                     timeout_sec: None,
                     dangerously_skip_permissions: false,
+                    post_run_hook: None,
                 },
             )
             .await
@@ -432,6 +518,7 @@ mod tests {
                     env: None,
                     timeout_sec: None,
                     dangerously_skip_permissions: false,
+                    post_run_hook: None,
                 },
             )
             .await
@@ -475,6 +562,7 @@ mod tests {
                     env: None,
                     timeout_sec: None,
                     dangerously_skip_permissions: false,
+                    post_run_hook: None,
                 },
             )
             .await
