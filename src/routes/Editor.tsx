@@ -148,12 +148,13 @@ export default function Editor() {
         <Input
           placeholder="/home/jace/.local/bin/notify-cron"
           value={form.post_run_hook ?? ""}
-          onChange={e =>
+          onChange={e => {
+            const trimmed = e.target.value.trim();
             setForm({
               ...form,
-              post_run_hook: e.target.value.trim() === "" ? null : e.target.value,
-            })
-          }
+              post_run_hook: trimmed === "" ? null : trimmed,
+            });
+          }}
         />
         <p className="text-xs text-muted-foreground max-w-md">
           Path to a binary called after each run with{" "}
