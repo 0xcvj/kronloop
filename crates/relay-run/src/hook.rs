@@ -5,7 +5,7 @@
 
 use crate::log_writer::{Stream, TimestampingWriter};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -38,6 +38,7 @@ pub async fn run(
         .arg(duration_sec.to_string())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .stdin(Stdio::null())
         .kill_on_drop(true);
     for (k, v) in env_extras {
         cmd.env(k, v);
@@ -56,7 +57,7 @@ pub async fn run(
     let mut out_reader = BufReader::new(stdout).lines();
     let mut err_reader = BufReader::new(stderr).lines();
 
-    let writer_path = PathBuf::from(log_path);
+    let writer_path = log_path.to_path_buf();
     let stream_task = tokio::spawn(async move {
         let mut writer = match TimestampingWriter::open(&writer_path).await {
             Ok(w) => w,
@@ -86,20 +87,27 @@ pub async fn run(
     });
 
     let wait_result = tokio::time::timeout(HOOK_TIMEOUT, child.wait()).await;
-    let _ = stream_task.await;
 
+    // In the timeout branch, child must be terminated before awaiting stream_task — otherwise the readers won't hit EOF.
     match wait_result {
         Ok(Ok(status)) => {
+            let _ = stream_task.await;
             let code = status.code().unwrap_or(-1);
             if code != 0 {
                 append(log_path, &format!("hook exited rc={code}\n")).await;
             }
         }
         Ok(Err(e)) => {
+            let _ = stream_task.await;
             append(log_path, &format!("hook wait error: {e}\n")).await;
         }
         Err(_) => {
             crate::timeout::terminate_then_kill(&mut child, HOOK_KILL_GRACE).await;
+            // Abort the stream task: a misbehaving hook may have spawned children
+            // (e.g. `sleep`) that inherit our pipe FDs. Without abort, the readers
+            // never hit EOF and stream_task.await blocks for the orphan's lifetime.
+            stream_task.abort();
+            let _ = stream_task.await;
             append(log_path, "hook timed out\n").await;
         }
     }

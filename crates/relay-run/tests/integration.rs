@@ -303,6 +303,7 @@ fn post_run_hook_timeout_does_not_fail_run() {
     );
 
     let test_path = make_test_path(tmp.path());
+    let start = std::time::Instant::now();
     let out = Command::new(bin())
         .env("RELAY_DATA_DIR", tmp.path())
         .env("PATH", &test_path)
@@ -311,4 +312,9 @@ fn post_run_hook_timeout_does_not_fail_run() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(0));
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(50),
+        "hook should be killed by HOOK_TIMEOUT+grace, not run to completion. Elapsed: {elapsed:?}"
+    );
 }
