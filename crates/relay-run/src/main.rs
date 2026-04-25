@@ -1,3 +1,4 @@
+mod hook;
 mod lock;
 mod log_writer;
 mod spawn;
@@ -181,6 +182,18 @@ async fn run(job_name: &str) -> Result<i32> {
         None,
     )
     .await?;
+
+    if let Some(hook_path) = job.post_run_hook.as_deref() {
+        let duration_sec = (outcome.duration_ms / 1000).max(0) as u64;
+        hook::run(
+            std::path::Path::new(hook_path),
+            &job.name,
+            outcome.exit_code,
+            &log_path,
+            duration_sec,
+        )
+        .await;
+    }
 
     Ok(outcome.exit_code)
 }
