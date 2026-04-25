@@ -25,20 +25,62 @@ fn fixture_fake_claude_dir() -> std::path::PathBuf {
     p
 }
 
-fn bootstrap(dir: &std::path::Path, name: &str, cron: &str, prompt: &str, timeout: i64) {
-    let migration_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+fn fixture_fake_hook_path() -> std::path::PathBuf {
+    let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    p.pop();
+    p.pop();
+    p.push("tests");
+    p.push("fixtures");
+    p.push("fake-hook");
+    p.push("fake-hook.sh");
+    p
+}
+
+/// Build a directory with a `claude` symlink pointing at the fake-claude fixture
+/// and return a PATH string that includes it plus system bin dirs (so bash, etc.
+/// are findable when shebang scripts run).
+#[cfg(unix)]
+fn make_test_path(tmp: &std::path::Path) -> String {
+    let fake_dir = fixture_fake_claude_dir();
+    let bin_dir = tmp.join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let link = bin_dir.join("claude");
+    if !link.exists() {
+        std::os::unix::fs::symlink(fake_dir.join("fake-claude.sh"), &link).unwrap();
+    }
+    format!("{}:/usr/bin:/bin", bin_dir.display())
+}
+
+fn bootstrap(
+    dir: &std::path::Path,
+    name: &str,
+    cron: &str,
+    prompt: &str,
+    timeout: i64,
+    post_run_hook: Option<&str>,
+    env_json: Option<&str>,
+) {
+    let migrations_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
-        .join("relay-core/migrations/0001_init.sql");
-    let migration = std::fs::read_to_string(&migration_path).unwrap();
-    let migration_bytes = std::fs::read(&migration_path).unwrap();
+        .join("relay-core/migrations");
+    let migration_specs: &[(i64, &str, &str)] = &[
+        (1, "init", "0001_init.sql"),
+        (2, "skip_permissions", "0002_skip_permissions.sql"),
+        (3, "post_run_hook", "0003_post_run_hook.sql"),
+    ];
 
     let conn = rusqlite::Connection::open(dir.join("relay.db")).unwrap();
-    conn.execute_batch(&migration).unwrap();
 
-    // Populate _sqlx_migrations so sqlx doesn't try to re-apply the migration.
+    // Apply all migrations so the test INSERT can reference all columns.
+    for (_v, _desc, file) in migration_specs {
+        let path = migrations_dir.join(file);
+        let body = std::fs::read_to_string(&path).unwrap();
+        conn.execute_batch(&body).unwrap();
+    }
+
+    // Populate _sqlx_migrations so sqlx doesn't try to re-apply the migrations.
     // sqlx checksum = SHA-384 of the raw migration file bytes.
-    let checksum = sha2::Sha384::digest(&migration_bytes).to_vec();
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS _sqlx_migrations (\
             version         INTEGER NOT NULL PRIMARY KEY,\
@@ -50,18 +92,22 @@ fn bootstrap(dir: &std::path::Path, name: &str, cron: &str, prompt: &str, timeou
         )",
     )
     .unwrap();
-    conn.execute(
-        "INSERT OR IGNORE INTO _sqlx_migrations(version, description, success, checksum, execution_time) \
-         VALUES(?1,?2,1,?3,0)",
-        rusqlite::params![1i64, "init", checksum],
-    ).unwrap();
+    for (v, desc, file) in migration_specs {
+        let bytes = std::fs::read(migrations_dir.join(file)).unwrap();
+        let checksum = sha2::Sha384::digest(&bytes).to_vec();
+        conn.execute(
+            "INSERT OR IGNORE INTO _sqlx_migrations(version, description, success, checksum, execution_time) \
+             VALUES(?1,?2,1,?3,0)",
+            rusqlite::params![*v, *desc, checksum],
+        ).unwrap();
+    }
 
     std::fs::create_dir_all(dir.join("prompts")).unwrap();
     std::fs::write(dir.join(format!("prompts/{name}-id.md")), prompt).unwrap();
     let now = chrono::Utc::now().timestamp_millis();
     conn.execute(
-        "INSERT INTO jobs(id,name,cron,prompt_path,enabled,timeout_sec,created_at,updated_at) \
-         VALUES(?1,?2,?3,?4,1,?5,?6,?6)",
+        "INSERT INTO jobs(id,name,cron,prompt_path,enabled,timeout_sec,env,post_run_hook,created_at,updated_at) \
+         VALUES(?1,?2,?3,?4,1,?5,?6,?7,?8,?8)",
         rusqlite::params![
             format!("{name}-id"),
             name,
@@ -70,6 +116,8 @@ fn bootstrap(dir: &std::path::Path, name: &str, cron: &str, prompt: &str, timeou
                 .to_string_lossy()
                 .to_string(),
             timeout,
+            env_json,
+            post_run_hook,
             now,
         ],
     )
@@ -91,7 +139,7 @@ fn job_not_found_exits_2() {
 #[test]
 fn missing_claude_exits_127_and_logs_path() {
     let tmp = tempfile::tempdir().unwrap();
-    bootstrap(tmp.path(), "job1", "* * * * *", "hi", 60);
+    bootstrap(tmp.path(), "job1", "* * * * *", "hi", 60, None, None);
     let out = Command::new(bin())
         .env("RELAY_DATA_DIR", tmp.path())
         .env("PATH", "")
@@ -110,7 +158,7 @@ fn missing_claude_exits_127_and_logs_path() {
 #[test]
 fn happy_path_exits_0_and_writes_log() {
     let tmp = tempfile::tempdir().unwrap();
-    bootstrap(tmp.path(), "job2", "* * * * *", "hi", 60);
+    bootstrap(tmp.path(), "job2", "* * * * *", "hi", 60, None, None);
     let fake_dir = fixture_fake_claude_dir();
     let bin_dir = tmp.path().join("bin");
     std::fs::create_dir_all(&bin_dir).unwrap();
@@ -139,7 +187,7 @@ fn happy_path_exits_0_and_writes_log() {
 #[test]
 fn concurrent_second_run_exits_5() {
     let tmp = tempfile::tempdir().unwrap();
-    bootstrap(tmp.path(), "job3", "* * * * *", "hi", 60);
+    bootstrap(tmp.path(), "job3", "* * * * *", "hi", 60, None, None);
     let fake_dir = fixture_fake_claude_dir();
     let bin_dir = tmp.path().join("bin");
     std::fs::create_dir_all(&bin_dir).unwrap();
@@ -166,4 +214,107 @@ fn concurrent_second_run_exits_5() {
         .unwrap();
     assert_eq!(second.status.code(), Some(5));
     let _ = first.wait_with_output();
+}
+
+#[test]
+fn post_run_hook_fires_with_correct_argv_and_inherits_env() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sink = tmp.path().join("hook-sink.txt");
+    let hook = fixture_fake_hook_path();
+
+    let env_json = serde_json::json!({
+        "NTFY_TOPIC": "test-topic-abc",
+        "FAKE_HOOK_SINK": sink.to_string_lossy(),
+    })
+    .to_string();
+
+    bootstrap(
+        tmp.path(),
+        "hooked",
+        "* * * * *",
+        "noop",
+        60,
+        Some(hook.to_string_lossy().as_ref()),
+        Some(&env_json),
+    );
+
+    let test_path = make_test_path(tmp.path());
+    let out = Command::new(bin())
+        .env("RELAY_DATA_DIR", tmp.path())
+        .env("PATH", &test_path)
+        .env("FAKE_CLAUDE_EXIT", "0")
+        .arg("hooked")
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let body = std::fs::read_to_string(&sink).expect("hook sink not written");
+    assert!(body.contains("name=hooked"), "argv name: {body}");
+    assert!(body.contains("rc=0"), "argv rc: {body}");
+    assert!(
+        body.contains("NTFY_TOPIC=test-topic-abc"),
+        "env inherit: {body}"
+    );
+}
+
+#[test]
+fn post_run_hook_missing_binary_does_not_fail_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    bootstrap(
+        tmp.path(),
+        "missing-hook",
+        "* * * * *",
+        "noop",
+        60,
+        Some("/nonexistent/path/to/hook"),
+        None,
+    );
+
+    let test_path = make_test_path(tmp.path());
+    let out = Command::new(bin())
+        .env("RELAY_DATA_DIR", tmp.path())
+        .env("PATH", &test_path)
+        .env("FAKE_CLAUDE_EXIT", "0")
+        .arg("missing-hook")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+}
+
+#[test]
+fn post_run_hook_timeout_does_not_fail_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let hook = fixture_fake_hook_path();
+    let env_json = serde_json::json!({ "FAKE_HOOK_SLEEP": "60" }).to_string();
+    bootstrap(
+        tmp.path(),
+        "slow-hook",
+        "* * * * *",
+        "noop",
+        60,
+        Some(hook.to_string_lossy().as_ref()),
+        Some(&env_json),
+    );
+
+    let test_path = make_test_path(tmp.path());
+    let start = std::time::Instant::now();
+    let out = Command::new(bin())
+        .env("RELAY_DATA_DIR", tmp.path())
+        .env("PATH", &test_path)
+        .env("FAKE_CLAUDE_EXIT", "0")
+        .arg("slow-hook")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(50),
+        "hook should be killed by HOOK_TIMEOUT+grace, not run to completion. Elapsed: {elapsed:?}"
+    );
 }

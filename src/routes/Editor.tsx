@@ -23,6 +23,7 @@ const defaultForm: NewJob = {
   env: null,
   timeout_sec: 600,
   dangerously_skip_permissions: false,
+  post_run_hook: null,
 };
 
 export default function Editor() {
@@ -66,6 +67,7 @@ export default function Editor() {
       env: job.env,
       timeout_sec: job.timeout_sec,
       dangerously_skip_permissions: job.dangerously_skip_permissions,
+      post_run_hook: job.post_run_hook,
     });
   }, [job?.id]);
 
@@ -89,6 +91,7 @@ export default function Editor() {
         allowed_tools: form.allowed_tools, mcp: form.mcp, env: form.env,
         timeout_sec: form.timeout_sec ?? undefined,
         dangerously_skip_permissions: form.dangerously_skip_permissions,
+        post_run_hook: form.post_run_hook,
       });
     }
     sessionStorage.removeItem(DRAFT_KEY);
@@ -138,6 +141,27 @@ export default function Editor() {
             Runs <span className="font-mono">claude --dangerously-skip-permissions</span> so scheduled jobs can use tools without human approval. Relay has no TTY to respond to prompts, so unattended jobs that use tools need this on.
           </p>
         </div>
+      </div>
+
+      <div className="space-y-2">
+        <Label>Post-run hook (optional)</Label>
+        <Input
+          placeholder="/home/jace/.local/bin/notify-cron"
+          value={form.post_run_hook ?? ""}
+          onChange={e => {
+            const trimmed = e.target.value.trim();
+            setForm({
+              ...form,
+              post_run_hook: trimmed === "" ? null : trimmed,
+            });
+          }}
+        />
+        <p className="text-xs text-muted-foreground max-w-md">
+          Path to a binary called after each run with{" "}
+          <span className="font-mono">name rc log_path duration_sec</span>. Inherits
+          the job's env (e.g. <span className="font-mono">NTFY_TOPIC</span>). Failures
+          don't affect the run's exit code.
+        </p>
       </div>
 
       <div className="flex gap-2">
