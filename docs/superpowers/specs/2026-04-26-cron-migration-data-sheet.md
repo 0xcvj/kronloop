@@ -30,6 +30,8 @@ Threads need the Threads pair.
 | `THREADS_ACCESS_TOKEN` | from `~/.config/openclaw/env` |
 | `THREADS_USER_ID` | from `~/.config/openclaw/env` |
 
+**Notion-using jobs (1, 2, 3, 4):** these prompts write to Notion via filesystem-resident helper scripts whose auth source is not in this env file. If a Run-now succeeds (rc=0, ntfy ping arrives) but the expected Notion page or database row never appears, the helper's auth path needs investigating — not the env list here.
+
 ---
 
 ## Job 1: daily-threads
@@ -37,6 +39,7 @@ Threads need the Threads pair.
 - **cron**: `47 9 * * *`
 - **prompt body source**: `~/.claude/cron/prompts/daily-threads.md`
 - **env**: `NTFY_TOPIC`
+- **Note**: the prompt only drafts to Notion; it does not call the Threads API directly, so `THREADS_*` are unnecessary here. (`create-post.py` would need them, but this prompt does not invoke it.)
 - **cwd**: leave blank
 - **Notes**: prompt only drafts Threads posts to Notion (Notion API helpers); it does not call the Threads Graph API, so the `THREADS_*` tokens are not needed here.
 
