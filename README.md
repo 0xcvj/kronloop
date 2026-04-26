@@ -20,7 +20,7 @@ Download the latest release from [GitHub Releases](https://github.com/0xcvj/rela
 - **macOS (.dmg)** — open, drag Relay.app to Applications. First launch: right-click the icon → Open → Open.
 - **Windows (.msi)** — double-click to install. First launch: SmartScreen may appear → More info → Run anyway.
 - **Linux (.AppImage)** — `chmod +x Relay-*.AppImage && ./Relay-*.AppImage`.
-- **Linux (.deb)** — `sudo dpkg -i Relay_*.deb`.
+- **Linux (.deb)** — `sudo apt install ./Relay_*.deb` (auto-resolves deps; the `./` prefix is required).
 
 Signed, auto-updating builds ship in v0.2 — see [docs/v0.2-auto-update.md](docs/v0.2-auto-update.md) for the plan.
 
