@@ -525,4 +525,44 @@ mod tests {
         );
         assert_eq!(driver.list().unwrap(), Vec::<InstalledEntry>::new());
     }
+
+    #[test]
+    fn install_returns_err_when_daemon_reload_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let driver = SystemdDriver::new(
+            MockRunner {
+                calls: Arc::new(Mutex::new(vec![])),
+                fail_on: Some("daemon-reload".into()),
+            },
+            tmp.path().to_path_buf(),
+        );
+        let job = sample("abc-123", "metrics-daily", "30 6 * * *");
+        let err = driver
+            .install(&job, Path::new("/usr/bin/relay-run"))
+            .unwrap_err();
+        assert!(err.to_string().contains("daemon-reload"), "got: {err}");
+        // Files remain on disk (consistent with enable-failure case).
+        assert!(tmp.path().join("relay-metrics-daily-abc-123.service").exists());
+        assert!(tmp.path().join("relay-metrics-daily-abc-123.timer").exists());
+    }
+
+    #[test]
+    fn install_then_list_round_trips_step_expression() {
+        let tmp = tempfile::tempdir().unwrap();
+        let driver = SystemdDriver::new(
+            MockRunner {
+                calls: Arc::new(Mutex::new(vec![])),
+                fail_on: None,
+            },
+            tmp.path().to_path_buf(),
+        );
+        let job = sample("xyz-999", "every-15-min", "*/15 * * * *");
+        driver.install(&job, Path::new("/bin/true")).unwrap();
+
+        let entries = driver.list().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].job_uuid, "xyz-999");
+        assert_eq!(entries[0].name, "every-15-min");
+        assert_eq!(entries[0].cron, "*/15 * * * *", "cron string must round-trip verbatim");
+    }
 }
