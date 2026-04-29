@@ -88,6 +88,8 @@ fn parse_dow(s: &str) -> Result<&'static str, TranslateError> {
 }
 
 /// Translate a single numeric field (with `*`, plain int, or `*/N` step).
+/// Step values are not range-validated against the field cardinality;
+/// `*/35` for minutes is accepted and emits `0/35`.
 fn translate_field(
     s: &str,
     field: &'static str,
@@ -121,6 +123,40 @@ fn translate_field(
         });
     }
     Ok(format!("{n:02}"))
+}
+
+/// Lowercase, ASCII-only, dash-separated slug for use in systemd unit names.
+/// Output matches `[a-z0-9-]+` and is never empty (returns `"unnamed"` if input slugs to empty).
+pub fn slug_for(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut last_was_dash = true; // suppress leading dashes
+    for ch in name.chars() {
+        let mapped: Option<char> = if ch.is_ascii_alphanumeric() {
+            Some(ch.to_ascii_lowercase())
+        } else {
+            None
+        };
+        match mapped {
+            Some(c) => {
+                out.push(c);
+                last_was_dash = false;
+            }
+            None => {
+                if !last_was_dash {
+                    out.push('-');
+                    last_was_dash = true;
+                }
+            }
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        "unnamed".into()
+    } else {
+        out
+    }
 }
 
 #[cfg(test)]
@@ -205,5 +241,40 @@ mod tests {
             cron_to_oncalendar("0 25 * * *"),
             Err(TranslateError::Unsupported { field: "hour", .. })
         ));
+    }
+
+    #[test]
+    fn comma_separated_dow_list() {
+        assert_eq!(
+            cron_to_oncalendar("0 9 * * 1,3,5").unwrap(),
+            "Mon,Wed,Fri *-*-* 09:00:00"
+        );
+    }
+
+    #[test]
+    fn slug_lowercases_and_dashes() {
+        assert_eq!(slug_for("Metrics Daily"), "metrics-daily");
+    }
+
+    #[test]
+    fn slug_collapses_runs_of_punctuation() {
+        assert_eq!(slug_for("foo  --  bar!!"), "foo-bar");
+    }
+
+    #[test]
+    fn slug_trims_leading_trailing_dashes() {
+        assert_eq!(slug_for("__weekly__"), "weekly");
+    }
+
+    #[test]
+    fn slug_handles_unicode() {
+        // Non-ASCII becomes dashes; we want filesystem-safe output.
+        assert_eq!(slug_for("Café Job"), "caf-job");
+    }
+
+    #[test]
+    fn slug_empty_input_returns_unnamed() {
+        assert_eq!(slug_for(""), "unnamed");
+        assert_eq!(slug_for("???"), "unnamed");
     }
 }
