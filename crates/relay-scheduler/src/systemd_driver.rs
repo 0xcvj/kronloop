@@ -134,7 +134,49 @@ impl<R: CommandRunner> SchedulerDriver for SystemdDriver<R> {
     }
 
     fn list(&self) -> Result<Vec<InstalledEntry>> {
-        unimplemented!("Task 6")
+        let mut out = Vec::new();
+        let entries = match std::fs::read_dir(&self.unit_dir) {
+            Ok(e) => e,
+            Err(_) => return Ok(out),
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = match path.file_name().and_then(|n| n.to_str()) {
+                Some(n) if n.starts_with("relay-") && n.ends_with(".timer") => n.to_string(),
+                _ => continue,
+            };
+            let contents = match std::fs::read_to_string(&path) {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
+            let mut id = String::new();
+            let mut job_name = String::new();
+            let mut cron = String::new();
+            for line in contents.lines() {
+                let line = line.trim();
+                if let Some(v) = line.strip_prefix("# X-Relay-Id:") {
+                    id = v.trim().to_string();
+                } else if let Some(v) = line.strip_prefix("# X-Relay-Name:") {
+                    job_name = v.trim().to_string();
+                } else if let Some(v) = line.strip_prefix("# X-Relay-Cron:") {
+                    cron = v.trim().to_string();
+                }
+                if !id.is_empty() && !job_name.is_empty() && !cron.is_empty() {
+                    break;
+                }
+            }
+            if !id.is_empty() {
+                out.push(InstalledEntry {
+                    job_uuid: id,
+                    name: job_name,
+                    cron,
+                });
+            } else {
+                // Filename matched but no Relay marker — skip silently.
+                let _ = name;
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -438,5 +480,49 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "tmp files left behind: {:?}", leftovers);
+    }
+
+    #[test]
+    fn list_parses_marker_comments_from_timer_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let driver = SystemdDriver::new(
+            MockRunner {
+                calls: Arc::new(Mutex::new(vec![])),
+                fail_on: None,
+            },
+            tmp.path().to_path_buf(),
+        );
+        let job_a = sample("abc-123", "metrics-daily", "30 6 * * *");
+        let job_b = sample("def-456", "weekly-summary", "0 9 * * 1");
+        driver.install(&job_a, Path::new("/bin/true")).unwrap();
+        driver.install(&job_b, Path::new("/bin/true")).unwrap();
+
+        // Drop a non-Relay file in the dir; it must be ignored.
+        std::fs::write(tmp.path().join("user-thing.timer"), "[Timer]\nOnCalendar=daily\n").unwrap();
+
+        let mut entries = driver.list().unwrap();
+        entries.sort_by(|a, b| a.job_uuid.cmp(&b.job_uuid));
+
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].job_uuid, "abc-123");
+        assert_eq!(entries[0].name, "metrics-daily");
+        assert_eq!(entries[0].cron, "30 6 * * *");
+        assert_eq!(entries[1].job_uuid, "def-456");
+        assert_eq!(entries[1].name, "weekly-summary");
+        assert_eq!(entries[1].cron, "0 9 * * 1");
+    }
+
+    #[test]
+    fn list_returns_empty_when_dir_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let unit_dir = tmp.path().join("does-not-exist");
+        let driver = SystemdDriver::new(
+            MockRunner {
+                calls: Arc::new(Mutex::new(vec![])),
+                fail_on: None,
+            },
+            unit_dir,
+        );
+        assert_eq!(driver.list().unwrap(), Vec::<InstalledEntry>::new());
     }
 }
