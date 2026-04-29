@@ -27,6 +27,8 @@ impl<R: CommandRunner> SystemdDriver<R> {
     }
 }
 
+// Safe to interpolate `job.name` unquoted: schema::check_name in relay-core
+// constrains it to [a-zA-Z0-9\-_].
 pub(crate) fn render_service(job: &Job, runner_path: &Path) -> String {
     format!(
         "[Unit]\n\
@@ -43,6 +45,8 @@ pub(crate) fn render_service(job: &Job, runner_path: &Path) -> String {
     )
 }
 
+// Safe to interpolate `job.name` unquoted: schema::check_name in relay-core
+// constrains it to [a-zA-Z0-9\-_].
 pub(crate) fn render_timer(job: &Job, oncalendar: &str, unit_basename: &str) -> String {
     format!(
         "# X-Relay-Id: {id}\n\
@@ -111,5 +115,8 @@ mod tests {
         assert!(t.contains("OnCalendar=*-*-* 06:30:00"));
         assert!(t.contains("Persistent=true"));
         assert!(t.contains("Unit=relay-metrics-daily-abc-123.service"));
+        assert!(t.contains("[Unit]\n"));
+        assert!(t.contains("[Timer]\n"));
+        assert!(t.contains("[Install]\n"));
     }
 }
