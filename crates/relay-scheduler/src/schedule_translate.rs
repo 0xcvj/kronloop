@@ -1,0 +1,209 @@
+use std::fmt;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TranslateError {
+    WrongFieldCount(usize),
+    Unsupported { field: &'static str, value: String },
+}
+
+impl fmt::Display for TranslateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::WrongFieldCount(n) => write!(f, "cron must have 5 fields, got {n}"),
+            Self::Unsupported { field, value } => {
+                write!(f, "unsupported {field} expression: {value}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for TranslateError {}
+
+pub fn cron_to_oncalendar(cron: &str) -> Result<String, TranslateError> {
+    let fields: Vec<&str> = cron.split_whitespace().collect();
+    if fields.len() != 5 {
+        return Err(TranslateError::WrongFieldCount(fields.len()));
+    }
+    let [minute, hour, dom, month, dow] = [fields[0], fields[1], fields[2], fields[3], fields[4]];
+
+    let dow_part = translate_dow(dow)?;
+    let month_part = translate_month(month)?;
+    let dom_part = translate_dom(dom)?;
+    let time_part = translate_time(hour, minute)?;
+
+    // Format: "[Dow ]YYYY-MM-DD HH:MM:SS" — systemd accepts wildcards as "*".
+    let date = format!("*-{month_part}-{dom_part}");
+    let line = match dow_part.as_deref() {
+        Some(d) => format!("{d} {date} {time_part}"),
+        None => format!("{date} {time_part}"),
+    };
+    Ok(line)
+}
+
+fn translate_time(hour: &str, minute: &str) -> Result<String, TranslateError> {
+    let h = translate_field(hour, "hour", 0, 23)?;
+    let m = translate_field(minute, "minute", 0, 59)?;
+    Ok(format!("{h}:{m}:00"))
+}
+
+fn translate_dom(s: &str) -> Result<String, TranslateError> {
+    translate_field(s, "day-of-month", 1, 31)
+}
+
+fn translate_month(s: &str) -> Result<String, TranslateError> {
+    translate_field(s, "month", 1, 12)
+}
+
+fn translate_dow(s: &str) -> Result<Option<String>, TranslateError> {
+    if s == "*" {
+        return Ok(None);
+    }
+    // cron dow: 0=Sun..6=Sat (and 7=Sun); systemd: Sun..Sat
+    if let Some(range) = s.split_once('-') {
+        let start = parse_dow(range.0)?;
+        let end = parse_dow(range.1)?;
+        return Ok(Some(format!("{start}..{end}")));
+    }
+    if s.contains(',') {
+        let parts: Result<Vec<_>, _> = s.split(',').map(parse_dow).collect();
+        return Ok(Some(parts?.join(",")));
+    }
+    Ok(Some(parse_dow(s)?.to_string()))
+}
+
+fn parse_dow(s: &str) -> Result<&'static str, TranslateError> {
+    match s.trim() {
+        "0" | "7" | "Sun" => Ok("Sun"),
+        "1" | "Mon" => Ok("Mon"),
+        "2" | "Tue" => Ok("Tue"),
+        "3" | "Wed" => Ok("Wed"),
+        "4" | "Thu" => Ok("Thu"),
+        "5" | "Fri" => Ok("Fri"),
+        "6" | "Sat" => Ok("Sat"),
+        other => Err(TranslateError::Unsupported {
+            field: "day-of-week",
+            value: other.to_string(),
+        }),
+    }
+}
+
+/// Translate a single numeric field (with `*`, plain int, or `*/N` step).
+fn translate_field(
+    s: &str,
+    field: &'static str,
+    min: u32,
+    max: u32,
+) -> Result<String, TranslateError> {
+    if s == "*" {
+        return Ok("*".into());
+    }
+    if let Some(step) = s.strip_prefix("*/") {
+        let n: u32 = step.parse().map_err(|_| TranslateError::Unsupported {
+            field,
+            value: s.to_string(),
+        })?;
+        if n == 0 {
+            return Err(TranslateError::Unsupported {
+                field,
+                value: s.to_string(),
+            });
+        }
+        return Ok(format!("0/{n}"));
+    }
+    let n: u32 = s.parse().map_err(|_| TranslateError::Unsupported {
+        field,
+        value: s.to_string(),
+    })?;
+    if n < min || n > max {
+        return Err(TranslateError::Unsupported {
+            field,
+            value: s.to_string(),
+        });
+    }
+    Ok(format!("{n:02}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daily_at_fixed_time() {
+        assert_eq!(
+            cron_to_oncalendar("30 6 * * *").unwrap(),
+            "*-*-* 06:30:00"
+        );
+    }
+
+    #[test]
+    fn weekdays_at_9am() {
+        assert_eq!(
+            cron_to_oncalendar("0 9 * * 1-5").unwrap(),
+            "Mon..Fri *-*-* 09:00:00"
+        );
+    }
+
+    #[test]
+    fn every_15_minutes() {
+        assert_eq!(
+            cron_to_oncalendar("*/15 * * * *").unwrap(),
+            "*-*-* *:0/15:00"
+        );
+    }
+
+    #[test]
+    fn monthly_first_at_2am() {
+        assert_eq!(
+            cron_to_oncalendar("0 2 1 * *").unwrap(),
+            "*-*-01 02:00:00"
+        );
+    }
+
+    #[test]
+    fn yearly_jan_1_at_midnight() {
+        assert_eq!(
+            cron_to_oncalendar("0 0 1 1 *").unwrap(),
+            "*-01-01 00:00:00"
+        );
+    }
+
+    #[test]
+    fn sunday_at_midnight() {
+        assert_eq!(
+            cron_to_oncalendar("0 0 * * 0").unwrap(),
+            "Sun *-*-* 00:00:00"
+        );
+    }
+
+    #[test]
+    fn rejects_wrong_field_count() {
+        assert!(matches!(
+            cron_to_oncalendar("0 9 * *"),
+            Err(TranslateError::WrongFieldCount(4))
+        ));
+    }
+
+    #[test]
+    fn rejects_named_month_range() {
+        assert!(matches!(
+            cron_to_oncalendar("0 9 * JAN-MAR *"),
+            Err(TranslateError::Unsupported { field: "month", .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_step_zero() {
+        assert!(matches!(
+            cron_to_oncalendar("*/0 * * * *"),
+            Err(TranslateError::Unsupported { field: "minute", .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_out_of_range_hour() {
+        assert!(matches!(
+            cron_to_oncalendar("0 25 * * *"),
+            Err(TranslateError::Unsupported { field: "hour", .. })
+        ));
+    }
+}
