@@ -12,10 +12,10 @@ pub fn default_driver() -> Result<Box<dyn SchedulerDriver>> {
             })
             .ok_or_else(|| anyhow::anyhow!("cannot resolve config dir"))?;
         let unit_dir = cfg.join("systemd").join("user");
-        return Ok(Box::new(crate::systemd_driver::SystemdDriver::new(
+        Ok(Box::new(crate::systemd_driver::SystemdDriver::new(
             RealCommandRunner,
             unit_dir,
-        )));
+        )))
     }
     #[cfg(target_os = "macos")]
     {
