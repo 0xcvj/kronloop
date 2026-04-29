@@ -4,9 +4,18 @@ use anyhow::Result;
 pub fn default_driver() -> Result<Box<dyn SchedulerDriver>> {
     #[cfg(target_os = "linux")]
     {
-        Ok(Box::new(crate::cron_driver::CronDriver::new(
+        let cfg = directories::ProjectDirs::from("", "", "")
+            .map(|p| p.config_dir().to_path_buf())
+            .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from))
+            .or_else(|| {
+                std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
+            })
+            .ok_or_else(|| anyhow::anyhow!("cannot resolve config dir"))?;
+        let unit_dir = cfg.join("systemd").join("user");
+        return Ok(Box::new(crate::systemd_driver::SystemdDriver::new(
             RealCommandRunner,
-        )))
+            unit_dir,
+        )));
     }
     #[cfg(target_os = "macos")]
     {
