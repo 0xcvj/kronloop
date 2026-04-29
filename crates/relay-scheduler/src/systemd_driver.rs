@@ -27,6 +27,14 @@ impl<R: CommandRunner> SystemdDriver<R> {
     }
 }
 
+fn remove_if_exists(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(anyhow::Error::from(e).context(format!("remove {:?}", path))),
+    }
+}
+
 fn write_atomic(path: &Path, contents: &str) -> Result<()> {
     let tmp = path.with_extension(format!(
         "{}.tmp",
@@ -85,6 +93,8 @@ impl<R: CommandRunner> SchedulerDriver for SystemdDriver<R> {
     fn uninstall(&self, job_uuid: &str) -> Result<()> {
         let suffix = format!("-{job_uuid}.timer");
         let mut basename: Option<String> = None;
+        // flatten() drops entries we can't stat (e.g. broken symlinks). Acceptable here:
+        // if the timer file we want is unreadable, daemon-reload will surface that later.
         if let Ok(entries) = std::fs::read_dir(&self.unit_dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name();
@@ -108,8 +118,8 @@ impl<R: CommandRunner> SchedulerDriver for SystemdDriver<R> {
 
         let svc = self.unit_dir.join(format!("{basename}.service"));
         let tmr = self.unit_dir.join(format!("{basename}.timer"));
-        let _ = std::fs::remove_file(&svc);
-        let _ = std::fs::remove_file(&tmr);
+        remove_if_exists(&svc)?;
+        remove_if_exists(&tmr)?;
 
         let reload = self
             .runner
@@ -388,6 +398,28 @@ mod tests {
         );
         // No install — nothing on disk. Uninstall must not error.
         driver.uninstall("does-not-exist").unwrap();
+    }
+
+    #[test]
+    fn uninstall_succeeds_even_when_disable_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let calls = Arc::new(Mutex::new(vec![]));
+        let driver = SystemdDriver::new(
+            MockRunner {
+                calls: calls.clone(),
+                fail_on: Some("disable".into()),
+            },
+            tmp.path().to_path_buf(),
+        );
+        let job = sample("abc-123", "metrics-daily", "30 6 * * *");
+        driver.install(&job, Path::new("/usr/bin/relay-run")).unwrap();
+        calls.lock().unwrap().clear();
+
+        // disable will fail, but uninstall must still succeed and clean up files
+        driver.uninstall("abc-123").unwrap();
+
+        assert!(!tmp.path().join("relay-metrics-daily-abc-123.service").exists());
+        assert!(!tmp.path().join("relay-metrics-daily-abc-123.timer").exists());
     }
 
     #[test]
