@@ -127,9 +127,16 @@ fn translate_field(
 
 /// Lowercase, ASCII-only, dash-separated slug for use in systemd unit names.
 /// Output matches `[a-z0-9-]+` and is never empty (returns `"unnamed"` if input slugs to empty).
+///
+/// The slug is capped at 200 bytes so that the full unit filename
+/// `relay-<slug>-<uuid>.timer` stays under the 255-byte Linux filename limit.
 pub fn slug_for(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    let mut last_was_dash = true; // suppress leading dashes
+    // relay-(6) + slug + -(1) + uuid(36) + .timer(6) must stay under 255 bytes,
+    // the common Linux filename limit. Cap slug at 200 bytes for headroom.
+    const MAX_SLUG_BYTES: usize = 200;
+
+    let mut out = String::with_capacity(name.len().min(MAX_SLUG_BYTES));
+    let mut last_was_dash = true; // start as-if-after-dash so leading non-alnum chars are skipped
     for ch in name.chars() {
         let mapped: Option<char> = if ch.is_ascii_alphanumeric() {
             Some(ch.to_ascii_lowercase())
@@ -138,11 +145,13 @@ pub fn slug_for(name: &str) -> String {
         };
         match mapped {
             Some(c) => {
+                if out.len() == MAX_SLUG_BYTES { break; }
                 out.push(c);
                 last_was_dash = false;
             }
             None => {
                 if !last_was_dash {
+                    if out.len() == MAX_SLUG_BYTES { break; }
                     out.push('-');
                     last_was_dash = true;
                 }
@@ -276,5 +285,31 @@ mod tests {
     fn slug_empty_input_returns_unnamed() {
         assert_eq!(slug_for(""), "unnamed");
         assert_eq!(slug_for("???"), "unnamed");
+    }
+
+    #[test]
+    fn slug_caps_at_200_bytes() {
+        let long = "a".repeat(500);
+        let slug = slug_for(&long);
+        assert!(slug.len() <= 200, "slug should be capped at 200 bytes, got {}", slug.len());
+        assert!(slug.chars().all(|c| c.is_ascii_lowercase()), "all chars should be ascii lowercase");
+    }
+
+    #[test]
+    fn slug_cap_strips_trailing_dash_after_truncation() {
+        // 199 alnum chars + a non-alnum + more alnum chars: cap should hit on the dash position
+        // and the post-loop strip should remove it.
+        let mut input = "a".repeat(199);
+        input.push('!'); // would emit a dash
+        input.push_str("bbb");
+        let slug = slug_for(&input);
+        assert!(!slug.ends_with('-'), "trailing dash must be stripped, got {slug:?}");
+        assert!(slug.len() <= 200);
+    }
+
+    #[test]
+    fn slug_unicode_adjacent_to_ascii_produces_single_dash() {
+        // "féb" — é is one non-alnum unit, collapses to one dash → "f-b"
+        assert_eq!(slug_for("féb"), "f-b");
     }
 }
