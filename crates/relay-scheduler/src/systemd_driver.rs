@@ -82,8 +82,45 @@ impl<R: CommandRunner> SchedulerDriver for SystemdDriver<R> {
         Ok(())
     }
 
-    fn uninstall(&self, _job_uuid: &str) -> Result<()> {
-        unimplemented!("Task 5")
+    fn uninstall(&self, job_uuid: &str) -> Result<()> {
+        let suffix = format!("-{job_uuid}.timer");
+        let mut basename: Option<String> = None;
+        if let Ok(entries) = std::fs::read_dir(&self.unit_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with("relay-") && name.ends_with(&suffix) {
+                    basename = Some(name.trim_end_matches(".timer").to_string());
+                    break;
+                }
+            }
+        }
+        let Some(basename) = basename else {
+            return Ok(()); // nothing to do
+        };
+
+        let timer_unit = format!("{basename}.timer");
+        let _ = self.runner.run(
+            "systemctl",
+            &["--user", "disable", "--now", &timer_unit],
+            None,
+        ); // log-but-ignore: unit may already be inactive
+
+        let svc = self.unit_dir.join(format!("{basename}.service"));
+        let tmr = self.unit_dir.join(format!("{basename}.timer"));
+        let _ = std::fs::remove_file(&svc);
+        let _ = std::fs::remove_file(&tmr);
+
+        let reload = self
+            .runner
+            .run("systemctl", &["--user", "daemon-reload"], None)?;
+        if reload.code != 0 {
+            bail!(
+                "systemctl --user daemon-reload after uninstall failed: {}",
+                reload.stderr
+            );
+        }
+        Ok(())
     }
 
     fn list(&self) -> Result<Vec<InstalledEntry>> {
@@ -300,6 +337,57 @@ mod tests {
         assert!(err.to_string().contains("translate cron"), "got: {err}");
         // No files written when translation fails.
         assert!(!tmp.path().join("relay-weird-abc-123.timer").exists());
+    }
+
+    #[test]
+    fn uninstall_disables_and_removes_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let calls = Arc::new(Mutex::new(vec![]));
+        let driver = SystemdDriver::new(
+            MockRunner {
+                calls: calls.clone(),
+                fail_on: None,
+            },
+            tmp.path().to_path_buf(),
+        );
+        let job = sample("abc-123", "metrics-daily", "30 6 * * *");
+        driver
+            .install(&job, Path::new("/usr/bin/relay-run"))
+            .unwrap();
+        calls.lock().unwrap().clear(); // discard install calls so we only assert on uninstall
+
+        driver.uninstall("abc-123").unwrap();
+
+        assert!(!tmp.path().join("relay-metrics-daily-abc-123.service").exists());
+        assert!(!tmp.path().join("relay-metrics-daily-abc-123.timer").exists());
+
+        let argv: Vec<Vec<String>> = calls.lock().unwrap().clone();
+        assert!(
+            argv.iter().any(|a| a.iter().any(|s| s == "disable")),
+            "missing disable call: {argv:?}"
+        );
+        assert!(
+            argv.iter().any(|a| a == &vec![
+                "systemctl".to_string(),
+                "--user".into(),
+                "daemon-reload".into()
+            ]),
+            "missing daemon-reload after uninstall"
+        );
+    }
+
+    #[test]
+    fn uninstall_is_idempotent_when_files_absent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let driver = SystemdDriver::new(
+            MockRunner {
+                calls: Arc::new(Mutex::new(vec![])),
+                fail_on: Some("disable".into()), // disable failure is non-fatal
+            },
+            tmp.path().to_path_buf(),
+        );
+        // No install — nothing on disk. Uninstall must not error.
+        driver.uninstall("does-not-exist").unwrap();
     }
 
     #[test]
