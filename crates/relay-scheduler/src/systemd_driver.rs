@@ -32,8 +32,17 @@ fn write_atomic(path: &Path, contents: &str) -> Result<()> {
         "{}.tmp",
         path.extension().and_then(|s| s.to_str()).unwrap_or("")
     ));
+    // Drop guard: removes the tmp file on any early return until we successfully rename.
+    struct TmpGuard<'a>(&'a Path);
+    impl Drop for TmpGuard<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(self.0);
+        }
+    }
+    let guard = TmpGuard(&tmp);
     std::fs::write(&tmp, contents).with_context(|| format!("write {:?}", tmp))?;
     std::fs::rename(&tmp, path).with_context(|| format!("rename to {:?}", path))?;
+    std::mem::forget(guard); // rename succeeded; don't delete the now-renamed file
     Ok(())
 }
 
@@ -268,7 +277,10 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("enable"), "got: {err}");
         // Files remain on disk so user can debug.
-        assert!(tmp.path().join("relay-metrics-daily-abc-123.timer").exists());
+        assert!(tmp.path().join("relay-metrics-daily-abc-123.service").exists(),
+            "service file missing after enable failure");
+        assert!(tmp.path().join("relay-metrics-daily-abc-123.timer").exists(),
+            "timer file missing after enable failure");
     }
 
     #[test]
@@ -288,5 +300,23 @@ mod tests {
         assert!(err.to_string().contains("translate cron"), "got: {err}");
         // No files written when translation fails.
         assert!(!tmp.path().join("relay-weird-abc-123.timer").exists());
+    }
+
+    #[test]
+    fn write_atomic_removes_tmp_when_rename_target_is_invalid() {
+        use std::path::PathBuf;
+        let tmp = tempfile::tempdir().unwrap();
+        // Try to write to a path under a nonexistent directory: write_atomic should fail
+        // and not leave any orphaned tmp files in tmp.path().
+        let bad_path: PathBuf = tmp.path().join("does-not-exist").join("foo.service");
+        let res = write_atomic(&bad_path, "hello");
+        assert!(res.is_err());
+        // No tmp file should remain in either dir.
+        let leftovers: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "tmp files left behind: {:?}", leftovers);
     }
 }
