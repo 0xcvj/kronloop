@@ -137,11 +137,12 @@ impl<R: CommandRunner> SchedulerDriver for SystemdDriver<R> {
         let mut out = Vec::new();
         let entries = match std::fs::read_dir(&self.unit_dir) {
             Ok(e) => e,
-            Err(_) => return Ok(out),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+            Err(e) => return Err(anyhow::Error::from(e).context("read unit dir")),
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            let name = match path.file_name().and_then(|n| n.to_str()) {
+            let _name = match path.file_name().and_then(|n| n.to_str()) {
                 Some(n) if n.starts_with("relay-") && n.ends_with(".timer") => n.to_string(),
                 _ => continue,
             };
@@ -165,15 +166,14 @@ impl<R: CommandRunner> SchedulerDriver for SystemdDriver<R> {
                     break;
                 }
             }
+            // Files matching relay-*.timer but lacking # X-Relay-Id: are silently
+            // skipped — they may be partially-written units or unrelated files.
             if !id.is_empty() {
                 out.push(InstalledEntry {
                     job_uuid: id,
                     name: job_name,
                     cron,
                 });
-            } else {
-                // Filename matched but no Relay marker — skip silently.
-                let _ = name;
             }
         }
         Ok(out)
