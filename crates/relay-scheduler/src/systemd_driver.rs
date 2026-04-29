@@ -27,6 +27,61 @@ impl<R: CommandRunner> SystemdDriver<R> {
     }
 }
 
+fn write_atomic(path: &Path, contents: &str) -> Result<()> {
+    let tmp = path.with_extension(format!(
+        "{}.tmp",
+        path.extension().and_then(|s| s.to_str()).unwrap_or("")
+    ));
+    std::fs::write(&tmp, contents).with_context(|| format!("write {:?}", tmp))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("rename to {:?}", path))?;
+    Ok(())
+}
+
+impl<R: CommandRunner> SchedulerDriver for SystemdDriver<R> {
+    fn install(&self, job: &Job, runner_path: &Path) -> Result<()> {
+        std::fs::create_dir_all(&self.unit_dir).context("create unit dir")?;
+
+        let oncalendar = cron_to_oncalendar(&job.cron)
+            .map_err(|e| anyhow::anyhow!("translate cron {:?}: {e}", job.cron))?;
+        let basename = self.unit_basename(job);
+
+        let svc = render_service(job, runner_path);
+        let tmr = render_timer(job, &oncalendar, &basename);
+
+        write_atomic(&self.service_path(job), &svc)?;
+        write_atomic(&self.timer_path(job), &tmr)?;
+
+        let reload = self
+            .runner
+            .run("systemctl", &["--user", "daemon-reload"], None)?;
+        if reload.code != 0 {
+            bail!("systemctl --user daemon-reload failed: {}", reload.stderr);
+        }
+
+        let timer_unit = format!("{basename}.timer");
+        let enable = self.runner.run(
+            "systemctl",
+            &["--user", "enable", "--now", &timer_unit],
+            None,
+        )?;
+        if enable.code != 0 {
+            bail!(
+                "systemctl --user enable --now {timer_unit} failed: {}",
+                enable.stderr
+            );
+        }
+        Ok(())
+    }
+
+    fn uninstall(&self, _job_uuid: &str) -> Result<()> {
+        unimplemented!("Task 5")
+    }
+
+    fn list(&self) -> Result<Vec<InstalledEntry>> {
+        unimplemented!("Task 6")
+    }
+}
+
 // Safe to interpolate `job.name` unquoted: schema::check_name in relay-core
 // constrains it to [a-zA-Z0-9\-_].
 pub(crate) fn render_service(job: &Job, runner_path: &Path) -> String {
@@ -118,5 +173,120 @@ mod tests {
         assert!(t.contains("[Unit]\n"));
         assert!(t.contains("[Timer]\n"));
         assert!(t.contains("[Install]\n"));
+    }
+
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct MockRunner {
+        calls: Arc<Mutex<Vec<Vec<String>>>>,
+        fail_on: Option<String>, // substring; if a call's joined argv contains it, return code 1
+    }
+
+    impl CommandRunner for MockRunner {
+        fn run(
+            &self,
+            program: &str,
+            args: &[&str],
+            _stdin: Option<&str>,
+        ) -> Result<crate::driver::CmdOutput> {
+            let mut joined = vec![program.to_string()];
+            joined.extend(args.iter().map(|s| s.to_string()));
+            let line = joined.join(" ");
+            self.calls.lock().unwrap().push(joined);
+            let code = match &self.fail_on {
+                Some(needle) if line.contains(needle) => 1,
+                _ => 0,
+            };
+            Ok(crate::driver::CmdOutput {
+                stdout: String::new(),
+                stderr: if code == 0 { String::new() } else { "mock error".into() },
+                code,
+            })
+        }
+    }
+
+    #[test]
+    fn install_writes_files_and_calls_systemctl() {
+        let tmp = tempfile::tempdir().unwrap();
+        let calls = Arc::new(Mutex::new(vec![]));
+        let driver = SystemdDriver::new(
+            MockRunner {
+                calls: calls.clone(),
+                fail_on: None,
+            },
+            tmp.path().to_path_buf(),
+        );
+        let job = sample("abc-123", "metrics-daily", "30 6 * * *");
+        driver
+            .install(&job, Path::new("/usr/bin/relay-run"))
+            .unwrap();
+
+        let svc = tmp.path().join("relay-metrics-daily-abc-123.service");
+        let tmr = tmp.path().join("relay-metrics-daily-abc-123.timer");
+        assert!(svc.exists(), "service file missing");
+        assert!(tmr.exists(), "timer file missing");
+
+        let svc_content = std::fs::read_to_string(&svc).unwrap();
+        assert!(svc_content.contains("ExecStart=/usr/bin/relay-run metrics-daily"));
+
+        let tmr_content = std::fs::read_to_string(&tmr).unwrap();
+        assert!(tmr_content.contains("OnCalendar=*-*-* 06:30:00"));
+
+        let c = calls.lock().unwrap();
+        let argv: Vec<Vec<&str>> = c.iter().map(|v| v.iter().map(String::as_str).collect()).collect();
+        assert!(
+            argv.iter().any(|a| a == &vec!["systemctl", "--user", "daemon-reload"]),
+            "missing daemon-reload call: {argv:?}"
+        );
+        assert!(
+            argv.iter().any(|a| a
+                == &vec![
+                    "systemctl",
+                    "--user",
+                    "enable",
+                    "--now",
+                    "relay-metrics-daily-abc-123.timer",
+                ]),
+            "missing enable --now call: {argv:?}"
+        );
+    }
+
+    #[test]
+    fn install_returns_err_when_enable_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let driver = SystemdDriver::new(
+            MockRunner {
+                calls: Arc::new(Mutex::new(vec![])),
+                fail_on: Some("enable".into()),
+            },
+            tmp.path().to_path_buf(),
+        );
+        let job = sample("abc-123", "metrics-daily", "30 6 * * *");
+        let err = driver
+            .install(&job, Path::new("/usr/bin/relay-run"))
+            .unwrap_err();
+        assert!(err.to_string().contains("enable"), "got: {err}");
+        // Files remain on disk so user can debug.
+        assert!(tmp.path().join("relay-metrics-daily-abc-123.timer").exists());
+    }
+
+    #[test]
+    fn install_returns_err_for_unsupported_cron() {
+        let tmp = tempfile::tempdir().unwrap();
+        let driver = SystemdDriver::new(
+            MockRunner {
+                calls: Arc::new(Mutex::new(vec![])),
+                fail_on: None,
+            },
+            tmp.path().to_path_buf(),
+        );
+        let job = sample("abc-123", "weird", "0 9 * JAN *"); // named month
+        let err = driver
+            .install(&job, Path::new("/usr/bin/relay-run"))
+            .unwrap_err();
+        assert!(err.to_string().contains("translate cron"), "got: {err}");
+        // No files written when translation fails.
+        assert!(!tmp.path().join("relay-weird-abc-123.timer").exists());
     }
 }
