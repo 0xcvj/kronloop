@@ -183,6 +183,10 @@ impl<R: CommandRunner> SchedulerDriver for SystemdDriver<R> {
 // Safe to interpolate `job.name` unquoted: schema::check_name in relay-core
 // constrains it to [a-zA-Z0-9\-_].
 pub(crate) fn render_service(job: &Job, runner_path: &Path) -> String {
+    // PATH and HOME are set explicitly because user-systemd's default PATH
+    // (~/.config/systemd/user.conf or compiled-in fallback) does not include
+    // ~/.local/bin or ~/.cargo/bin, so `claude` and similar user-installed
+    // binaries are not found. %h expands to the user's home directory.
     format!(
         "[Unit]\n\
          Description=Relay job: {name}\n\
@@ -190,9 +194,10 @@ pub(crate) fn render_service(job: &Job, runner_path: &Path) -> String {
          \n\
          [Service]\n\
          Type=oneshot\n\
+         Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/snap/bin\n\
+         Environment=HOME=%h\n\
          Environment=RELAY_RUN_TRIGGER=scheduled\n\
-         ExecStart={runner} {name}\n\
-         PassEnvironment=PATH HOME ANTHROPIC_API_KEY NTFY_TOPIC NOTION_TOKEN\n",
+         ExecStart={runner} {name}\n",
         name = job.name,
         runner = runner_path.display(),
     )
@@ -256,6 +261,17 @@ mod tests {
         assert!(s.contains("ExecStart=/usr/bin/relay-run metrics-daily"));
         assert!(s.contains("Environment=RELAY_RUN_TRIGGER=scheduled"));
         assert!(s.contains("Description=Relay job: metrics-daily"));
+        assert!(
+            s.contains("Environment=PATH=%h/.local/bin:%h/.cargo/bin:"),
+            "PATH must include user-local bin dirs: {s}"
+        );
+        assert!(s.contains("Environment=HOME=%h"));
+        // PassEnvironment was misleading (vars weren't actually in user-systemd's
+        // env) and is no longer emitted. Per-job env still flows through relay-run.
+        assert!(
+            !s.contains("PassEnvironment="),
+            "PassEnvironment line must not be present: {s}"
+        );
     }
 
     #[test]
