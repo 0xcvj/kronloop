@@ -123,13 +123,17 @@ impl Repo {
     }
 
     pub async fn get_job_by_name(&self, name: &str) -> CoreResult<Option<Job>> {
+        // Soft-deleted rows are excluded so that (a) duplicate-name checks in
+        // create_job/update_job don't block recycling a name and (b) relay-run
+        // refuses to execute a job that was deleted.
         let row: Option<Job> = sqlx::query_as::<_, Job>(
             "SELECT id, name, cron, prompt_path, \
              CAST(enabled AS BOOLEAN) AS enabled, \
              model, cwd, allowed_tools, mcp, env, timeout_sec, \
              CAST(dangerously_skip_permissions AS BOOLEAN) AS dangerously_skip_permissions, \
              post_run_hook, \
-             deleted_at, created_at, updated_at FROM jobs WHERE name = ?1",
+             deleted_at, created_at, updated_at \
+             FROM jobs WHERE name = ?1 AND deleted_at IS NULL",
         )
         .bind(name)
         .fetch_optional(&self.pool)

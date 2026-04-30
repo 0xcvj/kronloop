@@ -66,7 +66,7 @@ mod tests {
     async fn repo_opens_and_migrates_in_memory() {
         let repo = db::Repo::open_in_memory().await.unwrap();
         let v = repo.settings_get("schema_version").await.unwrap();
-        assert_eq!(v.as_deref(), Some("3"));
+        assert_eq!(v.as_deref(), Some("4"));
     }
 
     #[test]
@@ -277,6 +277,39 @@ mod tests {
         repo.create_job(&dirs, make("dup")).await.unwrap();
         let err = repo.create_job(&dirs, make("dup")).await.unwrap_err();
         assert!(matches!(err, CoreError::DuplicateName(_)));
+        std::env::remove_var("RELAY_DATA_DIR");
+    }
+
+    #[tokio::test]
+    async fn repo_recreate_after_soft_delete_succeeds() {
+        // Deleting a job soft-deletes it (sets deleted_at). Re-creating one
+        // with the same name must succeed because the UNIQUE on name is now
+        // partial — `WHERE deleted_at IS NULL`.
+        let repo = db::Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("RELAY_DATA_DIR", tmp.path());
+        let dirs = paths::Dirs::resolve().unwrap();
+        dirs.ensure().unwrap();
+
+        let make = |name: &str| job::NewJob {
+            name: name.into(),
+            cron: "* * * * *".into(),
+            prompt_body: "x".into(),
+            enabled: true,
+            model: None,
+            cwd: None,
+            allowed_tools: None,
+            mcp: None,
+            env: None,
+            timeout_sec: None,
+            dangerously_skip_permissions: false,
+            post_run_hook: None,
+        };
+        let first = repo.create_job(&dirs, make("recyclable")).await.unwrap();
+        repo.soft_delete_job(&dirs, &first.id).await.unwrap();
+        // Same name, fresh row — must not be rejected as a duplicate.
+        let second = repo.create_job(&dirs, make("recyclable")).await.unwrap();
+        assert_ne!(first.id, second.id);
         std::env::remove_var("RELAY_DATA_DIR");
     }
 
