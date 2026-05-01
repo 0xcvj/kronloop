@@ -1,9 +1,41 @@
+import { useState } from "react";
+import { Loader2Icon } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { useClaudeBinary } from "@/lib/queries";
 import { ipc } from "@/lib/ipc";
 
 export default function Settings() {
   const { data: claudePath } = useClaudeBinary();
+  const [repairing, setRepairing] = useState(false);
+  const [uninstalling, setUninstalling] = useState(false);
+
+  async function onRepair() {
+    setRepairing(true);
+    try {
+      const n = await ipc.repairEntries();
+      toast.success(`Repaired ${n} scheduler ${n === 1 ? "entry" : "entries"}`);
+    } catch (e) {
+      toast.error("Repair failed", { description: String(e) });
+    } finally {
+      setRepairing(false);
+    }
+  }
+
+  async function onPrepareUninstall() {
+    setUninstalling(true);
+    try {
+      const n = await ipc.prepareForUninstall();
+      toast.success(`Removed ${n} scheduler ${n === 1 ? "entry" : "entries"}`, {
+        description: "You can now uninstall Relay.",
+      });
+    } catch (e) {
+      toast.error("Cleanup failed", { description: String(e) });
+    } finally {
+      setUninstalling(false);
+    }
+  }
+
   return (
     <div className="space-y-6 max-w-xl">
       <h1 className="font-serif text-4xl">Settings</h1>
@@ -17,18 +49,16 @@ export default function Settings() {
       </section>
       <section className="space-y-2">
         <h2 className="font-semibold">Scheduler</h2>
-        <Button onClick={() => ipc.repairEntries().then(n => alert(`Repaired ${n} entries`))}>
-          Repair scheduler entries
+        <Button onClick={onRepair} disabled={repairing}>
+          {repairing && <Loader2Icon className="size-4 animate-spin" />}
+          {repairing ? "Repairing…" : "Repair scheduler entries"}
         </Button>
       </section>
       <section className="space-y-2">
         <h2 className="font-semibold">Uninstall</h2>
-        <Button variant="outline"
-                onClick={async () => {
-                  const n = await ipc.prepareForUninstall();
-                  alert(`Removed ${n} scheduler entries. You can now uninstall Relay.`);
-                }}>
-          Prepare for uninstall
+        <Button variant="outline" onClick={onPrepareUninstall} disabled={uninstalling}>
+          {uninstalling && <Loader2Icon className="size-4 animate-spin" />}
+          {uninstalling ? "Removing…" : "Prepare for uninstall"}
         </Button>
       </section>
     </div>
