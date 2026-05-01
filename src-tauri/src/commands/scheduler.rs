@@ -31,6 +31,12 @@ pub async fn list_installed(
 }
 #[tauri::command]
 pub async fn repair_entries(state: tauri::State<'_, AppState>) -> Result<u64, ApiError> {
+    reconcile_all(state.inner()).await
+}
+
+/// Install systemd units (or platform equivalent) for every enabled job.
+/// Used by both the Settings → Repair button and the startup self-heal in `lib.rs`.
+pub async fn reconcile_all(state: &AppState) -> Result<u64, ApiError> {
     let jobs = state.repo.list_jobs(false).await?;
     let mut n = 0;
     for j in jobs.iter().filter(|j| j.enabled) {

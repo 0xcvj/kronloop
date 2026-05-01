@@ -28,6 +28,14 @@ pub fn run() {
             let state = handle
                 .block_on(AppState::initialize())
                 .expect("init app state");
+            // Self-heal: re-install scheduler entries for every enabled job.
+            // Recovers from DB-restore-from-backup, fresh installs that imported
+            // jobs via SQL, or anything else that left rows-without-units.
+            // Errors here must not block startup.
+            match handle.block_on(commands::scheduler::reconcile_all(&state)) {
+                Ok(n) => tracing::info!("startup reconcile installed {n} job(s)"),
+                Err(e) => tracing::warn!("startup reconcile failed: {e:?}"),
+            }
             let data_dir = state.dirs.data.clone();
             let app_handle = app.handle().clone();
             app.manage(state);
