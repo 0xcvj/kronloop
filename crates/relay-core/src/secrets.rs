@@ -156,11 +156,8 @@ mod tests {
 
     /// Round-trip through the real OS keyring. Skipped in CI / when no keyring
     /// is available (e.g. headless container) — `set()` returns Backend(...) and
-    /// the test reports skip rather than failing. Also skipped when the keyring
-    /// uses the in-process mock (no features / no DBus session), which succeeds
-    /// for `set` but returns `None` on `get` because each `Entry::new` creates a
-    /// fresh mock with no shared state. Run locally with a desktop session and
-    /// the appropriate keyring feature enabled to fully exercise this path.
+    /// the test reports skip rather than failing. Run locally with a desktop
+    /// session to actually exercise the path.
     #[test]
     fn keyring_roundtrip_when_available() {
         let backend = KeyringBackend::with_service("relay-secrets-test");
@@ -168,23 +165,9 @@ mod tests {
         match backend.set(&key, "abc123") {
             Ok(()) => {
                 let got = backend.get(&key).expect("get after set");
-                match got.as_deref() {
-                    Some("abc123") => {
-                        backend.delete(&key).expect("cleanup");
-                        assert!(backend.get(&key).expect("get after delete").is_none());
-                    }
-                    None => {
-                        // The keyring mock (used when no platform feature is enabled)
-                        // creates a new in-memory credential per Entry::new call, so
-                        // set() and get() don't share state. This is expected in CI /
-                        // builds without a real keyring feature.
-                        eprintln!(
-                            "skipping keyring test (mock backend: set/get use separate \
-                             in-memory credentials; enable a platform feature for a real test)"
-                        );
-                    }
-                    other => panic!("unexpected value after set: {other:?}"),
-                }
+                assert_eq!(got.as_deref(), Some("abc123"));
+                backend.delete(&key).expect("cleanup");
+                assert!(backend.get(&key).expect("get after delete").is_none());
             }
             Err(SecretError::Backend(msg)) => {
                 eprintln!("skipping keyring test (no backend available): {msg}");
