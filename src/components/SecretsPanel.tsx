@@ -16,6 +16,7 @@ export function SecretsPanel() {
   const importEnv = useImportEnvFile();
 
   const [editing, setEditing] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
   const [nameInput, setNameInput] = useState("");
   const [valueInput, setValueInput] = useState("");
   const [importPath, setImportPath] = useState("/home/jace/.config/openclaw/env");
@@ -23,6 +24,14 @@ export function SecretsPanel() {
 
   function openAdd() {
     setEditing(null);
+    setNameInput("");
+    setValueInput("");
+    setAdding(true);
+  }
+
+  function closeDialog() {
+    setEditing(null);
+    setAdding(false);
     setNameInput("");
     setValueInput("");
   }
@@ -42,9 +51,7 @@ export function SecretsPanel() {
     try {
       await setSecret.mutateAsync({ name: nameInput.trim(), value: valueInput });
       toast.success(editing ? `Updated ${editing}` : `Added ${nameInput.trim()}`);
-      setEditing(null);
-      setNameInput("");
-      setValueInput("");
+      closeDialog();
     } catch (e) {
       toast.error(`Save failed: ${e}`);
     }
@@ -87,13 +94,9 @@ export function SecretsPanel() {
       </div>
 
       <Dialog
-        open={editing !== null || (nameInput !== "" && editing === null)}
+        open={editing !== null || adding}
         onOpenChange={(open) => {
-          if (!open) {
-            setEditing(null);
-            setNameInput("");
-            setValueInput("");
-          }
+          if (!open) closeDialog();
         }}
       >
         <DialogContent>
@@ -120,7 +123,7 @@ export function SecretsPanel() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => { setEditing(null); setNameInput(""); setValueInput(""); }}>
+            <Button variant="outline" onClick={closeDialog}>
               Cancel
             </Button>
             <Button onClick={onSave}>Save</Button>
