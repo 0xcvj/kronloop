@@ -663,4 +663,25 @@ mod tests {
 
         std::env::remove_var("RELAY_DATA_DIR");
     }
+
+    #[tokio::test]
+    async fn known_secret_names_crud() {
+        let repo = db::Repo::open_in_memory().await.unwrap();
+        assert!(repo.list_known_secret_names().await.unwrap().is_empty());
+
+        repo.record_known_secret_name("GITHUB_TOKEN").await.unwrap();
+        repo.record_known_secret_name("NTFY_TOPIC").await.unwrap();
+        repo.record_known_secret_name("GITHUB_TOKEN").await.unwrap(); // idempotent
+        let listed = repo.list_known_secret_names().await.unwrap();
+        assert_eq!(listed, vec!["GITHUB_TOKEN", "NTFY_TOPIC"]);
+
+        repo.forget_known_secret_name("GITHUB_TOKEN").await.unwrap();
+        assert_eq!(
+            repo.list_known_secret_names().await.unwrap(),
+            vec!["NTFY_TOPIC"]
+        );
+
+        // Forgetting a name that was never recorded is a no-op.
+        repo.forget_known_secret_name("NEVER_EXISTED").await.unwrap();
+    }
 }

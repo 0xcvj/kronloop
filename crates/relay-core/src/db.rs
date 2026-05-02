@@ -61,6 +61,41 @@ impl Repo {
         Ok(())
     }
 
+    /// Returns all known secret names sorted ascending. Used by the Editor
+    /// to render checkbox rows and by Settings to render the secrets list.
+    pub async fn list_known_secret_names(&self) -> CoreResult<Vec<String>> {
+        let rows: Vec<(String,)> =
+            sqlx::query_as("SELECT name FROM known_secret_keys ORDER BY name ASC")
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows.into_iter().map(|(n,)| n).collect())
+    }
+
+    /// Inserts `name` if not already present. Idempotent — re-recording a
+    /// known name is a no-op (used during env-file import).
+    pub async fn record_known_secret_name(&self, name: &str) -> CoreResult<()> {
+        let now = chrono::Utc::now().timestamp_millis();
+        sqlx::query(
+            "INSERT INTO known_secret_keys(name, created_at) VALUES(?1, ?2) \
+             ON CONFLICT(name) DO NOTHING",
+        )
+        .bind(name)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Removes `name` from the catalogue. The actual keyring entry must be
+    /// deleted by the caller via `SecretBackend::delete`.
+    pub async fn forget_known_secret_name(&self, name: &str) -> CoreResult<()> {
+        sqlx::query("DELETE FROM known_secret_keys WHERE name = ?1")
+            .bind(name)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn create_job(&self, dirs: &Dirs, new: NewJob) -> CoreResult<Job> {
         crate::schema::validate_new(&new)?;
         let id = uuid::Uuid::now_v7().to_string();
