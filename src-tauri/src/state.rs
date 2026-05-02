@@ -1,12 +1,14 @@
-use relay_core::{db::Repo, paths::Dirs};
+use relay_core::{db::Repo, paths::Dirs, secrets::{KeyringBackend, SecretBackend}};
 use relay_scheduler::SchedulerDriver;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 pub struct AppState {
     pub repo: Repo,
     pub dirs: Dirs,
     pub scheduler: Box<dyn SchedulerDriver>,
     pub runner_path: PathBuf,
+    pub secrets: Arc<dyn SecretBackend>,
 }
 
 impl AppState {
@@ -16,11 +18,13 @@ impl AppState {
         let repo = Repo::open_file(&dirs.db_path()).await?;
         let scheduler = relay_scheduler::default_driver()?;
         let runner_path = resolve_runner_path()?;
+        let secrets: Arc<dyn SecretBackend> = Arc::new(KeyringBackend::new());
         Ok(Self {
             repo,
             dirs,
             scheduler,
             runner_path,
+            secrets,
         })
     }
 }
