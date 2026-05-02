@@ -1603,32 +1603,31 @@ ls -t ~/Obsidian/obsidian-brain/.inbox/metrics/ | head -1
 
 Expected: a fresh snapshot with real data, proving env vars reach the process even when fired by systemd (no shell session inheritance involved).
 
-- [ ] **Step 14.8: Cleanup — delete `~/.config/openclaw/env` and patch notify-cron**
+- [ ] **Step 14.8: Mark Relay's migration complete; leave OpenClaw env alone**
 
 After 14.6 + 14.7 both pass:
 
-```bash
-mv ~/.config/openclaw/env ~/.config/openclaw/env.migrated-to-keyring
-```
+**DO NOT touch `~/.config/openclaw/env`.** That file is preserved for a
+potential future Marley / OpenClaw revival — Relay no longer reads from
+it, but other tools may.
 
-Edit `~/.local/bin/notify-cron`. Remove the fallback block:
-
-```bash
-if [ -z "${NTFY_TOPIC:-}" ] && [ -f "$HOME/.config/openclaw/env" ]; then
-  . "$HOME/.config/openclaw/env"
-fi
-```
-
-Replace with a single check:
+Instead, drop a Relay-owned marker so future sessions can tell the
+keyring migration has been completed without consulting memory:
 
 ```bash
-if [ -z "${NTFY_TOPIC:-}" ]; then
-  echo "notify-cron: NTFY_TOPIC not set in env; nothing sent" >&2
-  exit 1
-fi
+mkdir -p ~/.config/relay
+date -Iseconds > ~/.config/relay/migrated-to-keyring
 ```
 
-(Don't commit this — `notify-cron` lives in `~/.local/bin`, not the repo.)
+The marker file's existence + timestamp is the signal. No code reads
+it; it's purely operational documentation.
+
+**Leave `~/.local/bin/notify-cron` unchanged.** Its fallback that
+sources `~/.config/openclaw/env` is intentional now: when a Relay job
+fires, `NTFY_TOPIC` is already in the env via keyring injection, so
+the fallback never triggers; when invoked from any non-Relay context
+(manual debugging, a future revived Marley cron line), the fallback
+keeps it functional.
 
 - [ ] **Step 14.9: Tag v0.3.0**
 
@@ -1655,7 +1654,7 @@ git tag v0.3.0
 - Runtime injection in relay-run: Task 7 ✓
 - Failure modes (continue on per-key failure): Task 7 (warn + continue), Task 9 (set/delete keep keyring + DB in sync) ✓
 - Migration of existing setup (manual import via Settings): Task 14.4 ✓
-- notify-cron fallback removal: Task 14.8 ✓
+- notify-cron fallback removal: **deliberately skipped** — `~/.config/openclaw/env` is preserved for a potential Marley/OpenClaw revival, so notify-cron's fallback stays functional for non-Relay callers (Task 14.8 records the rationale)
 
 **Open spec questions** (deferred per spec):
 - Should "Prepare for uninstall" wipe keyring entries? Default no, no task added — matches spec recommendation.
