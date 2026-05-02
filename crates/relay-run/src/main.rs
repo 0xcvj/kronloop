@@ -347,6 +347,6 @@ mod tests {
         let backend = relay_core::secrets::InMemoryBackend::new();
         let mut env = std::collections::BTreeMap::new();
         super::inject_secrets(&mut env, &["GITHUB_TOKEN".into()], &backend);
-        assert!(env.get("GITHUB_TOKEN").is_none());
+        assert!(!env.contains_key("GITHUB_TOKEN"));
     }
 }
