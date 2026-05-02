@@ -1,24 +1,20 @@
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { useJobs, useRunNow, useUpdateJob, useDeleteJob, qk } from "@/lib/queries";
+import { useJobs, useRunNow, useUpdateJob, useDeleteJob } from "@/lib/queries";
 import { Link } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { useQueryClient } from "@tanstack/react-query";
 import { Loader2Icon } from "lucide-react";
 import { NextFire } from "@/components/NextFire";
-import { fireFirstSuccess } from "@/components/Confetti";
 import { EmptyState } from "@/components/EmptyState";
 
 export default function Home() {
   const { data: jobs = [], isLoading } = useJobs();
   const runNow = useRunNow();
-  const qc = useQueryClient();
   const [running, setRunning] = useState<Set<string>>(new Set());
 
   useEffect(() => {
-    const un = listen<{ job_id?: string; exit_code: number | null }>("run_finished", (ev) => {
-      if (ev.payload.exit_code === 0) fireFirstSuccess();
+    const un = listen<{ job_id?: string }>("run_finished", (ev) => {
       if (ev.payload.job_id) {
         setRunning((prev) => {
           const next = new Set(prev);
@@ -28,11 +24,9 @@ export default function Home() {
       } else {
         setRunning(new Set());
       }
-      qc.invalidateQueries({ queryKey: qk.jobs });
-      qc.invalidateQueries({ queryKey: ["runs"] });
     });
     return () => { un.then(f => f()); };
-  }, [qc]);
+  }, []);
 
   function handleRunNow(id: string) {
     setRunning((prev) => new Set(prev).add(id));

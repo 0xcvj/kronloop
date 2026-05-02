@@ -55,7 +55,12 @@ export function useDeleteJob() {
   });
 }
 export function useRuns(filters: RunFilters) {
-  return useQuery({ queryKey: qk.runs(filters), queryFn: () => ipc.listRuns(filters) });
+  return useQuery({
+    queryKey: qk.runs(filters),
+    queryFn: () => ipc.listRuns(filters),
+    refetchInterval: 10_000,
+    refetchOnWindowFocus: true,
+  });
 }
 export function useRunNow() {
   const qc = useQueryClient();

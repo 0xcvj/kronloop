@@ -20,6 +20,10 @@ pub async fn run_now(
     let job = state.repo.get_job(&id).await?;
     let runner = state.runner_path.clone();
     let data_dir = state.dirs.data.clone();
+    let _ = app.emit(
+        "run_started",
+        serde_json::json!({ "job_id": job.id }),
+    );
     tokio::spawn(async move {
         let mut cmd = tokio::process::Command::new(&runner);
         cmd.arg(&job.name)
