@@ -21,6 +21,7 @@ fn sample(id: &str, name: &str) -> Job {
         timeout_sec: 60,
         dangerously_skip_permissions: false,
         post_run_hook: None,
+        secret_keys: vec![],
         deleted_at: None,
         created_at: 0,
         updated_at: 0,
