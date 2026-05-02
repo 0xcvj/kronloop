@@ -24,6 +24,7 @@ const defaultForm: NewJob = {
   timeout_sec: 600,
   dangerously_skip_permissions: false,
   post_run_hook: null,
+  secret_keys: [],
 };
 
 export default function Editor() {
@@ -68,6 +69,7 @@ export default function Editor() {
       timeout_sec: job.timeout_sec,
       dangerously_skip_permissions: job.dangerously_skip_permissions,
       post_run_hook: job.post_run_hook,
+      secret_keys: job.secret_keys,
     });
   }, [job?.id]);
 
