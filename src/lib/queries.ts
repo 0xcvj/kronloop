@@ -55,7 +55,12 @@ export function useDeleteJob() {
   });
 }
 export function useRuns(filters: RunFilters) {
-  return useQuery({ queryKey: qk.runs(filters), queryFn: () => ipc.listRuns(filters) });
+  return useQuery({
+    queryKey: qk.runs(filters),
+    queryFn: () => ipc.listRuns(filters),
+    refetchInterval: 10_000,
+    refetchOnWindowFocus: true,
+  });
 }
 export function useRunNow() {
   const qc = useQueryClient();
@@ -72,4 +77,37 @@ export function useHeatmap(days: number) {
 }
 export function useClaudeBinary() {
   return useQuery({ queryKey: qk.claude, queryFn: ipc.detectClaudeBinary });
+}
+
+export function useSecretNames() {
+  return useQuery({
+    queryKey: ["secret-names"],
+    queryFn: () => ipc.listSecretNames(),
+    staleTime: 30_000,
+  });
+}
+
+export function useSetSecret() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ name, value }: { name: string; value: string }) =>
+      ipc.setSecret(name, value),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["secret-names"] }),
+  });
+}
+
+export function useDeleteSecret() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (name: string) => ipc.deleteSecret(name),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["secret-names"] }),
+  });
+}
+
+export function useImportEnvFile() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (path: string) => ipc.importEnvFile(path),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["secret-names"] }),
+  });
 }

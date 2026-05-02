@@ -20,4 +20,11 @@ export const ipc = {
   repairEntries: () => invoke<number>("repair_entries"),
   detectClaudeBinary: () => invoke<string | null>("detect_claude_binary"),
   prepareForUninstall: () => invoke<number>("prepare_for_uninstall"),
+  listSecretNames: () => invoke<string[]>("list_secret_names"),
+  getSecret: (name: string) => invoke<string | null>("get_secret", { name }),
+  setSecret: (name: string, value: string) =>
+    invoke<void>("set_secret", { args: { name, value } }),
+  deleteSecret: (name: string) => invoke<void>("delete_secret", { name }),
+  importEnvFile: (path: string) =>
+    invoke<number>("import_env_file", { args: { path } }),
 };

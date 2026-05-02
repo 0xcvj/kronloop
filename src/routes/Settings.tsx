@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Loader2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { SecretsPanel } from "@/components/SecretsPanel";
 import { useClaudeBinary } from "@/lib/queries";
 import { ipc } from "@/lib/ipc";
 
@@ -54,6 +55,7 @@ export default function Settings() {
           {repairing ? "Repairing…" : "Repair scheduler entries"}
         </Button>
       </section>
+      <SecretsPanel />
       <section className="space-y-2">
         <h2 className="font-semibold">Uninstall</h2>
         <Button variant="outline" onClick={onPrepareUninstall} disabled={uninstalling}>

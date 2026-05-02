@@ -60,6 +60,11 @@ pub fn run() {
             commands::system::detect_claude_binary,
             commands::system::pick_directory,
             commands::system::prepare_for_uninstall,
+            commands::secrets::list_secret_names,
+            commands::secrets::get_secret,
+            commands::secrets::set_secret,
+            commands::secrets::delete_secret,
+            commands::secrets::import_env_file,
         ])
         .run(tauri::generate_context!())
         .expect("tauri run");

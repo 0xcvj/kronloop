@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
-import { useCreateJob, useJob, usePrompt, useUpdateJob, useDeleteJob } from "@/lib/queries";
+import { useCreateJob, useJob, usePrompt, useUpdateJob, useDeleteJob, useSecretNames } from "@/lib/queries";
 import type { NewJob } from "@/types/relay";
 import { SchedulePicker } from "@/components/SchedulePicker";
 
@@ -24,6 +24,7 @@ const defaultForm: NewJob = {
   timeout_sec: 600,
   dangerously_skip_permissions: false,
   post_run_hook: null,
+  secret_keys: [],
 };
 
 export default function Editor() {
@@ -68,6 +69,7 @@ export default function Editor() {
       timeout_sec: job.timeout_sec,
       dangerously_skip_permissions: job.dangerously_skip_permissions,
       post_run_hook: job.post_run_hook,
+      secret_keys: job.secret_keys,
     });
   }, [job?.id]);
 
@@ -92,6 +94,7 @@ export default function Editor() {
         timeout_sec: form.timeout_sec ?? undefined,
         dangerously_skip_permissions: form.dangerously_skip_permissions,
         post_run_hook: form.post_run_hook,
+        secret_keys: form.secret_keys,
       });
     }
     sessionStorage.removeItem(DRAFT_KEY);
@@ -164,6 +167,11 @@ export default function Editor() {
         </p>
       </div>
 
+      <SecretsSection
+        selected={form.secret_keys}
+        onChange={(secret_keys) => setForm({ ...form, secret_keys })}
+      />
+
       <div className="flex gap-2">
         <Button onClick={onSave}>Save</Button>
         <Button variant="outline" onClick={onCancel}>Cancel</Button>
@@ -180,6 +188,53 @@ export default function Editor() {
           </Button>
         )}
       </div>
+    </div>
+  );
+}
+
+function SecretsSection({
+  selected,
+  onChange,
+}: {
+  selected: string[];
+  onChange: (next: string[]) => void;
+}) {
+  const { data: names = [], isLoading } = useSecretNames();
+
+  function toggle(name: string) {
+    if (selected.includes(name)) {
+      onChange(selected.filter((n) => n !== name));
+    } else {
+      onChange([...selected, name]);
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      <Label>Secrets</Label>
+      <div className="border rounded-md px-3 py-2 space-y-1">
+        {isLoading ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : names.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No secrets configured. Add some in Settings to make them available here.
+          </p>
+        ) : (
+          names.map((n) => (
+            <label key={n} className="flex items-center gap-2 text-sm font-mono cursor-pointer">
+              <input
+                type="checkbox"
+                checked={selected.includes(n)}
+                onChange={() => toggle(n)}
+              />
+              {n}
+            </label>
+          ))
+        )}
+      </div>
+      <p className="text-xs text-muted-foreground max-w-md">
+        Selected secrets are injected as environment variables when this job runs.
+      </p>
     </div>
   );
 }

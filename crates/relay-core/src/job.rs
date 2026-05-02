@@ -19,6 +19,8 @@ pub struct Job {
     pub timeout_sec: i64,
     pub dangerously_skip_permissions: bool,
     pub post_run_hook: Option<String>,
+    #[sqlx(json)]
+    pub secret_keys: Vec<String>,
     pub deleted_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
@@ -39,6 +41,8 @@ pub struct NewJob {
     #[serde(default)]
     pub dangerously_skip_permissions: bool,
     pub post_run_hook: Option<String>,
+    #[serde(default)]
+    pub secret_keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -55,4 +59,5 @@ pub struct JobPatch {
     pub timeout_sec: Option<i64>,
     pub dangerously_skip_permissions: Option<bool>,
     pub post_run_hook: Option<Option<String>>,
+    pub secret_keys: Option<Vec<String>>,
 }

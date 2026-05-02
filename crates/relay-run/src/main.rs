@@ -163,6 +163,11 @@ async fn run(job_name: &str) -> Result<i32> {
         }
     }
 
+    if !job.secret_keys.is_empty() {
+        let backend = relay_core::secrets::KeyringBackend::new();
+        inject_secrets(&mut env, &job.secret_keys, &backend);
+    }
+
     let outcome = spawn::spawn_and_stream(spawn::SpawnSpec {
         program: claude,
         args,
@@ -206,6 +211,29 @@ async fn run(job_name: &str) -> Result<i32> {
 
 fn which_claude() -> Option<PathBuf> {
     which::which("claude").ok()
+}
+
+fn inject_secrets(
+    env: &mut BTreeMap<String, String>,
+    secret_keys: &[String],
+    backend: &dyn relay_core::secrets::SecretBackend,
+) {
+    for key_name in secret_keys {
+        match backend.get(key_name) {
+            Ok(Some(value)) => {
+                env.insert(key_name.clone(), value);
+            }
+            Ok(None) => {
+                tracing::warn!(
+                    "secret `{}`: not present in keyring; job will run without it",
+                    key_name
+                );
+            }
+            Err(e) => {
+                tracing::warn!("secret `{}`: keyring fetch failed: {:#}", key_name, e);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -282,6 +310,7 @@ mod timeout_tests {
 #[cfg(test)]
 mod tests {
     use super::log_writer::*;
+    use relay_core::secrets::SecretBackend as _;
     use std::io::Read;
 
     #[tokio::test]
@@ -302,5 +331,22 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert!(lines[0].contains("OUT") && lines[0].contains("hello"));
         assert!(lines[1].contains("ERR") && lines[1].contains("oops"));
+    }
+
+    #[test]
+    fn inject_secrets_adds_present_keys() {
+        let backend = relay_core::secrets::InMemoryBackend::new();
+        backend.set("GITHUB_TOKEN", "ghp_xyz").unwrap();
+        let mut env = std::collections::BTreeMap::new();
+        super::inject_secrets(&mut env, &["GITHUB_TOKEN".into()], &backend);
+        assert_eq!(env.get("GITHUB_TOKEN").map(String::as_str), Some("ghp_xyz"));
+    }
+
+    #[test]
+    fn inject_secrets_skips_missing_keys_without_failing() {
+        let backend = relay_core::secrets::InMemoryBackend::new();
+        let mut env = std::collections::BTreeMap::new();
+        super::inject_secrets(&mut env, &["GITHUB_TOKEN".into()], &backend);
+        assert!(env.get("GITHUB_TOKEN").is_none());
     }
 }
