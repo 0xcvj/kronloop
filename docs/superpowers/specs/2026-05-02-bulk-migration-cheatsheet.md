@@ -108,9 +108,9 @@ Reminder: it's Friday, time for your Weekly OS review with Marley. Open /home/ja
 ```
 
 ### Job 4 — `daily-threads`
-- **cron**: `47 9 * * *`
+- **cron**: `15 11 * * *` *(bumped from `47 9 * * *` on 2026-05-02 so it reads the leaderboard `metrics-daily` refreshes at 11:00)*
 - **env**: `NTFY_TOPIC` (note: prompt drafts to Notion; does not call Threads API directly)
-- **prompt body source**: `~/.claude/cron/prompts/daily-threads.md` — too long to inline here (15 KB). Paste with: `xclip -selection clipboard < ~/.claude/cron/prompts/daily-threads.md`
+- **prompt body source**: `~/.claude/cron/prompts/daily-threads.md` — too long to inline here (15 KB). Paste from a text editor (`xdg-open <path>` then Ctrl+A, Ctrl+C).
 
 ### Job 5 — `carousel-content`
 - **cron**: `13 10 * * 2,5`
@@ -165,12 +165,15 @@ Reminder: it's Friday, time for your Weekly OS review with Marley. Open /home/ja
 
 ---
 
-## Threads leaderboard automation — three options, my recommendation
+## Threads leaderboard automation — RESOLVED 2026-05-02
 
-`fetch-post-insights.py` regenerates `~/Obsidian/THREADS-LEADERBOARD.md`. It's
-read by **STEP 0** of the `daily-threads` prompt (line 37 of `daily-threads.md`),
-which fires at 09:47. Today the leaderboard goes stale until you remember to
-re-run the script manually. Three ways to fix this:
+`fetch-metrics.py` now invokes `fetch-post-insights.py` as its final step
+(see `refresh_threads_leaderboard()` near the bottom of the script). The
+`metrics-daily` Relay job at 11:00 produces both the snapshot and a fresh
+`THREADS-LEADERBOARD.md`; `daily-threads` was bumped to 11:15 so its
+STEP 0 read picks up the fresh data. No separate scheduler needed.
+
+The three options below are kept for context.
 
 ### Option A — Relay job (consistent with the other 12)
 - **cron**: `30 9 * * *` (15 min before daily-threads)
