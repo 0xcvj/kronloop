@@ -10,6 +10,7 @@ pub mod job;
 pub mod paths;
 pub mod run;
 pub mod schema;
+pub mod secrets;
 
 #[cfg(test)]
 mod tests {
