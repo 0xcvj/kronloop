@@ -212,9 +212,7 @@ impl Repo {
         let dangerously_skip_permissions = patch
             .dangerously_skip_permissions
             .unwrap_or(current.dangerously_skip_permissions);
-        let post_run_hook = patch
-            .post_run_hook
-            .unwrap_or(current.post_run_hook.clone());
+        let post_run_hook = patch.post_run_hook.unwrap_or(current.post_run_hook.clone());
         let secret_keys = patch.secret_keys.unwrap_or(current.secret_keys.clone());
 
         if name != current.name && self.get_job_by_name(&name).await?.is_some() {

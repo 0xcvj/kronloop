@@ -14,7 +14,11 @@ fn main() {
     // build` invoke this automatically via `beforeDevCommand` /
     // `beforeBuildCommand` in tauri.conf.json.
     if let Ok(target) = std::env::var("TARGET") {
-        let exe = if target.contains("windows") { ".exe" } else { "" };
+        let exe = if target.contains("windows") {
+            ".exe"
+        } else {
+            ""
+        };
         let sidecar = format!("binaries/relay-run-{target}{exe}");
         let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
         let sidecar_path = Path::new(&manifest_dir).join(&sidecar);
@@ -27,7 +31,9 @@ fn main() {
             eprintln!("before building the `relay` Tauri crate. Run from the repo root:");
             eprintln!();
             eprintln!("    pnpm stage-sidecar              # debug build (for `cargo build`)");
-            eprintln!("    pnpm stage-sidecar:release      # release build (for `cargo build --release`)");
+            eprintln!(
+                "    pnpm stage-sidecar:release      # release build (for `cargo build --release`)"
+            );
             eprintln!();
             eprintln!("Or use the Tauri entrypoints which stage automatically:");
             eprintln!();

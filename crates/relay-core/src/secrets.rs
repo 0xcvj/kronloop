@@ -71,12 +71,16 @@ pub struct KeyringBackend {
 impl KeyringBackend {
     /// Standard production constructor — service name is `"relay-secrets"`.
     pub fn new() -> Self {
-        Self { service: "relay-secrets".to_string() }
+        Self {
+            service: "relay-secrets".to_string(),
+        }
     }
 
     /// For tests and staging builds that want a separate namespace.
     pub fn with_service(service: impl Into<String>) -> Self {
-        Self { service: service.into() }
+        Self {
+            service: service.into(),
+        }
     }
 
     fn entry(&self, name: &str) -> SecretResult<keyring::Entry> {

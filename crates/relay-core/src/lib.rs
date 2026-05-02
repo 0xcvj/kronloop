@@ -213,7 +213,10 @@ mod tests {
         assert_eq!(j.post_run_hook.as_deref(), Some("/usr/local/bin/notify"));
 
         let fetched = repo.get_job(&j.id).await.unwrap();
-        assert_eq!(fetched.post_run_hook.as_deref(), Some("/usr/local/bin/notify"));
+        assert_eq!(
+            fetched.post_run_hook.as_deref(),
+            Some("/usr/local/bin/notify")
+        );
 
         let cleared = repo
             .update_job(
@@ -682,6 +685,8 @@ mod tests {
         );
 
         // Forgetting a name that was never recorded is a no-op.
-        repo.forget_known_secret_name("NEVER_EXISTED").await.unwrap();
+        repo.forget_known_secret_name("NEVER_EXISTED")
+            .await
+            .unwrap();
     }
 }

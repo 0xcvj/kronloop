@@ -2,10 +2,10 @@
 
 pub mod cron_driver;
 pub mod driver;
-pub mod schedule_translate;
-pub mod systemd_driver;
 pub mod factory;
 pub mod launchd_driver;
+pub mod schedule_translate;
+pub mod systemd_driver;
 pub mod task_scheduler_driver;
 
 pub use cron_driver::CronDriver;

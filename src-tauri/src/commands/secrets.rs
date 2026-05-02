@@ -3,9 +3,7 @@ use crate::state::AppState;
 use serde::Deserialize;
 
 #[tauri::command]
-pub async fn list_secret_names(
-    state: tauri::State<'_, AppState>,
-) -> Result<Vec<String>, ApiError> {
+pub async fn list_secret_names(state: tauri::State<'_, AppState>) -> Result<Vec<String>, ApiError> {
     Ok(state.repo.list_known_secret_names().await?)
 }
 
@@ -14,10 +12,9 @@ pub async fn get_secret(
     state: tauri::State<'_, AppState>,
     name: String,
 ) -> Result<Option<String>, ApiError> {
-    state
-        .secrets
-        .get(&name)
-        .map_err(|e| ApiError::Internal { message: e.to_string() })
+    state.secrets.get(&name).map_err(|e| ApiError::Internal {
+        message: e.to_string(),
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -40,7 +37,9 @@ pub async fn set_secret(
     state
         .secrets
         .set(&args.name, &args.value)
-        .map_err(|e| ApiError::Internal { message: e.to_string() })?;
+        .map_err(|e| ApiError::Internal {
+            message: e.to_string(),
+        })?;
     state.repo.record_known_secret_name(&args.name).await?;
     Ok(())
 }
@@ -53,7 +52,9 @@ pub async fn delete_secret(
     state
         .secrets
         .delete(&name)
-        .map_err(|e| ApiError::Internal { message: e.to_string() })?;
+        .map_err(|e| ApiError::Internal {
+            message: e.to_string(),
+        })?;
     state.repo.forget_known_secret_name(&name).await?;
     Ok(())
 }
@@ -93,7 +94,9 @@ pub async fn import_env_file(
         state
             .secrets
             .set(key, value)
-            .map_err(|e| ApiError::Internal { message: e.to_string() })?;
+            .map_err(|e| ApiError::Internal {
+                message: e.to_string(),
+            })?;
         state.repo.record_known_secret_name(key).await?;
         count += 1;
     }
@@ -114,10 +117,7 @@ mod tests {
                 }
                 let (k, v) = trimmed.split_once('=')?;
                 let key = k.trim().to_string();
-                let value = v
-                    .trim()
-                    .trim_matches(|c| c == '"' || c == '\'')
-                    .to_string();
+                let value = v.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
                 if key.is_empty() {
                     return None;
                 }
@@ -128,7 +128,8 @@ mod tests {
 
     #[test]
     fn skips_blank_and_comment_lines() {
-        let input = "# leading comment\n\nGITHUB_TOKEN=abc\n   # indented comment\nNTFY_TOPIC=xyz\n";
+        let input =
+            "# leading comment\n\nGITHUB_TOKEN=abc\n   # indented comment\nNTFY_TOPIC=xyz\n";
         let parsed = parse_env_lines(input);
         assert_eq!(
             parsed,

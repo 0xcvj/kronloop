@@ -145,13 +145,17 @@ pub fn slug_for(name: &str) -> String {
         };
         match mapped {
             Some(c) => {
-                if out.len() == MAX_SLUG_BYTES { break; }
+                if out.len() == MAX_SLUG_BYTES {
+                    break;
+                }
                 out.push(c);
                 last_was_dash = false;
             }
             None => {
                 if !last_was_dash {
-                    if out.len() == MAX_SLUG_BYTES { break; }
+                    if out.len() == MAX_SLUG_BYTES {
+                        break;
+                    }
                     out.push('-');
                     last_was_dash = true;
                 }
@@ -174,10 +178,7 @@ mod tests {
 
     #[test]
     fn daily_at_fixed_time() {
-        assert_eq!(
-            cron_to_oncalendar("30 6 * * *").unwrap(),
-            "*-*-* 06:30:00"
-        );
+        assert_eq!(cron_to_oncalendar("30 6 * * *").unwrap(), "*-*-* 06:30:00");
     }
 
     #[test]
@@ -198,18 +199,12 @@ mod tests {
 
     #[test]
     fn monthly_first_at_2am() {
-        assert_eq!(
-            cron_to_oncalendar("0 2 1 * *").unwrap(),
-            "*-*-01 02:00:00"
-        );
+        assert_eq!(cron_to_oncalendar("0 2 1 * *").unwrap(), "*-*-01 02:00:00");
     }
 
     #[test]
     fn yearly_jan_1_at_midnight() {
-        assert_eq!(
-            cron_to_oncalendar("0 0 1 1 *").unwrap(),
-            "*-01-01 00:00:00"
-        );
+        assert_eq!(cron_to_oncalendar("0 0 1 1 *").unwrap(), "*-01-01 00:00:00");
     }
 
     #[test]
@@ -240,7 +235,10 @@ mod tests {
     fn rejects_step_zero() {
         assert!(matches!(
             cron_to_oncalendar("*/0 * * * *"),
-            Err(TranslateError::Unsupported { field: "minute", .. })
+            Err(TranslateError::Unsupported {
+                field: "minute",
+                ..
+            })
         ));
     }
 
@@ -291,8 +289,15 @@ mod tests {
     fn slug_caps_at_200_bytes() {
         let long = "a".repeat(500);
         let slug = slug_for(&long);
-        assert!(slug.len() <= 200, "slug should be capped at 200 bytes, got {}", slug.len());
-        assert!(slug.chars().all(|c| c.is_ascii_lowercase()), "all chars should be ascii lowercase");
+        assert!(
+            slug.len() <= 200,
+            "slug should be capped at 200 bytes, got {}",
+            slug.len()
+        );
+        assert!(
+            slug.chars().all(|c| c.is_ascii_lowercase()),
+            "all chars should be ascii lowercase"
+        );
     }
 
     #[test]
@@ -303,7 +308,10 @@ mod tests {
         input.push('!'); // would emit a dash
         input.push_str("bbb");
         let slug = slug_for(&input);
-        assert!(!slug.ends_with('-'), "trailing dash must be stripped, got {slug:?}");
+        assert!(
+            !slug.ends_with('-'),
+            "trailing dash must be stripped, got {slug:?}"
+        );
         assert!(slug.len() <= 200);
     }
 

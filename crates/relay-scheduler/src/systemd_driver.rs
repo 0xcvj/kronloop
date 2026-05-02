@@ -19,11 +19,13 @@ impl<R: CommandRunner> SystemdDriver<R> {
     }
 
     fn service_path(&self, job: &Job) -> PathBuf {
-        self.unit_dir.join(format!("{}.service", self.unit_basename(job)))
+        self.unit_dir
+            .join(format!("{}.service", self.unit_basename(job)))
     }
 
     fn timer_path(&self, job: &Job) -> PathBuf {
-        self.unit_dir.join(format!("{}.timer", self.unit_basename(job)))
+        self.unit_dir
+            .join(format!("{}.timer", self.unit_basename(job)))
     }
 }
 
@@ -315,7 +317,11 @@ mod tests {
             };
             Ok(crate::driver::CmdOutput {
                 stdout: String::new(),
-                stderr: if code == 0 { String::new() } else { "mock error".into() },
+                stderr: if code == 0 {
+                    String::new()
+                } else {
+                    "mock error".into()
+                },
                 code,
             })
         }
@@ -349,9 +355,13 @@ mod tests {
         assert!(tmr_content.contains("OnCalendar=*-*-* 06:30:00"));
 
         let c = calls.lock().unwrap();
-        let argv: Vec<Vec<&str>> = c.iter().map(|v| v.iter().map(String::as_str).collect()).collect();
+        let argv: Vec<Vec<&str>> = c
+            .iter()
+            .map(|v| v.iter().map(String::as_str).collect())
+            .collect();
         assert!(
-            argv.iter().any(|a| a == &vec!["systemctl", "--user", "daemon-reload"]),
+            argv.iter()
+                .any(|a| a == &vec!["systemctl", "--user", "daemon-reload"]),
             "missing daemon-reload call: {argv:?}"
         );
         assert!(
@@ -383,10 +393,18 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("enable"), "got: {err}");
         // Files remain on disk so user can debug.
-        assert!(tmp.path().join("relay-metrics-daily-abc-123.service").exists(),
-            "service file missing after enable failure");
-        assert!(tmp.path().join("relay-metrics-daily-abc-123.timer").exists(),
-            "timer file missing after enable failure");
+        assert!(
+            tmp.path()
+                .join("relay-metrics-daily-abc-123.service")
+                .exists(),
+            "service file missing after enable failure"
+        );
+        assert!(
+            tmp.path()
+                .join("relay-metrics-daily-abc-123.timer")
+                .exists(),
+            "timer file missing after enable failure"
+        );
     }
 
     #[test]
@@ -427,8 +445,14 @@ mod tests {
 
         driver.uninstall("abc-123").unwrap();
 
-        assert!(!tmp.path().join("relay-metrics-daily-abc-123.service").exists());
-        assert!(!tmp.path().join("relay-metrics-daily-abc-123.timer").exists());
+        assert!(!tmp
+            .path()
+            .join("relay-metrics-daily-abc-123.service")
+            .exists());
+        assert!(!tmp
+            .path()
+            .join("relay-metrics-daily-abc-123.timer")
+            .exists());
 
         let argv: Vec<Vec<String>> = calls.lock().unwrap().clone();
         assert!(
@@ -436,11 +460,12 @@ mod tests {
             "missing disable call: {argv:?}"
         );
         assert!(
-            argv.iter().any(|a| a == &vec![
-                "systemctl".to_string(),
-                "--user".into(),
-                "daemon-reload".into()
-            ]),
+            argv.iter().any(|a| a
+                == &vec![
+                    "systemctl".to_string(),
+                    "--user".into(),
+                    "daemon-reload".into()
+                ]),
             "missing daemon-reload after uninstall"
         );
     }
@@ -471,14 +496,22 @@ mod tests {
             tmp.path().to_path_buf(),
         );
         let job = sample("abc-123", "metrics-daily", "30 6 * * *");
-        driver.install(&job, Path::new("/usr/bin/relay-run")).unwrap();
+        driver
+            .install(&job, Path::new("/usr/bin/relay-run"))
+            .unwrap();
         calls.lock().unwrap().clear();
 
         // disable will fail, but uninstall must still succeed and clean up files
         driver.uninstall("abc-123").unwrap();
 
-        assert!(!tmp.path().join("relay-metrics-daily-abc-123.service").exists());
-        assert!(!tmp.path().join("relay-metrics-daily-abc-123.timer").exists());
+        assert!(!tmp
+            .path()
+            .join("relay-metrics-daily-abc-123.service")
+            .exists());
+        assert!(!tmp
+            .path()
+            .join("relay-metrics-daily-abc-123.timer")
+            .exists());
     }
 
     #[test]
@@ -496,7 +529,11 @@ mod tests {
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
-        assert!(leftovers.is_empty(), "tmp files left behind: {:?}", leftovers);
+        assert!(
+            leftovers.is_empty(),
+            "tmp files left behind: {:?}",
+            leftovers
+        );
     }
 
     #[test]
@@ -515,7 +552,11 @@ mod tests {
         driver.install(&job_b, Path::new("/bin/true")).unwrap();
 
         // Drop a non-Relay file in the dir; it must be ignored.
-        std::fs::write(tmp.path().join("user-thing.timer"), "[Timer]\nOnCalendar=daily\n").unwrap();
+        std::fs::write(
+            tmp.path().join("user-thing.timer"),
+            "[Timer]\nOnCalendar=daily\n",
+        )
+        .unwrap();
 
         let mut entries = driver.list().unwrap();
         entries.sort_by(|a, b| a.job_uuid.cmp(&b.job_uuid));
@@ -559,8 +600,14 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("daemon-reload"), "got: {err}");
         // Files remain on disk (consistent with enable-failure case).
-        assert!(tmp.path().join("relay-metrics-daily-abc-123.service").exists());
-        assert!(tmp.path().join("relay-metrics-daily-abc-123.timer").exists());
+        assert!(tmp
+            .path()
+            .join("relay-metrics-daily-abc-123.service")
+            .exists());
+        assert!(tmp
+            .path()
+            .join("relay-metrics-daily-abc-123.timer")
+            .exists());
     }
 
     #[test]
@@ -580,6 +627,9 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].job_uuid, "xyz-999");
         assert_eq!(entries[0].name, "every-15-min");
-        assert_eq!(entries[0].cron, "*/15 * * * *", "cron string must round-trip verbatim");
+        assert_eq!(
+            entries[0].cron, "*/15 * * * *",
+            "cron string must round-trip verbatim"
+        );
     }
 }

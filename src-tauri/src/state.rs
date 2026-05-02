@@ -1,4 +1,8 @@
-use relay_core::{db::Repo, paths::Dirs, secrets::{KeyringBackend, SecretBackend}};
+use relay_core::{
+    db::Repo,
+    paths::Dirs,
+    secrets::{KeyringBackend, SecretBackend},
+};
 use relay_scheduler::SchedulerDriver;
 use std::path::PathBuf;
 use std::sync::Arc;
