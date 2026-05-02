@@ -32,6 +32,7 @@ mod tests {
             timeout_sec: 600,
             dangerously_skip_permissions: false,
             post_run_hook: None,
+            secret_keys: vec![],
             deleted_at: None,
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_000_000,
@@ -97,6 +98,7 @@ mod tests {
             timeout_sec: Some(300),
             dangerously_skip_permissions: false,
             post_run_hook: None,
+            secret_keys: vec![],
         };
         let tmp = tempfile::tempdir().unwrap();
         std::env::set_var("RELAY_DATA_DIR", tmp.path());
@@ -140,6 +142,7 @@ mod tests {
                     timeout_sec: None,
                     dangerously_skip_permissions: true,
                     post_run_hook: None,
+                    secret_keys: vec![],
                 },
             )
             .await
@@ -202,6 +205,7 @@ mod tests {
                     timeout_sec: None,
                     dangerously_skip_permissions: false,
                     post_run_hook: Some("/usr/local/bin/notify".into()),
+                    secret_keys: vec![],
                 },
             )
             .await
@@ -274,6 +278,7 @@ mod tests {
             timeout_sec: None,
             dangerously_skip_permissions: false,
             post_run_hook: None,
+            secret_keys: vec![],
         };
         repo.create_job(&dirs, make("dup")).await.unwrap();
         let err = repo.create_job(&dirs, make("dup")).await.unwrap_err();
@@ -305,6 +310,7 @@ mod tests {
             timeout_sec: None,
             dangerously_skip_permissions: false,
             post_run_hook: None,
+            secret_keys: vec![],
         };
         let first = repo.create_job(&dirs, make("recyclable")).await.unwrap();
         repo.soft_delete_job(&dirs, &first.id).await.unwrap();
@@ -338,6 +344,7 @@ mod tests {
                     timeout_sec: None,
                     dangerously_skip_permissions: false,
                     post_run_hook: None,
+                    secret_keys: vec![],
                 },
             )
             .await
@@ -383,6 +390,7 @@ mod tests {
             timeout_sec: None,
             dangerously_skip_permissions: false,
             post_run_hook: None,
+            secret_keys: vec![],
         };
         schema::validate_new(&nj).unwrap();
     }
@@ -402,6 +410,7 @@ mod tests {
             timeout_sec: None,
             dangerously_skip_permissions: false,
             post_run_hook: None,
+            secret_keys: vec![],
         };
         let err = schema::validate_new(&nj).unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "name"));
@@ -422,6 +431,7 @@ mod tests {
             timeout_sec: None,
             dangerously_skip_permissions: false,
             post_run_hook: None,
+            secret_keys: vec![],
         };
         let err = schema::validate_new(&nj).unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "cron"));
@@ -442,6 +452,7 @@ mod tests {
             timeout_sec: None,
             dangerously_skip_permissions: false,
             post_run_hook: None,
+            secret_keys: vec![],
         };
         let err = schema::validate_new(&nj).unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "prompt_body"));
@@ -471,6 +482,7 @@ mod tests {
                     timeout_sec: None,
                     dangerously_skip_permissions: false,
                     post_run_hook: None,
+                    secret_keys: vec![],
                 },
             )
             .await
@@ -509,6 +521,7 @@ mod tests {
                     timeout_sec: None,
                     dangerously_skip_permissions: false,
                     post_run_hook: None,
+                    secret_keys: vec![],
                 },
             )
             .await
@@ -553,6 +566,7 @@ mod tests {
                     timeout_sec: None,
                     dangerously_skip_permissions: false,
                     post_run_hook: None,
+                    secret_keys: vec![],
                 },
             )
             .await
@@ -597,6 +611,7 @@ mod tests {
                     timeout_sec: None,
                     dangerously_skip_permissions: false,
                     post_run_hook: None,
+                    secret_keys: vec![],
                 },
             )
             .await
@@ -614,6 +629,38 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(updated.name, "renamed-ok");
+        std::env::remove_var("RELAY_DATA_DIR");
+    }
+
+    #[tokio::test]
+    async fn job_secret_keys_roundtrip() {
+        let repo = db::Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("RELAY_DATA_DIR", tmp.path());
+        let dirs = paths::Dirs::resolve().unwrap();
+        dirs.ensure().unwrap();
+
+        let new = job::NewJob {
+            name: "with-secrets".into(),
+            cron: "0 9 * * *".into(),
+            prompt_body: "do thing".into(),
+            enabled: true,
+            model: None,
+            cwd: None,
+            allowed_tools: None,
+            mcp: None,
+            env: None,
+            timeout_sec: None,
+            dangerously_skip_permissions: false,
+            post_run_hook: None,
+            secret_keys: vec!["GITHUB_TOKEN".into(), "NTFY_TOPIC".into()],
+        };
+        let job = repo.create_job(&dirs, new).await.unwrap();
+        assert_eq!(job.secret_keys, vec!["GITHUB_TOKEN", "NTFY_TOPIC"]);
+
+        let got = repo.get_job(&job.id).await.unwrap();
+        assert_eq!(got.secret_keys, vec!["GITHUB_TOKEN", "NTFY_TOPIC"]);
+
         std::env::remove_var("RELAY_DATA_DIR");
     }
 }
