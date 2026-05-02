@@ -17,7 +17,11 @@ export function SecretRow({ name, onEdit }: { name: string; onEdit: (name: strin
     return () => clearTimeout(t);
   }, [revealed]);
 
-  async function onReveal() {
+  async function onToggleReveal() {
+    if (revealed !== null) {
+      setRevealed(null);
+      return;
+    }
     try {
       const v = await ipc.getSecret(name);
       setRevealed(v ?? "");
@@ -42,7 +46,7 @@ export function SecretRow({ name, onEdit }: { name: string; onEdit: (name: strin
       <div className="font-mono text-xs text-muted-foreground min-w-[120px]">
         {revealed === null ? "••••••••" : revealed || <em>(empty)</em>}
       </div>
-      <Button size="sm" variant="ghost" onClick={onReveal} title="Reveal for 10s">
+      <Button size="sm" variant="ghost" onClick={onToggleReveal} title={revealed === null ? "Reveal for 10s" : "Hide"}>
         {revealed === null ? <EyeIcon className="size-4" /> : <EyeOffIcon className="size-4" />}
       </Button>
       <Button size="sm" variant="ghost" onClick={() => onEdit(name)} title="Edit">
