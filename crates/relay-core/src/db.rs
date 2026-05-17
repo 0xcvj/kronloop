@@ -11,7 +11,7 @@ static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 #[derive(Debug, Clone)]
 pub struct Repo {
-    pub(crate) pool: SqlitePool,
+    pub pool: SqlitePool,
 }
 
 impl Repo {

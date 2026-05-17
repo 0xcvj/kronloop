@@ -34,4 +34,5 @@ which = "6.0"
 notify = { workspace = true }
 chrono = { workspace = true }
 uuid = { version = "1", features = ["v4"] }
+sqlx = { workspace = true }
 
