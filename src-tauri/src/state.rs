@@ -1,18 +1,22 @@
 use relay_core::{
+    audit::{AuditSink, AuditingBackend, SqliteAuditSink},
     db::Repo,
     paths::Dirs,
-    secrets::{KeyringBackend, SecretBackend},
+    secrets::KeyringBackend,
 };
 use relay_scheduler::SchedulerDriver;
 use std::path::PathBuf;
 use std::sync::Arc;
+use uuid::Uuid;
 
 pub struct AppState {
     pub repo: Repo,
     pub dirs: Dirs,
     pub scheduler: Box<dyn SchedulerDriver>,
     pub runner_path: PathBuf,
-    pub secrets: Arc<dyn SecretBackend>,
+    pub secrets: Arc<AuditingBackend<KeyringBackend>>,
+    pub audit_sink: Arc<dyn AuditSink>,
+    pub session_id: Uuid,
 }
 
 impl AppState {
@@ -22,13 +26,43 @@ impl AppState {
         let repo = Repo::open_file(&dirs.db_path()).await?;
         let scheduler = relay_scheduler::default_driver()?;
         let runner_path = resolve_runner_path()?;
-        let secrets: Arc<dyn SecretBackend> = Arc::new(KeyringBackend::new());
+
+        let audit_sink: Arc<dyn AuditSink> =
+            Arc::new(SqliteAuditSink::new(repo.pool.clone()));
+
+        let pool = repo.pool.clone();
+        let known_lookup: Box<dyn Fn(&str) -> bool + Send + Sync> =
+            Box::new(move |name: &str| {
+                let pool = pool.clone();
+                let name = name.to_string();
+                tokio::task::block_in_place(|| {
+                    tokio::runtime::Handle::current().block_on(async move {
+                        sqlx::query_scalar::<_, i64>(
+                            "SELECT COUNT(*) FROM known_secret_keys WHERE name = ?",
+                        )
+                        .bind(&name)
+                        .fetch_one(&pool)
+                        .await
+                        .map(|c| c > 0)
+                        .unwrap_or(false)
+                    })
+                })
+            });
+
+        let secrets = Arc::new(AuditingBackend::new(
+            KeyringBackend::new(),
+            audit_sink.clone(),
+            known_lookup,
+        ));
+
         Ok(Self {
             repo,
             dirs,
             scheduler,
             runner_path,
             secrets,
+            audit_sink,
+            session_id: Uuid::new_v4(),
         })
     }
 }
