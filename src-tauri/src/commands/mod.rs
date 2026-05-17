@@ -1,3 +1,4 @@
+pub mod audit;
 pub mod jobs;
 pub mod runs;
 pub mod scheduler;

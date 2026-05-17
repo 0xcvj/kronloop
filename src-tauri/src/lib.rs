@@ -43,6 +43,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::audit::list_audit_events,
             commands::jobs::list_jobs,
             commands::jobs::get_job,
             commands::jobs::get_prompt,
