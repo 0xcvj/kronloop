@@ -1094,7 +1094,7 @@ Modify `crates/relay-run/src/main.rs:216` — change the function signature and 
 
 ```rust
 fn inject_secrets(
-    env: &mut std::collections::HashMap<String, String>,
+    env: &mut std::collections::BTreeMap<String, String>,
     secret_keys: &[String],
     backend: &dyn relay_core::secrets::SecretBackend,
     ctx: &relay_core::audit::AuditContext,
