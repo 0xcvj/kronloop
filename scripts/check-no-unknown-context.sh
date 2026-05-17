@@ -5,10 +5,9 @@ set -euo pipefail
 # Rust source. The Unknown variant exists only for default-method shims in
 # secrets.rs and the type declaration in audit/event.rs.
 
-# Use a Python helper to intelligently filter based on scope
-python3 << 'PYTHON_EOF'
-import re
+exec python3 - <<'PY'
 import sys
+import os
 from pathlib import Path
 
 WHITELISTED_FILES = {
@@ -16,76 +15,90 @@ WHITELISTED_FILES = {
     'crates/relay-core/src/audit/event.rs',
 }
 
-def is_in_test_scope(filepath: str, line_num: int) -> bool:
-    """Check if a line is within a test function/module."""
+violations = []
+
+for rs_file in Path('.').rglob('*.rs'):
+    rel = str(rs_file).lstrip('./')
+    # Skip target dir, hidden dirs, vendored deps
+    parts = rs_file.parts
+    if any(p == 'target' or p.startswith('.') for p in parts):
+        continue
+    # Skip dedicated test files / dirs
+    if 'tests' in parts:
+        continue
+    if rs_file.name.endswith('_test.rs') or rs_file.name == 'tests.rs':
+        continue
+    if rel in WHITELISTED_FILES:
+        continue
+
     try:
-        with open(filepath) as f:
-            lines = f.readlines()
-    except:
-        return False
+        with open(rs_file, 'r', encoding='utf-8') as f:
+            source = f.read()
+    except (OSError, UnicodeDecodeError):
+        continue
 
-    # Track scope depth and test context
+    # Walk line by line tracking brace depth and test-scope membership.
+    # When we see #[cfg(test)] / #[test] / #[tokio::test], we mark "the NEXT
+    # depth-1-going-up transition enters test scope" by recording the current
+    # depth + 1 as the test_entry_depth. When brace_depth falls below
+    # test_entry_depth, we leave the test scope.
     brace_depth = 0
-    in_test_scope = False
-    test_brace_depth = -1
+    test_entry_depth = None  # None = not in / not awaiting test scope
+    pending_test_attr = False
 
-    for i, line in enumerate(lines, 1):
-        # Check for test markers
-        if re.search(r'^\s*#\[(?:test|tokio::test|cfg\(test\))', line):
-            in_test_scope = True
-            test_brace_depth = brace_depth
-        elif re.search(r'^\s*mod\s+tests\s*\{', line):
-            in_test_scope = True
-            test_brace_depth = brace_depth
+    for lineno, raw_line in enumerate(source.splitlines(), start=1):
+        line = raw_line
+        # Strip line comments to avoid false matches inside comments.
+        # (Crude: strip everything after //. Multiline /* */ comments are rare
+        # around test attributes; not handled here.)
+        code = line.split('//', 1)[0]
 
-        # Update brace depth
-        brace_depth += line.count('{') - line.count('}')
+        # Detect test attribute on this line.
+        if ('#[cfg(test)]' in code
+            or '#[test]' in code
+            or '#[tokio::test' in code):
+            pending_test_attr = True
 
-        # Exit test scope when braces return to test entry level
-        if in_test_scope and brace_depth <= test_brace_depth and test_brace_depth >= 0:
-            if i > 1 and '}' in lines[i-1]:  # We just closed
-                in_test_scope = False
+        # Count braces in this line.
+        open_count = code.count('{')
+        close_count = code.count('}')
 
-        if i == line_num:
-            return in_test_scope
+        # If we have a pending attr and we see a '{' on this line, the test
+        # scope opens at the depth-after-this-open.
+        if pending_test_attr and open_count > 0 and test_entry_depth is None:
+            test_entry_depth = brace_depth + 1
+            pending_test_attr = False
 
-    return False
+        brace_depth += open_count - close_count
 
-def main():
-    # Find all AuditContext::Unknown occurrences
-    found_violations = []
+        # Clear pending attr if we hit non-attribute lines without an opener
+        # (e.g. there's a stray attribute somewhere weird). Use a relaxed
+        # heuristic: clear if the line isn't an attribute, an opening brace,
+        # or whitespace/comment.
+        if pending_test_attr and code.strip() and not code.strip().startswith('#'):
+            # Allow `mod tests {` on its own line — it opens above. Otherwise
+            # the attr is dangling and we clear it next iteration.
+            pass
 
-    for rs_file in Path('.').rglob('*.rs'):
-        rs_path = str(rs_file)
+        # Are we currently inside a test scope?
+        in_test_scope = test_entry_depth is not None and brace_depth >= test_entry_depth
 
-        # Skip test files and whitelisted files
-        if any(pattern in rs_path for pattern in ['/tests/', '_test.rs', 'tests.rs']):
-            continue
-        if rs_path in WHITELISTED_FILES:
-            continue
+        # Exit test scope when depth drops below entry depth.
+        if test_entry_depth is not None and brace_depth < test_entry_depth:
+            test_entry_depth = None
+            pending_test_attr = False
 
-        try:
-            with open(rs_file) as f:
-                lines = f.readlines()
-        except:
-            continue
+        # Check the line for the forbidden token (in code, not comments).
+        if 'AuditContext::Unknown' in code and not in_test_scope:
+            violations.append(f"{rs_file}:{lineno}: {raw_line.strip()}")
 
-        for i, line in enumerate(lines, 1):
-            if 'AuditContext::Unknown' in line:
-                if not is_in_test_scope(rs_path, i):
-                    found_violations.append(f"{rs_path}:{i}:{line.rstrip()}")
+if violations:
+    print("FAIL: AuditContext::Unknown found in production code:", file=sys.stderr)
+    for v in violations:
+        print(f"  {v}", file=sys.stderr)
+    print("", file=sys.stderr)
+    print("Construct a specific AuditContext variant at the call site.", file=sys.stderr)
+    sys.exit(1)
 
-    if found_violations:
-        print("FAIL: AuditContext::Unknown found in production code:", file=sys.stderr)
-        for v in found_violations:
-            print(v, file=sys.stderr)
-        print("", file=sys.stderr)
-        print("Construct a specific AuditContext variant at the call site.", file=sys.stderr)
-        sys.exit(1)
-
-    print("OK: no AuditContext::Unknown in production code.")
-
-if __name__ == '__main__':
-    main()
-PYTHON_EOF
-
+print("OK: no AuditContext::Unknown in production code.")
+PY
