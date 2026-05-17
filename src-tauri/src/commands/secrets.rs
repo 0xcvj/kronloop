@@ -1,5 +1,6 @@
 use crate::commands::jobs::ApiError;
 use crate::state::AppState;
+use relay_core::secrets::SecretBackend;
 use serde::Deserialize;
 
 #[tauri::command]
@@ -12,9 +13,15 @@ pub async fn get_secret(
     state: tauri::State<'_, AppState>,
     name: String,
 ) -> Result<Option<String>, ApiError> {
-    state.secrets.get(&name).map_err(|e| ApiError::Internal {
-        message: e.to_string(),
-    })
+    let ctx = relay_core::audit::AuditContext::UiReveal {
+        session_id: state.session_id,
+    };
+    state
+        .secrets
+        .get_with_context(&name, &ctx)
+        .map_err(|e| ApiError::Internal {
+            message: e.to_string(),
+        })
 }
 
 #[derive(Debug, Deserialize)]
@@ -34,9 +41,12 @@ pub async fn set_secret(
             message: "must not be empty".into(),
         });
     }
+    let ctx = relay_core::audit::AuditContext::UiEdit {
+        session_id: state.session_id,
+    };
     state
         .secrets
-        .set(&args.name, &args.value)
+        .set_with_context(&args.name, &args.value, &ctx)
         .map_err(|e| ApiError::Internal {
             message: e.to_string(),
         })?;
@@ -49,9 +59,12 @@ pub async fn delete_secret(
     state: tauri::State<'_, AppState>,
     name: String,
 ) -> Result<(), ApiError> {
+    let ctx = relay_core::audit::AuditContext::UiEdit {
+        session_id: state.session_id,
+    };
     state
         .secrets
-        .delete(&name)
+        .delete_with_context(&name, &ctx)
         .map_err(|e| ApiError::Internal {
             message: e.to_string(),
         })?;
@@ -76,6 +89,9 @@ pub async fn import_env_file(
         field: "path".into(),
         message: format!("read failed: {e}"),
     })?;
+    let ctx = relay_core::audit::AuditContext::Import {
+        source: format!("env_file:{}", args.path),
+    };
     let mut count = 0u32;
     for line in contents.lines() {
         let trimmed = line.trim();
@@ -93,7 +109,7 @@ pub async fn import_env_file(
         }
         state
             .secrets
-            .set(key, value)
+            .set_with_context(key, value, &ctx)
             .map_err(|e| ApiError::Internal {
                 message: e.to_string(),
             })?;
@@ -145,5 +161,54 @@ mod tests {
         let parsed = parse_env_lines("DOUBLE=\"hello\"\nSINGLE='world'\n");
         assert_eq!(parsed[0].1, "hello");
         assert_eq!(parsed[1].1, "world");
+    }
+
+    #[test]
+    fn reveal_get_produces_ui_reveal_row() {
+        use relay_core::audit::{AuditContext, AuditSink, AuditingBackend, InMemoryAuditSink};
+        use relay_core::secrets::{InMemoryBackend, SecretBackend};
+        use std::sync::Arc;
+        use uuid::Uuid;
+
+        let inner_sink = Arc::new(InMemoryAuditSink::new());
+        let sink_dyn: Arc<dyn AuditSink> = inner_sink.clone();
+        let backend = AuditingBackend::new(
+            InMemoryBackend::new(),
+            sink_dyn,
+            Box::new(|_| false),
+        );
+        backend
+            .set_with_context("K", "v", &AuditContext::Unknown)
+            .unwrap();
+        let session_id = Uuid::new_v4();
+        let ctx = AuditContext::UiReveal { session_id };
+        let _ = backend.get_with_context("K", &ctx).unwrap();
+        let events = inner_sink.events();
+        assert_eq!(events.last().unwrap().context.kind_str(), "ui_reveal");
+    }
+
+    #[test]
+    fn import_context_emits_one_row_per_key_with_shared_source() {
+        use relay_core::audit::{AuditContext, AuditSink, AuditingBackend, InMemoryAuditSink};
+        use relay_core::secrets::{InMemoryBackend, SecretBackend};
+        use std::sync::Arc;
+
+        let inner_sink = Arc::new(InMemoryAuditSink::new());
+        let sink_dyn: Arc<dyn AuditSink> = inner_sink.clone();
+        let backend = AuditingBackend::new(
+            InMemoryBackend::new(),
+            sink_dyn,
+            Box::new(|_| false),
+        );
+        let ctx = AuditContext::Import {
+            source: "env_file:/tmp/.env".into(),
+        };
+        backend.set_with_context("K1", "v1", &ctx).unwrap();
+        backend.set_with_context("K2", "v2", &ctx).unwrap();
+        let events = inner_sink.events();
+        assert_eq!(events.len(), 2);
+        for e in &events {
+            assert_eq!(e.context.kind_str(), "import");
+        }
     }
 }

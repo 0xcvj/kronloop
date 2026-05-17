@@ -36,6 +36,9 @@ jobs:
       - name: Clippy
         if: runner.os == 'Linux'
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Check no AuditContext::Unknown in production code
+        if: runner.os == 'Linux'
+        run: ./scripts/check-no-unknown-context.sh
       - name: Test (core + scheduler)
         run: cargo nextest run -p relay-core -p relay-scheduler
       - name: Test (run — Linux only)

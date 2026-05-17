@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use crate::audit::AuditContext;
+
 #[derive(Debug, thiserror::Error)]
 pub enum SecretError {
     #[error("backend error: {0}")]
@@ -14,12 +16,39 @@ pub type SecretResult<T> = Result<T, SecretError>;
 /// Storage abstraction for API keys / tokens. The production impl talks to the
 /// OS keyring; tests use `InMemoryBackend`.
 pub trait SecretBackend: Send + Sync {
+    fn set_with_context(
+        &self,
+        name: &str,
+        value: &str,
+        ctx: &AuditContext,
+    ) -> SecretResult<()>;
+
+    fn get_with_context(
+        &self,
+        name: &str,
+        ctx: &AuditContext,
+    ) -> SecretResult<Option<String>>;
+
+    fn delete_with_context(
+        &self,
+        name: &str,
+        ctx: &AuditContext,
+    ) -> SecretResult<()>;
+
     /// Stores `value` under `name`. Overwrites any existing entry.
-    fn set(&self, name: &str, value: &str) -> SecretResult<()>;
+    fn set(&self, name: &str, value: &str) -> SecretResult<()> {
+        self.set_with_context(name, value, &AuditContext::Unknown)
+    }
+
     /// Returns the value, or `None` if no entry exists.
-    fn get(&self, name: &str) -> SecretResult<Option<String>>;
+    fn get(&self, name: &str) -> SecretResult<Option<String>> {
+        self.get_with_context(name, &AuditContext::Unknown)
+    }
+
     /// Removes the entry. No-op if it didn't exist.
-    fn delete(&self, name: &str) -> SecretResult<()>;
+    fn delete(&self, name: &str) -> SecretResult<()> {
+        self.delete_with_context(name, &AuditContext::Unknown)
+    }
 }
 
 /// In-memory backend for tests. Thread-safe.
@@ -35,7 +64,12 @@ impl InMemoryBackend {
 }
 
 impl SecretBackend for InMemoryBackend {
-    fn set(&self, name: &str, value: &str) -> SecretResult<()> {
+    fn set_with_context(
+        &self,
+        name: &str,
+        value: &str,
+        _ctx: &AuditContext,
+    ) -> SecretResult<()> {
         self.inner
             .lock()
             .map_err(|e| SecretError::Backend(e.to_string()))?
@@ -43,7 +77,11 @@ impl SecretBackend for InMemoryBackend {
         Ok(())
     }
 
-    fn get(&self, name: &str) -> SecretResult<Option<String>> {
+    fn get_with_context(
+        &self,
+        name: &str,
+        _ctx: &AuditContext,
+    ) -> SecretResult<Option<String>> {
         Ok(self
             .inner
             .lock()
@@ -52,7 +90,11 @@ impl SecretBackend for InMemoryBackend {
             .cloned())
     }
 
-    fn delete(&self, name: &str) -> SecretResult<()> {
+    fn delete_with_context(
+        &self,
+        name: &str,
+        _ctx: &AuditContext,
+    ) -> SecretResult<()> {
         self.inner
             .lock()
             .map_err(|e| SecretError::Backend(e.to_string()))?
@@ -96,13 +138,22 @@ impl Default for KeyringBackend {
 }
 
 impl SecretBackend for KeyringBackend {
-    fn set(&self, name: &str, value: &str) -> SecretResult<()> {
+    fn set_with_context(
+        &self,
+        name: &str,
+        value: &str,
+        _ctx: &AuditContext,
+    ) -> SecretResult<()> {
         self.entry(name)?
             .set_password(value)
             .map_err(|e| SecretError::Backend(format!("set({name}): {e}")))
     }
 
-    fn get(&self, name: &str) -> SecretResult<Option<String>> {
+    fn get_with_context(
+        &self,
+        name: &str,
+        _ctx: &AuditContext,
+    ) -> SecretResult<Option<String>> {
         match self.entry(name)?.get_password() {
             Ok(v) => Ok(Some(v)),
             Err(keyring::Error::NoEntry) => Ok(None),
@@ -110,7 +161,11 @@ impl SecretBackend for KeyringBackend {
         }
     }
 
-    fn delete(&self, name: &str) -> SecretResult<()> {
+    fn delete_with_context(
+        &self,
+        name: &str,
+        _ctx: &AuditContext,
+    ) -> SecretResult<()> {
         match self.entry(name)?.delete_credential() {
             Ok(()) => Ok(()),
             Err(keyring::Error::NoEntry) => Ok(()),
@@ -156,6 +211,50 @@ mod tests {
     fn in_memory_delete_missing_is_noop() {
         let backend = InMemoryBackend::new();
         backend.delete("NEVER").unwrap();
+    }
+
+    #[test]
+    fn default_get_calls_get_with_context_unknown() {
+        use crate::audit::AuditContext;
+
+        struct Spy {
+            inner: InMemoryBackend,
+            ctx_seen: Mutex<Option<String>>,
+        }
+
+        impl SecretBackend for Spy {
+            fn set_with_context(
+                &self,
+                name: &str,
+                value: &str,
+                _ctx: &AuditContext,
+            ) -> SecretResult<()> {
+                self.inner.set(name, value)
+            }
+            fn get_with_context(
+                &self,
+                name: &str,
+                ctx: &AuditContext,
+            ) -> SecretResult<Option<String>> {
+                *self.ctx_seen.lock().unwrap() = Some(ctx.kind_str().to_string());
+                self.inner.get(name)
+            }
+            fn delete_with_context(
+                &self,
+                name: &str,
+                _ctx: &AuditContext,
+            ) -> SecretResult<()> {
+                self.inner.delete(name)
+            }
+        }
+
+        let spy = Spy {
+            inner: InMemoryBackend::new(),
+            ctx_seen: Mutex::new(None),
+        };
+        spy.set("K", "v").unwrap();
+        let _ = spy.get("K").unwrap();
+        assert_eq!(spy.ctx_seen.lock().unwrap().as_deref(), Some("unknown"));
     }
 
     /// Round-trip through the real OS keyring. Skipped in CI / when no keyring

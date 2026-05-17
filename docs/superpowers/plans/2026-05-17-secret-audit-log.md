@@ -73,7 +73,7 @@ Expected: FAIL — `no such table: audit_log`.
 ```sql
 CREATE TABLE audit_log (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts              TEXT    NOT NULL,
+    ts              INTEGER NOT NULL,
     action          TEXT    NOT NULL,
     key_name        TEXT,
     principal       TEXT    NOT NULL DEFAULT 'local',
@@ -88,7 +88,14 @@ CREATE TABLE audit_log (
 CREATE INDEX idx_audit_log_ts        ON audit_log(ts DESC);
 CREATE INDEX idx_audit_log_key_name  ON audit_log(key_name);
 CREATE INDEX idx_audit_log_job_run   ON audit_log(job_id, run_id);
+
+UPDATE settings SET value = '6' WHERE key = 'schema_version';
 ```
+
+`ts` is Unix epoch **milliseconds** stored as `INTEGER`, matching every existing timestamp column in this schema (`created_at`, `started_at`, etc.). The `UPDATE settings` line mirrors the pattern in every prior migration. Downstream tasks should:
+- Construct `AuditEvent.ts` as `chrono::DateTime<chrono::Utc>` in Rust.
+- Convert to `i64` milliseconds via `event.ts.timestamp_millis()` when writing in `SqliteAuditSink`.
+- Return the raw `i64` from `list_audit_events` so the React side can format it with `new Date(ms)`.
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -361,7 +368,7 @@ impl AuditSink for SqliteAuditSink {
             _ => (None, None),
         };
         let context_kind = event.context.kind_str().to_string();
-        let ts = event.ts.to_rfc3339();
+        let ts = event.ts.timestamp_millis();
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
                 sqlx::query(
@@ -400,6 +407,7 @@ Update the `tests` module — append:
         let row: (String, String, i64) = sqlx::query_as(
             "SELECT action, key_name, success FROM audit_log LIMIT 1",
         )
+        // (ts is INTEGER ms; this row only checks action/key_name/success)
         .fetch_one(repo.pool())
         .await
         .unwrap();
@@ -1086,7 +1094,7 @@ Modify `crates/relay-run/src/main.rs:216` — change the function signature and 
 
 ```rust
 fn inject_secrets(
-    env: &mut std::collections::HashMap<String, String>,
+    env: &mut std::collections::BTreeMap<String, String>,
     secret_keys: &[String],
     backend: &dyn relay_core::secrets::SecretBackend,
     ctx: &relay_core::audit::AuditContext,
@@ -1437,7 +1445,7 @@ pub struct AuditFilter {
 #[derive(Debug, Serialize)]
 pub struct AuditEventRow {
     pub id: i64,
-    pub ts: String,
+    pub ts: i64,
     pub action: String,
     pub key_name: Option<String>,
     pub principal: String,
@@ -1502,7 +1510,7 @@ pub async fn list_audit_events(
         .into_iter()
         .map(|r| AuditEventRow {
             id: r.get::<i64, _>("id"),
-            ts: r.get::<String, _>("ts"),
+            ts: r.get::<i64, _>("ts"),
             action: r.get::<String, _>("action"),
             key_name: r.get::<Option<String>, _>("key_name"),
             principal: r.get::<String, _>("principal"),
@@ -1607,7 +1615,7 @@ import { useState } from "react";
 
 export type AuditEvent = {
   id: number;
-  ts: string;
+  ts: number;
   action: string;
   key_name: string | null;
   principal: string;

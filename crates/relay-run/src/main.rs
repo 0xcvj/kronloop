@@ -24,7 +24,7 @@ fn usage() -> ! {
     std::process::exit(64);
 }
 
-#[tokio::main(flavor = "current_thread")]
+#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -164,8 +164,25 @@ async fn run(job_name: &str) -> Result<i32> {
     }
 
     if !job.secret_keys.is_empty() {
-        let backend = relay_core::secrets::KeyringBackend::new();
-        inject_secrets(&mut env, &job.secret_keys, &backend);
+        use relay_core::audit::{AuditingBackend, AuditSink, SqliteAuditSink};
+        use std::sync::Arc;
+
+        let raw_sink: Arc<dyn AuditSink> = Arc::new(SqliteAuditSink::new(repo.pool.clone()));
+        // relay-run is a sidecar process with no AppHandle, so we use the raw sink
+        // (no EmittingAuditSink wrapper). Audit rows are still persisted; the live
+        // `audit_event_appended` Tauri event only fires for in-process writes.
+        // For known_lookup: relay-run never writes secrets — only reads — so the
+        // `create` vs `update` distinction is irrelevant here. Always-false is safe.
+        let backend = AuditingBackend::new(
+            relay_core::secrets::KeyringBackend::new(),
+            raw_sink,
+            Box::new(|_| false),
+        );
+        let ctx = relay_core::audit::AuditContext::JobRun {
+            job_id: job.id.clone(),
+            run_id: run_row.id.clone(),
+        };
+        inject_secrets(&mut env, &job.secret_keys, &backend, &ctx);
     }
 
     let outcome = spawn::spawn_and_stream(spawn::SpawnSpec {
@@ -217,9 +234,10 @@ fn inject_secrets(
     env: &mut BTreeMap<String, String>,
     secret_keys: &[String],
     backend: &dyn relay_core::secrets::SecretBackend,
+    ctx: &relay_core::audit::AuditContext,
 ) {
     for key_name in secret_keys {
-        match backend.get(key_name) {
+        match backend.get_with_context(key_name, ctx) {
             Ok(Some(value)) => {
                 env.insert(key_name.clone(), value);
             }
@@ -310,7 +328,6 @@ mod timeout_tests {
 #[cfg(test)]
 mod tests {
     use super::log_writer::*;
-    use relay_core::secrets::SecretBackend as _;
     use std::io::Read;
 
     #[tokio::test]
@@ -335,18 +352,83 @@ mod tests {
 
     #[test]
     fn inject_secrets_adds_present_keys() {
-        let backend = relay_core::secrets::InMemoryBackend::new();
-        backend.set("GITHUB_TOKEN", "ghp_xyz").unwrap();
+        use relay_core::audit::AuditContext;
+        use relay_core::secrets::{InMemoryBackend, SecretBackend};
+
+        let backend = InMemoryBackend::new();
+        backend
+            .set_with_context("GITHUB_TOKEN", "abc", &AuditContext::Unknown)
+            .unwrap();
         let mut env = std::collections::BTreeMap::new();
-        super::inject_secrets(&mut env, &["GITHUB_TOKEN".into()], &backend);
-        assert_eq!(env.get("GITHUB_TOKEN").map(String::as_str), Some("ghp_xyz"));
+        let ctx = AuditContext::JobRun {
+            job_id: "j1".into(),
+            run_id: "r1".into(),
+        };
+        super::inject_secrets(&mut env, &["GITHUB_TOKEN".into()], &backend, &ctx);
+        assert_eq!(env.get("GITHUB_TOKEN").map(String::as_str), Some("abc"));
     }
 
     #[test]
     fn inject_secrets_skips_missing_keys_without_failing() {
-        let backend = relay_core::secrets::InMemoryBackend::new();
+        use relay_core::audit::AuditContext;
+        use relay_core::secrets::InMemoryBackend;
+
+        let backend = InMemoryBackend::new();
         let mut env = std::collections::BTreeMap::new();
-        super::inject_secrets(&mut env, &["GITHUB_TOKEN".into()], &backend);
+        let ctx = AuditContext::JobRun {
+            job_id: "j1".into(),
+            run_id: "r1".into(),
+        };
+        super::inject_secrets(&mut env, &["GITHUB_TOKEN".into()], &backend, &ctx);
         assert!(!env.contains_key("GITHUB_TOKEN"));
+    }
+
+    #[test]
+    fn inject_secrets_through_auditing_backend_produces_job_run_rows() {
+        use relay_core::audit::{AuditContext, AuditingBackend, AuditSink, InMemoryAuditSink};
+        use relay_core::secrets::{InMemoryBackend, SecretBackend};
+        use std::sync::Arc;
+
+        let inner_sink = Arc::new(InMemoryAuditSink::new());
+        let sink: Arc<dyn AuditSink> = inner_sink.clone();
+        let inner_backend = InMemoryBackend::new();
+        inner_backend
+            .set_with_context("GITHUB_TOKEN", "abc", &AuditContext::Unknown)
+            .unwrap();
+        inner_backend
+            .set_with_context("THREADS_ACCESS_TOKEN", "def", &AuditContext::Unknown)
+            .unwrap();
+        let backend = AuditingBackend::new(inner_backend, sink, Box::new(|_| false));
+
+        let mut env = std::collections::BTreeMap::new();
+        let ctx = AuditContext::JobRun {
+            job_id: "job-1".into(),
+            run_id: "run-1".into(),
+        };
+        super::inject_secrets(
+            &mut env,
+            &["GITHUB_TOKEN".into(), "THREADS_ACCESS_TOKEN".into()],
+            &backend,
+            &ctx,
+        );
+
+        // env is populated
+        assert_eq!(env.len(), 2);
+
+        // 2 setup `set` events from the priming, then 2 `get` events from injection
+        let events = inner_sink.events();
+        let get_events: Vec<_> = events.iter().filter(|e| e.action == "get").collect();
+        assert_eq!(get_events.len(), 2);
+        for ev in &get_events {
+            assert!(ev.success);
+            assert_eq!(ev.context.kind_str(), "job_run");
+            match &ev.context {
+                AuditContext::JobRun { job_id, run_id } => {
+                    assert_eq!(job_id, "job-1");
+                    assert_eq!(run_id, "run-1");
+                }
+                _ => panic!("expected JobRun context"),
+            }
+        }
     }
 }

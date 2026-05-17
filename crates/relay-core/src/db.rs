@@ -11,7 +11,7 @@ static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 #[derive(Debug, Clone)]
 pub struct Repo {
-    pub(crate) pool: SqlitePool,
+    pub pool: SqlitePool,
 }
 
 impl Repo {
@@ -383,5 +383,20 @@ impl Repo {
         .execute(&self.pool)
         .await?;
         Ok(res.rows_affected())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn audit_log_table_exists_after_migration() {
+        let repo = Repo::open_in_memory().await.unwrap();
+        let row: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM audit_log")
+            .fetch_one(&repo.pool)
+            .await
+            .expect("audit_log table should exist after migrations");
+        assert_eq!(row.0, 0);
     }
 }

@@ -9,6 +9,7 @@ import Editor from "./routes/Editor";
 import History from "./routes/History";
 import RunDetail from "./routes/RunDetail";
 import Settings from "./routes/Settings";
+import AuditLog from "./routes/AuditLog";
 
 export default function App() {
   const { pathname } = useLocation();
@@ -46,6 +47,7 @@ export default function App() {
             <Route path="/history" element={<History />} />
             <Route path="/runs/:id" element={<RunDetail />} />
             <Route path="/settings" element={<Settings />} />
+            <Route path="/settings/audit-log" element={<AuditLog />} />
           </Routes>
         </main>
       </div>

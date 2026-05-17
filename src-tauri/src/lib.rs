@@ -25,8 +25,9 @@ pub fn run() {
         .setup(move |app| {
             // Initialize AppState on the shared tokio runtime so async
             // resources (sqlite pool, etc.) are spawned on it.
+            let handle_for_state = app.handle().clone();
             let state = handle
-                .block_on(AppState::initialize())
+                .block_on(AppState::initialize(handle_for_state))
                 .expect("init app state");
             // Self-heal: re-install scheduler entries for every enabled job.
             // Recovers from DB-restore-from-backup, fresh installs that imported
@@ -43,6 +44,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::audit::list_audit_events,
             commands::jobs::list_jobs,
             commands::jobs::get_job,
             commands::jobs::get_prompt,
