@@ -1,6 +1,8 @@
 use crate::state::AppState;
+use relay_core::audit::{AuditContext, AuditEvent, AuditSink};
 use relay_core::job::{Job, JobPatch, NewJob};
 use serde::Serialize;
+use uuid::Uuid;
 
 #[derive(Debug, Serialize, thiserror::Error)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -13,6 +15,38 @@ pub enum ApiError {
     Conflict { message: String },
     #[error("{message}")]
     Internal { message: String },
+}
+
+/// Emits an `allow_list_change` audit event when `old` and `new` differ.
+/// Extracted as a free function so the unit tests in `mod tests` can exercise
+/// the same code path without spinning up a full `AppState`.
+fn emit_allow_list_change_if_changed(
+    sink: &dyn AuditSink,
+    session_id: Uuid,
+    job_id: &str,
+    old: &[String],
+    new: &[String],
+) {
+    if old == new {
+        return;
+    }
+    let event = AuditEvent {
+        ts: chrono::Utc::now(),
+        action: "allow_list_change".into(),
+        key_name: None,
+        principal: "local".into(),
+        context: AuditContext::UiEdit { session_id },
+        detail: Some(serde_json::json!({
+            "job_id": job_id,
+            "old": old,
+            "new": new,
+        })),
+        success: true,
+        error: None,
+    };
+    if let Err(e) = sink.record(event) {
+        tracing::warn!(error = %e, "allow_list_change audit emit failed");
+    }
 }
 
 impl From<relay_core::CoreError> for ApiError {
@@ -76,6 +110,7 @@ pub async fn update_job(
     patch: JobPatch,
 ) -> Result<Job, ApiError> {
     let before = state.repo.get_job(&id).await?;
+    let old_keys = before.secret_keys.clone();
     let updated = state.repo.update_job(&state.dirs, &id, patch).await?;
     let was_enabled = before.enabled;
     let now_enabled = updated.enabled;
@@ -90,6 +125,13 @@ pub async fn update_job(
                 message: e.to_string(),
             })?;
     }
+    emit_allow_list_change_if_changed(
+        &*state.audit_sink,
+        state.session_id,
+        &updated.id,
+        &old_keys,
+        &updated.secret_keys,
+    );
     Ok(updated)
 }
 
@@ -108,6 +150,44 @@ pub async fn delete_job(state: tauri::State<'_, AppState>, id: String) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use relay_core::audit::InMemoryAuditSink;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    #[test]
+    fn allow_list_change_emits_event_when_keys_differ() {
+        let sink = Arc::new(InMemoryAuditSink::new());
+        let sid = Uuid::new_v4();
+        emit_allow_list_change_if_changed(
+            &*sink,
+            sid,
+            "job-1",
+            &["A".to_string()],
+            &["A".to_string(), "B".to_string()],
+        );
+        let events = sink.events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].action, "allow_list_change");
+        assert!(events[0].key_name.is_none());
+        let detail = events[0].detail.as_ref().unwrap();
+        assert_eq!(detail["job_id"], "job-1");
+        assert_eq!(detail["old"], serde_json::json!(["A"]));
+        assert_eq!(detail["new"], serde_json::json!(["A", "B"]));
+    }
+
+    #[test]
+    fn allow_list_change_emits_nothing_when_keys_unchanged() {
+        let sink = Arc::new(InMemoryAuditSink::new());
+        let sid = Uuid::new_v4();
+        emit_allow_list_change_if_changed(
+            &*sink,
+            sid,
+            "job-1",
+            &["A".to_string()],
+            &["A".to_string()],
+        );
+        assert_eq!(sink.events().len(), 0);
+    }
 
     #[test]
     fn api_error_not_found_serializes() {
