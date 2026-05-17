@@ -1,6 +1,7 @@
-import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useState, useEffect } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { AuditEventRow, type AuditEvent } from "@/components/AuditEventRow";
 
 type Filter = {
@@ -22,6 +23,16 @@ export default function AuditLog() {
         beforeId: null,
       }),
   });
+
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    const unlistenPromise = listen("audit_event_appended", () => {
+      queryClient.invalidateQueries({ queryKey: ["audit-events"] });
+    });
+    return () => {
+      unlistenPromise.then((f) => f());
+    };
+  }, [queryClient]);
 
   return (
     <div className="space-y-4 p-6">

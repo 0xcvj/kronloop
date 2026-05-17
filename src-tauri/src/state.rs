@@ -20,15 +20,18 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub async fn initialize() -> anyhow::Result<Self> {
+    pub async fn initialize(app: tauri::AppHandle) -> anyhow::Result<Self> {
         let dirs = Dirs::resolve()?;
         dirs.ensure()?;
         let repo = Repo::open_file(&dirs.db_path()).await?;
         let scheduler = relay_scheduler::default_driver()?;
         let runner_path = resolve_runner_path()?;
 
-        let audit_sink: Arc<dyn AuditSink> =
+        let raw_sink: Arc<dyn AuditSink> =
             Arc::new(SqliteAuditSink::new(repo.pool.clone()));
+        let audit_sink: Arc<dyn AuditSink> = Arc::new(
+            crate::commands::audit::EmittingAuditSink::new(raw_sink, app.clone()),
+        );
 
         let pool = repo.pool.clone();
         let known_lookup: Box<dyn Fn(&str) -> bool + Send + Sync> =

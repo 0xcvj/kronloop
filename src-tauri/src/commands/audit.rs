@@ -89,6 +89,30 @@ pub async fn list_audit_events(
         .collect())
 }
 
+use relay_core::audit::{AuditEvent, AuditResult, AuditSink};
+use std::sync::Arc;
+use tauri::Emitter;
+
+pub struct EmittingAuditSink {
+    inner: Arc<dyn AuditSink>,
+    app: tauri::AppHandle,
+}
+
+impl EmittingAuditSink {
+    pub fn new(inner: Arc<dyn AuditSink>, app: tauri::AppHandle) -> Self {
+        Self { inner, app }
+    }
+}
+
+impl AuditSink for EmittingAuditSink {
+    fn record(&self, event: AuditEvent) -> AuditResult<()> {
+        self.inner.record(event)?;
+        // Best-effort: if the frontend isn't listening, that's fine.
+        let _ = self.app.emit("audit_event_appended", ());
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use relay_core::audit::{AuditContext, AuditEvent, AuditSink, SqliteAuditSink};
