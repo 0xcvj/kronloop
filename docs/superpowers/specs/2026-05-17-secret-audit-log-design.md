@@ -111,7 +111,7 @@ New migration `crates/relay-core/migrations/0006_audit_log.sql`:
 ```sql
 CREATE TABLE audit_log (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts              TEXT    NOT NULL,           -- ISO-8601 UTC
+    ts              INTEGER NOT NULL,           -- Unix epoch milliseconds (matches existing schema)
     action          TEXT    NOT NULL,           -- 'get' | 'set' | 'delete' | 'allow_list_change'
     key_name        TEXT,                       -- nullable: allow_list_change has no single key
     principal       TEXT    NOT NULL DEFAULT 'local',
@@ -126,6 +126,8 @@ CREATE TABLE audit_log (
 CREATE INDEX idx_audit_log_ts        ON audit_log(ts DESC);
 CREATE INDEX idx_audit_log_key_name  ON audit_log(key_name);
 CREATE INDEX idx_audit_log_job_run   ON audit_log(job_id, run_id);
+
+UPDATE settings SET value = '6' WHERE key = 'schema_version';
 ```
 
 Design notes:
