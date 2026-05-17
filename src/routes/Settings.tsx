@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { Loader2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -56,6 +57,15 @@ export default function Settings() {
         </Button>
       </section>
       <SecretsPanel />
+      <section className="space-y-2">
+        <h2 className="font-semibold">Audit Log</h2>
+        <p className="text-sm text-muted-foreground">
+          View a record of every secret read, write, delete, and allow-list change.
+        </p>
+        <Button variant="outline" asChild>
+          <Link to="/settings/audit-log">Open Audit Log →</Link>
+        </Button>
+      </section>
       <section className="space-y-2">
         <h2 className="font-semibold">Uninstall</h2>
         <Button variant="outline" onClick={onPrepareUninstall} disabled={uninstalling}>
