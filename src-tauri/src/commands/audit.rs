@@ -59,11 +59,21 @@ pub async fn list_audit_events(
     sql.push_str(" ORDER BY id DESC LIMIT ?");
 
     let mut q = sqlx::query(&sql);
-    if let Some(a) = &filter.action { q = q.bind(a); }
-    if let Some(c) = &filter.context_kind { q = q.bind(c); }
-    if let Some(k) = &filter.key_name { q = q.bind(k); }
-    if let Some(s) = filter.since_ts { q = q.bind(s); }
-    if let Some(b) = before_id { q = q.bind(b); }
+    if let Some(a) = &filter.action {
+        q = q.bind(a);
+    }
+    if let Some(c) = &filter.context_kind {
+        q = q.bind(c);
+    }
+    if let Some(k) = &filter.key_name {
+        q = q.bind(k);
+    }
+    if let Some(s) = filter.since_ts {
+        q = q.bind(s);
+    }
+    if let Some(b) = before_id {
+        q = q.bind(b);
+    }
     q = q.bind(limit);
 
     let rows = q
@@ -164,12 +174,11 @@ mod tests {
             .unwrap();
         }
         // Exercise the same SQL pattern as list_audit_events, bypassing Tauri State:
-        let rows: Vec<(i64, String, Option<String>)> = sqlx::query_as(
-            "SELECT id, action, key_name FROM audit_log ORDER BY id DESC LIMIT 100",
-        )
-        .fetch_all(&repo.pool)
-        .await
-        .unwrap();
+        let rows: Vec<(i64, String, Option<String>)> =
+            sqlx::query_as("SELECT id, action, key_name FROM audit_log ORDER BY id DESC LIMIT 100")
+                .fetch_all(&repo.pool)
+                .await
+                .unwrap();
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].2.as_deref(), Some("C"));
         assert_eq!(rows[2].2.as_deref(), Some("A"));

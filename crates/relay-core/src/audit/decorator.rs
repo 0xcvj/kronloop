@@ -34,12 +34,7 @@ impl<B: SecretBackend> AuditingBackend<B> {
 }
 
 impl<B: SecretBackend> SecretBackend for AuditingBackend<B> {
-    fn set_with_context(
-        &self,
-        name: &str,
-        value: &str,
-        ctx: &AuditContext,
-    ) -> SecretResult<()> {
+    fn set_with_context(&self, name: &str, value: &str, ctx: &AuditContext) -> SecretResult<()> {
         let variant = if (self.known_names_lookup)(name) {
             "update"
         } else {
@@ -63,11 +58,7 @@ impl<B: SecretBackend> SecretBackend for AuditingBackend<B> {
         result
     }
 
-    fn get_with_context(
-        &self,
-        name: &str,
-        ctx: &AuditContext,
-    ) -> SecretResult<Option<String>> {
+    fn get_with_context(&self, name: &str, ctx: &AuditContext) -> SecretResult<Option<String>> {
         let result = self.inner.get_with_context(name, ctx);
         let (success, error, detail) = match &result {
             Ok(None) => (
@@ -91,11 +82,7 @@ impl<B: SecretBackend> SecretBackend for AuditingBackend<B> {
         result
     }
 
-    fn delete_with_context(
-        &self,
-        name: &str,
-        ctx: &AuditContext,
-    ) -> SecretResult<()> {
+    fn delete_with_context(&self, name: &str, ctx: &AuditContext) -> SecretResult<()> {
         let result = self.inner.delete_with_context(name, ctx);
         let (success, error) = match &result {
             Ok(()) => (true, None),
@@ -167,8 +154,11 @@ mod tests {
     #[test]
     fn set_create_vs_update_recorded_via_lookup() {
         let sink = Arc::new(InMemoryAuditSink::new());
-        let backend =
-            AuditingBackend::new(InMemoryBackend::new(), sink.clone(), known_set(vec!["EXISTS"]));
+        let backend = AuditingBackend::new(
+            InMemoryBackend::new(),
+            sink.clone(),
+            known_set(vec!["EXISTS"]),
+        );
         backend
             .set_with_context("NEW", "v", &AuditContext::Unknown)
             .unwrap();
@@ -190,26 +180,13 @@ mod tests {
     fn backend_error_emits_failure_row_and_does_not_swallow() {
         struct Broken;
         impl SecretBackend for Broken {
-            fn set_with_context(
-                &self,
-                _: &str,
-                _: &str,
-                _: &AuditContext,
-            ) -> SecretResult<()> {
+            fn set_with_context(&self, _: &str, _: &str, _: &AuditContext) -> SecretResult<()> {
                 Err(SecretError::Backend("boom".into()))
             }
-            fn get_with_context(
-                &self,
-                _: &str,
-                _: &AuditContext,
-            ) -> SecretResult<Option<String>> {
+            fn get_with_context(&self, _: &str, _: &AuditContext) -> SecretResult<Option<String>> {
                 Err(SecretError::Backend("boom".into()))
             }
-            fn delete_with_context(
-                &self,
-                _: &str,
-                _: &AuditContext,
-            ) -> SecretResult<()> {
+            fn delete_with_context(&self, _: &str, _: &AuditContext) -> SecretResult<()> {
                 Err(SecretError::Backend("boom".into()))
             }
         }

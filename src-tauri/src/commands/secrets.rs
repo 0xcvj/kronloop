@@ -172,11 +172,7 @@ mod tests {
 
         let inner_sink = Arc::new(InMemoryAuditSink::new());
         let sink_dyn: Arc<dyn AuditSink> = inner_sink.clone();
-        let backend = AuditingBackend::new(
-            InMemoryBackend::new(),
-            sink_dyn,
-            Box::new(|_| false),
-        );
+        let backend = AuditingBackend::new(InMemoryBackend::new(), sink_dyn, Box::new(|_| false));
         backend
             .set_with_context("K", "v", &AuditContext::Unknown)
             .unwrap();
@@ -195,11 +191,7 @@ mod tests {
 
         let inner_sink = Arc::new(InMemoryAuditSink::new());
         let sink_dyn: Arc<dyn AuditSink> = inner_sink.clone();
-        let backend = AuditingBackend::new(
-            InMemoryBackend::new(),
-            sink_dyn,
-            Box::new(|_| false),
-        );
+        let backend = AuditingBackend::new(InMemoryBackend::new(), sink_dyn, Box::new(|_| false));
         let ctx = AuditContext::Import {
             source: "env_file:/tmp/.env".into(),
         };

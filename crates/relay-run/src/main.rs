@@ -164,7 +164,7 @@ async fn run(job_name: &str) -> Result<i32> {
     }
 
     if !job.secret_keys.is_empty() {
-        use relay_core::audit::{AuditingBackend, AuditSink, SqliteAuditSink};
+        use relay_core::audit::{AuditSink, AuditingBackend, SqliteAuditSink};
         use std::sync::Arc;
 
         let raw_sink: Arc<dyn AuditSink> = Arc::new(SqliteAuditSink::new(repo.pool.clone()));
@@ -385,7 +385,7 @@ mod tests {
 
     #[test]
     fn inject_secrets_through_auditing_backend_produces_job_run_rows() {
-        use relay_core::audit::{AuditContext, AuditingBackend, AuditSink, InMemoryAuditSink};
+        use relay_core::audit::{AuditContext, AuditSink, AuditingBackend, InMemoryAuditSink};
         use relay_core::secrets::{InMemoryBackend, SecretBackend};
         use std::sync::Arc;
 

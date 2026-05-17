@@ -27,30 +27,28 @@ impl AppState {
         let scheduler = relay_scheduler::default_driver()?;
         let runner_path = resolve_runner_path()?;
 
-        let raw_sink: Arc<dyn AuditSink> =
-            Arc::new(SqliteAuditSink::new(repo.pool.clone()));
+        let raw_sink: Arc<dyn AuditSink> = Arc::new(SqliteAuditSink::new(repo.pool.clone()));
         let audit_sink: Arc<dyn AuditSink> = Arc::new(
             crate::commands::audit::EmittingAuditSink::new(raw_sink, app.clone()),
         );
 
         let pool = repo.pool.clone();
-        let known_lookup: Box<dyn Fn(&str) -> bool + Send + Sync> =
-            Box::new(move |name: &str| {
-                let pool = pool.clone();
-                let name = name.to_string();
-                tokio::task::block_in_place(|| {
-                    tokio::runtime::Handle::current().block_on(async move {
-                        sqlx::query_scalar::<_, i64>(
-                            "SELECT COUNT(*) FROM known_secret_keys WHERE name = ?",
-                        )
-                        .bind(&name)
-                        .fetch_one(&pool)
-                        .await
-                        .map(|c| c > 0)
-                        .unwrap_or(false)
-                    })
+        let known_lookup: Box<dyn Fn(&str) -> bool + Send + Sync> = Box::new(move |name: &str| {
+            let pool = pool.clone();
+            let name = name.to_string();
+            tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(async move {
+                    sqlx::query_scalar::<_, i64>(
+                        "SELECT COUNT(*) FROM known_secret_keys WHERE name = ?",
+                    )
+                    .bind(&name)
+                    .fetch_one(&pool)
+                    .await
+                    .map(|c| c > 0)
+                    .unwrap_or(false)
                 })
-            });
+            })
+        });
 
         let secrets = Arc::new(AuditingBackend::new(
             KeyringBackend::new(),

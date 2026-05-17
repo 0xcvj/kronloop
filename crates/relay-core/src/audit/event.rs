@@ -51,7 +51,10 @@ mod tests {
     fn context_kind_str_matches_schema_text() {
         assert_eq!(AuditContext::Unknown.kind_str(), "unknown");
         let s = Uuid::new_v4();
-        assert_eq!(AuditContext::UiReveal { session_id: s }.kind_str(), "ui_reveal");
+        assert_eq!(
+            AuditContext::UiReveal { session_id: s }.kind_str(),
+            "ui_reveal"
+        );
         assert_eq!(AuditContext::UiEdit { session_id: s }.kind_str(), "ui_edit");
         assert_eq!(
             AuditContext::JobRun {
@@ -62,10 +65,7 @@ mod tests {
             "job_run"
         );
         assert_eq!(
-            AuditContext::Import {
-                source: "x".into()
-            }
-            .kind_str(),
+            AuditContext::Import { source: "x".into() }.kind_str(),
             "import"
         );
     }

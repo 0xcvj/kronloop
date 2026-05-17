@@ -48,9 +48,7 @@ impl AuditSink for SqliteAuditSink {
         let pool = self.pool.clone();
         let detail_str = event.detail.as_ref().map(|v| v.to_string());
         let (job_id, run_id) = match &event.context {
-            AuditContext::JobRun { job_id, run_id } => {
-                (Some(job_id.clone()), Some(run_id.clone()))
-            }
+            AuditContext::JobRun { job_id, run_id } => (Some(job_id.clone()), Some(run_id.clone())),
             _ => (None, None),
         };
         let context_kind = event.context.kind_str().to_string();
@@ -112,12 +110,11 @@ mod tests {
         let repo = crate::db::Repo::open_in_memory().await.unwrap();
         let sink = SqliteAuditSink::new(repo.pool.clone());
         sink.record(sample_event()).unwrap();
-        let row: (String, String, i64) = sqlx::query_as(
-            "SELECT action, key_name, success FROM audit_log LIMIT 1",
-        )
-        .fetch_one(&repo.pool)
-        .await
-        .unwrap();
+        let row: (String, String, i64) =
+            sqlx::query_as("SELECT action, key_name, success FROM audit_log LIMIT 1")
+                .fetch_one(&repo.pool)
+                .await
+                .unwrap();
         assert_eq!(row.0, "get");
         assert_eq!(row.1, "FOO");
         assert_eq!(row.2, 1);

@@ -3,5 +3,5 @@ pub mod event;
 pub mod sink;
 
 pub use decorator::AuditingBackend;
-pub use event::{AuditContext, AuditEvent, AuditError, AuditResult};
+pub use event::{AuditContext, AuditError, AuditEvent, AuditResult};
 pub use sink::{AuditSink, InMemoryAuditSink, SqliteAuditSink};

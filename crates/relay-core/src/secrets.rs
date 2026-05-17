@@ -16,24 +16,11 @@ pub type SecretResult<T> = Result<T, SecretError>;
 /// Storage abstraction for API keys / tokens. The production impl talks to the
 /// OS keyring; tests use `InMemoryBackend`.
 pub trait SecretBackend: Send + Sync {
-    fn set_with_context(
-        &self,
-        name: &str,
-        value: &str,
-        ctx: &AuditContext,
-    ) -> SecretResult<()>;
+    fn set_with_context(&self, name: &str, value: &str, ctx: &AuditContext) -> SecretResult<()>;
 
-    fn get_with_context(
-        &self,
-        name: &str,
-        ctx: &AuditContext,
-    ) -> SecretResult<Option<String>>;
+    fn get_with_context(&self, name: &str, ctx: &AuditContext) -> SecretResult<Option<String>>;
 
-    fn delete_with_context(
-        &self,
-        name: &str,
-        ctx: &AuditContext,
-    ) -> SecretResult<()>;
+    fn delete_with_context(&self, name: &str, ctx: &AuditContext) -> SecretResult<()>;
 
     /// Stores `value` under `name`. Overwrites any existing entry.
     fn set(&self, name: &str, value: &str) -> SecretResult<()> {
@@ -64,12 +51,7 @@ impl InMemoryBackend {
 }
 
 impl SecretBackend for InMemoryBackend {
-    fn set_with_context(
-        &self,
-        name: &str,
-        value: &str,
-        _ctx: &AuditContext,
-    ) -> SecretResult<()> {
+    fn set_with_context(&self, name: &str, value: &str, _ctx: &AuditContext) -> SecretResult<()> {
         self.inner
             .lock()
             .map_err(|e| SecretError::Backend(e.to_string()))?
@@ -77,11 +59,7 @@ impl SecretBackend for InMemoryBackend {
         Ok(())
     }
 
-    fn get_with_context(
-        &self,
-        name: &str,
-        _ctx: &AuditContext,
-    ) -> SecretResult<Option<String>> {
+    fn get_with_context(&self, name: &str, _ctx: &AuditContext) -> SecretResult<Option<String>> {
         Ok(self
             .inner
             .lock()
@@ -90,11 +68,7 @@ impl SecretBackend for InMemoryBackend {
             .cloned())
     }
 
-    fn delete_with_context(
-        &self,
-        name: &str,
-        _ctx: &AuditContext,
-    ) -> SecretResult<()> {
+    fn delete_with_context(&self, name: &str, _ctx: &AuditContext) -> SecretResult<()> {
         self.inner
             .lock()
             .map_err(|e| SecretError::Backend(e.to_string()))?
@@ -138,22 +112,13 @@ impl Default for KeyringBackend {
 }
 
 impl SecretBackend for KeyringBackend {
-    fn set_with_context(
-        &self,
-        name: &str,
-        value: &str,
-        _ctx: &AuditContext,
-    ) -> SecretResult<()> {
+    fn set_with_context(&self, name: &str, value: &str, _ctx: &AuditContext) -> SecretResult<()> {
         self.entry(name)?
             .set_password(value)
             .map_err(|e| SecretError::Backend(format!("set({name}): {e}")))
     }
 
-    fn get_with_context(
-        &self,
-        name: &str,
-        _ctx: &AuditContext,
-    ) -> SecretResult<Option<String>> {
+    fn get_with_context(&self, name: &str, _ctx: &AuditContext) -> SecretResult<Option<String>> {
         match self.entry(name)?.get_password() {
             Ok(v) => Ok(Some(v)),
             Err(keyring::Error::NoEntry) => Ok(None),
@@ -161,11 +126,7 @@ impl SecretBackend for KeyringBackend {
         }
     }
 
-    fn delete_with_context(
-        &self,
-        name: &str,
-        _ctx: &AuditContext,
-    ) -> SecretResult<()> {
+    fn delete_with_context(&self, name: &str, _ctx: &AuditContext) -> SecretResult<()> {
         match self.entry(name)?.delete_credential() {
             Ok(()) => Ok(()),
             Err(keyring::Error::NoEntry) => Ok(()),
@@ -239,11 +200,7 @@ mod tests {
                 *self.ctx_seen.lock().unwrap() = Some(ctx.kind_str().to_string());
                 self.inner.get(name)
             }
-            fn delete_with_context(
-                &self,
-                name: &str,
-                _ctx: &AuditContext,
-            ) -> SecretResult<()> {
+            fn delete_with_context(&self, name: &str, _ctx: &AuditContext) -> SecretResult<()> {
                 self.inner.delete(name)
             }
         }
