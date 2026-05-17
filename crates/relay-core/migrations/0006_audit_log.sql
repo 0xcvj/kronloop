@@ -1,6 +1,6 @@
 CREATE TABLE audit_log (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts              TEXT    NOT NULL,
+    ts              INTEGER NOT NULL,
     action          TEXT    NOT NULL,
     key_name        TEXT,
     principal       TEXT    NOT NULL DEFAULT 'local',
@@ -15,3 +15,5 @@ CREATE TABLE audit_log (
 CREATE INDEX idx_audit_log_ts        ON audit_log(ts DESC);
 CREATE INDEX idx_audit_log_key_name  ON audit_log(key_name);
 CREATE INDEX idx_audit_log_job_run   ON audit_log(job_id, run_id);
+
+UPDATE settings SET value = '6' WHERE key = 'schema_version';
