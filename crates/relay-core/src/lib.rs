@@ -4,6 +4,7 @@ pub mod errors;
 
 pub use errors::{CoreError, CoreResult};
 
+pub mod audit;
 pub mod cron;
 pub mod db;
 pub mod job;
