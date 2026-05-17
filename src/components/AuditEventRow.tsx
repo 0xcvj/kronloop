@@ -2,7 +2,7 @@ import { useState } from "react";
 
 export type AuditEvent = {
   id: number;
-  ts: number; // epoch ms
+  ts: number;
   action: string;
   key_name: string | null;
   principal: string;
@@ -19,42 +19,46 @@ export function AuditEventRow({ event }: { event: AuditEvent }) {
   const contextSummary =
     event.context_kind === "job_run"
       ? `job: ${event.job_id ?? "?"} · run: ${event.run_id?.slice(0, 6) ?? "?"}`
-      : event.context_kind.replace("_", " ");
+      : event.context_kind.replace(/_/g, " ");
 
   return (
-    <li
-      className="border-b px-3 py-2 hover:bg-muted/40 cursor-pointer"
-      onClick={() => setExpanded((v) => !v)}
-    >
-      <div className="flex items-baseline gap-3 text-sm">
-        <span className="text-muted-foreground tabular-nums">
-          {new Date(event.ts).toLocaleString()}
-        </span>
-        <span
-          className={`inline-flex rounded px-1.5 py-0.5 text-xs font-medium ${
-            event.action === "get"
-              ? "bg-blue-100 text-blue-800"
-              : event.action === "set"
-              ? "bg-green-100 text-green-800"
-              : event.action === "delete"
-              ? "bg-red-100 text-red-800"
-              : "bg-amber-100 text-amber-800"
-          }`}
-        >
-          {event.action}
-        </span>
-        <span className="font-mono">{event.key_name ?? "—"}</span>
-        <span className="text-muted-foreground">{contextSummary}</span>
-        <span
-          className={`ml-auto text-xs ${
-            event.success ? "text-green-600" : "text-red-600"
-          }`}
-        >
-          {event.success ? "OK" : "FAIL"}
-        </span>
-      </div>
+    <li className="border-b last:border-b-0">
+      <button
+        type="button"
+        className="w-full text-left px-3 py-2 hover:bg-muted/40"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((v) => !v)}
+      >
+        <div className="flex items-baseline gap-3 text-sm">
+          <span className="text-muted-foreground tabular-nums">
+            {new Date(event.ts).toLocaleString()}
+          </span>
+          <span
+            className={`inline-flex rounded px-1.5 py-0.5 text-xs font-medium ${
+              event.action === "get"
+                ? "bg-blue-100 text-blue-800"
+                : event.action === "set"
+                ? "bg-green-100 text-green-800"
+                : event.action === "delete"
+                ? "bg-red-100 text-red-800"
+                : "bg-amber-100 text-amber-800"
+            }`}
+          >
+            {event.action}
+          </span>
+          <span className="font-mono">{event.key_name ?? "—"}</span>
+          <span className="text-muted-foreground">{contextSummary}</span>
+          <span
+            className={`ml-auto text-xs ${
+              event.success ? "text-green-600" : "text-red-600"
+            }`}
+          >
+            {event.success ? "OK" : "FAIL"}
+          </span>
+        </div>
+      </button>
       {expanded && (event.detail || event.error) && (
-        <pre className="mt-2 rounded bg-muted/60 p-2 text-xs whitespace-pre-wrap">
+        <pre className="mx-3 mb-2 rounded bg-muted/60 p-2 text-xs whitespace-pre-wrap">
           {event.error && <div className="text-red-700">error: {event.error}</div>}
           {event.detail}
         </pre>

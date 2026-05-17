@@ -36,6 +36,8 @@ export default function AuditLog() {
         {["get", "set", "delete", "allow_list_change"].map((a) => (
           <button
             key={a}
+            type="button"
+            aria-pressed={filter.action === a}
             className={`rounded border px-2 py-1 ${
               filter.action === a ? "bg-primary text-primary-foreground" : ""
             }`}
