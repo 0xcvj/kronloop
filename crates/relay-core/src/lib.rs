@@ -34,6 +34,7 @@ mod tests {
             dangerously_skip_permissions: false,
             post_run_hook: None,
             secret_keys: vec![],
+            run_once: false,
             deleted_at: None,
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_000_000,
@@ -69,7 +70,7 @@ mod tests {
     async fn repo_opens_and_migrates_in_memory() {
         let repo = db::Repo::open_in_memory().await.unwrap();
         let v = repo.settings_get("schema_version").await.unwrap();
-        assert_eq!(v.as_deref(), Some("6"));
+        assert_eq!(v.as_deref(), Some("7"));
     }
 
     #[test]
@@ -100,6 +101,7 @@ mod tests {
             dangerously_skip_permissions: false,
             post_run_hook: None,
             secret_keys: vec![],
+            run_once: false,
         };
         let tmp = tempfile::tempdir().unwrap();
         std::env::set_var("RELAY_DATA_DIR", tmp.path());
@@ -144,6 +146,7 @@ mod tests {
                     dangerously_skip_permissions: true,
                     post_run_hook: None,
                     secret_keys: vec![],
+                    run_once: false,
                 },
             )
             .await
@@ -207,6 +210,7 @@ mod tests {
                     dangerously_skip_permissions: false,
                     post_run_hook: Some("/usr/local/bin/notify".into()),
                     secret_keys: vec![],
+                    run_once: false,
                 },
             )
             .await
@@ -283,6 +287,7 @@ mod tests {
             dangerously_skip_permissions: false,
             post_run_hook: None,
             secret_keys: vec![],
+            run_once: false,
         };
         repo.create_job(&dirs, make("dup")).await.unwrap();
         let err = repo.create_job(&dirs, make("dup")).await.unwrap_err();
@@ -315,6 +320,7 @@ mod tests {
             dangerously_skip_permissions: false,
             post_run_hook: None,
             secret_keys: vec![],
+            run_once: false,
         };
         let first = repo.create_job(&dirs, make("recyclable")).await.unwrap();
         repo.soft_delete_job(&dirs, &first.id).await.unwrap();
@@ -349,6 +355,7 @@ mod tests {
                     dangerously_skip_permissions: false,
                     post_run_hook: None,
                     secret_keys: vec![],
+                    run_once: false,
                 },
             )
             .await
@@ -395,6 +402,7 @@ mod tests {
             dangerously_skip_permissions: false,
             post_run_hook: None,
             secret_keys: vec![],
+            run_once: false,
         };
         schema::validate_new(&nj).unwrap();
     }
@@ -415,6 +423,7 @@ mod tests {
             dangerously_skip_permissions: false,
             post_run_hook: None,
             secret_keys: vec![],
+            run_once: false,
         };
         let err = schema::validate_new(&nj).unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "name"));
@@ -436,6 +445,7 @@ mod tests {
             dangerously_skip_permissions: false,
             post_run_hook: None,
             secret_keys: vec![],
+            run_once: false,
         };
         let err = schema::validate_new(&nj).unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "cron"));
@@ -457,6 +467,7 @@ mod tests {
             dangerously_skip_permissions: false,
             post_run_hook: None,
             secret_keys: vec![],
+            run_once: false,
         };
         let err = schema::validate_new(&nj).unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "prompt_body"));
@@ -487,6 +498,7 @@ mod tests {
                     dangerously_skip_permissions: false,
                     post_run_hook: None,
                     secret_keys: vec![],
+                    run_once: false,
                 },
             )
             .await
@@ -526,6 +538,7 @@ mod tests {
                     dangerously_skip_permissions: false,
                     post_run_hook: None,
                     secret_keys: vec![],
+                    run_once: false,
                 },
             )
             .await
@@ -571,6 +584,7 @@ mod tests {
                     dangerously_skip_permissions: false,
                     post_run_hook: None,
                     secret_keys: vec![],
+                    run_once: false,
                 },
             )
             .await
@@ -616,6 +630,7 @@ mod tests {
                     dangerously_skip_permissions: false,
                     post_run_hook: None,
                     secret_keys: vec![],
+                    run_once: false,
                 },
             )
             .await
@@ -658,6 +673,7 @@ mod tests {
             dangerously_skip_permissions: false,
             post_run_hook: None,
             secret_keys: vec!["GITHUB_TOKEN".into(), "NTFY_TOPIC".into()],
+            run_once: false,
         };
         let job = repo.create_job(&dirs, new).await.unwrap();
         assert_eq!(job.secret_keys, vec!["GITHUB_TOKEN", "NTFY_TOPIC"]);

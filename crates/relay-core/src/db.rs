@@ -110,8 +110,8 @@ impl Repo {
         sqlx::query(
             "INSERT INTO jobs (id, name, cron, prompt_path, enabled, model, cwd, \
              allowed_tools, mcp, env, timeout_sec, dangerously_skip_permissions, \
-             post_run_hook, secret_keys, created_at, updated_at) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+             post_run_hook, secret_keys, run_once, created_at, updated_at) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
         )
         .bind(&id)
         .bind(&new.name)
@@ -131,6 +131,7 @@ impl Repo {
         .bind(new.dangerously_skip_permissions as i64)
         .bind(new.post_run_hook.as_deref())
         .bind(serde_json::to_string(&new.secret_keys).unwrap())
+        .bind(new.run_once as i64)
         .bind(now)
         .bind(now)
         .execute(&mut *tx)
@@ -150,6 +151,7 @@ impl Repo {
              model, cwd, allowed_tools, mcp, env, timeout_sec, \
              CAST(dangerously_skip_permissions AS BOOLEAN) AS dangerously_skip_permissions, \
              post_run_hook, secret_keys, \
+             CAST(run_once AS BOOLEAN) AS run_once, \
              deleted_at, created_at, updated_at FROM jobs WHERE id = ?1",
         )
         .bind(id)
@@ -168,6 +170,7 @@ impl Repo {
              model, cwd, allowed_tools, mcp, env, timeout_sec, \
              CAST(dangerously_skip_permissions AS BOOLEAN) AS dangerously_skip_permissions, \
              post_run_hook, secret_keys, \
+             CAST(run_once AS BOOLEAN) AS run_once, \
              deleted_at, created_at, updated_at \
              FROM jobs WHERE name = ?1 AND deleted_at IS NULL",
         )
@@ -183,12 +186,14 @@ impl Repo {
              model, cwd, allowed_tools, mcp, env, timeout_sec, \
              CAST(dangerously_skip_permissions AS BOOLEAN) AS dangerously_skip_permissions, \
              post_run_hook, secret_keys, \
+             CAST(run_once AS BOOLEAN) AS run_once, \
              deleted_at, created_at, updated_at FROM jobs ORDER BY created_at DESC"
         } else {
             "SELECT id, name, cron, prompt_path, CAST(enabled AS BOOLEAN) AS enabled, \
              model, cwd, allowed_tools, mcp, env, timeout_sec, \
              CAST(dangerously_skip_permissions AS BOOLEAN) AS dangerously_skip_permissions, \
              post_run_hook, secret_keys, \
+             CAST(run_once AS BOOLEAN) AS run_once, \
              deleted_at, created_at, updated_at FROM jobs WHERE deleted_at IS NULL ORDER BY created_at DESC"
         };
         let rows: Vec<Job> = sqlx::query_as::<_, Job>(sql).fetch_all(&self.pool).await?;
@@ -214,6 +219,7 @@ impl Repo {
             .unwrap_or(current.dangerously_skip_permissions);
         let post_run_hook = patch.post_run_hook.unwrap_or(current.post_run_hook.clone());
         let secret_keys = patch.secret_keys.unwrap_or(current.secret_keys.clone());
+        let run_once = patch.run_once.unwrap_or(current.run_once);
 
         if name != current.name && self.get_job_by_name(&name).await?.is_some() {
             return Err(CoreError::DuplicateName(name));
@@ -224,7 +230,7 @@ impl Repo {
             "UPDATE jobs SET name=?1, cron=?2, enabled=?3, model=?4, cwd=?5, \
              allowed_tools=?6, mcp=?7, env=?8, timeout_sec=?9, \
              dangerously_skip_permissions=?10, post_run_hook=?11, secret_keys=?12, \
-             updated_at=?13 WHERE id=?14",
+             run_once=?13, updated_at=?14 WHERE id=?15",
         )
         .bind(&name)
         .bind(&cron)
@@ -242,6 +248,7 @@ impl Repo {
         .bind(dangerously_skip_permissions as i64)
         .bind(post_run_hook.as_deref())
         .bind(serde_json::to_string(&secret_keys).unwrap())
+        .bind(run_once as i64)
         .bind(now)
         .bind(id)
         .execute(&mut *tx)
