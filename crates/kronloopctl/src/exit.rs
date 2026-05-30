@@ -25,7 +25,9 @@ pub fn classify(err: &anyhow::Error) -> i32 {
         }
         if let Some(core) = cause.downcast_ref::<CoreError>() {
             return match core {
-                CoreError::Validation { .. } | CoreError::Cron(_) | CoreError::Config(_) => EX_USAGE,
+                CoreError::Validation { .. } | CoreError::Cron(_) | CoreError::Config(_) => {
+                    EX_USAGE
+                }
                 _ => EX_RUNTIME,
             };
         }

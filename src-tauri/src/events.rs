@@ -66,14 +66,17 @@ pub fn start_db_watcher(app: AppHandle, db_path: &Path) {
                 continue;
             }
             // Only react when the event touched relay.db (or its WAL/SHM siblings).
-            let touched_db = event.paths.iter().any(|p| match (&db_filename, p.file_name()) {
-                (Some(want), Some(got)) => {
-                    let got = got.to_string_lossy();
-                    let want = want.to_string_lossy();
-                    got == want || got.starts_with(&*want) // matches relay.db, relay.db-wal, relay.db-shm
-                }
-                _ => false,
-            });
+            let touched_db = event
+                .paths
+                .iter()
+                .any(|p| match (&db_filename, p.file_name()) {
+                    (Some(want), Some(got)) => {
+                        let got = got.to_string_lossy();
+                        let want = want.to_string_lossy();
+                        got == want || got.starts_with(&*want) // matches relay.db, relay.db-wal, relay.db-shm
+                    }
+                    _ => false,
+                });
             if !touched_db {
                 continue;
             }

@@ -46,5 +46,9 @@ async fn get_job_excludes_soft_deleted_rows() {
     }
 
     // get_job_by_name already filters; double-check.
-    assert!(repo.get_job_by_name("soft-deleted").await.unwrap().is_none());
+    assert!(repo
+        .get_job_by_name("soft-deleted")
+        .await
+        .unwrap()
+        .is_none());
 }
