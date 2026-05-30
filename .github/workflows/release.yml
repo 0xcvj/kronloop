@@ -55,7 +55,7 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: relay-${{ matrix.target }}
+          name: kronloop-${{ matrix.target }}
           path: |
             target/${{ matrix.target }}/release/bundle/**/*.AppImage
             target/${{ matrix.target }}/release/bundle/**/*.deb
@@ -81,6 +81,6 @@ jobs:
           files: artifacts/**/*
           body: |
             Unsigned builds. On first launch:
-            - **macOS**: right-click Relay.app -> Open -> Open
+            - **macOS**: right-click Kronloop.app -> Open -> Open
             - **Windows**: SmartScreen -> More info -> Run anyway
-            - **Linux**: chmod +x Relay-*.AppImage, then run
+            - **Linux**: chmod +x Kronloop-*.AppImage, then run

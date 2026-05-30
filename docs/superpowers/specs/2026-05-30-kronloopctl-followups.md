@@ -20,7 +20,7 @@ Surfaced by the final code review on 2026-05-30 after the kronloopctl CLI shippe
 
 ## Out of scope (separate projects)
 
-- Full Relay → Kronloop rename (internal crates `relay-core`, `relay-scheduler`, `relay-run`, GitHub repo, brand assets) — see `project_kronloop_rename` memory
+- Full Relay → Kronloop rename (internal crates were `relay-core`, `relay-scheduler`, `relay-run`; renamed to `kronloop-*` along with the GitHub repo and brand assets in the same v0.5.0 PR) — see `project_kronloop_rename` memory
 - Live GUI refresh on CLI writes (currently the GUI requires a manual reload to see new CLI-created jobs)
 - Remote / networked CLI (today's CLI is local-only)
 

@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="src-tauri/icons/icon.png" alt="Relay" width="160" />
+  <img src="src-tauri/icons/icon.png" alt="Kronloop" width="160" />
 </p>
 
-<h1 align="center">Relay</h1>
+<h1 align="center">Kronloop</h1>
 
 <p align="center">
   A beautiful desktop app for scheduling agentic CLI runs.<br />
@@ -13,16 +13,16 @@
   <video src="https://github.com/user-attachments/assets/9c93f0c1-3c47-4dc8-aa3c-8b22ec6fc035" controls muted playsinline width="720"></video>
 </p>
 
-Write a prompt, set a schedule, walk away. Relay fires it at the time you picked, captures the output, and keeps your API keys in the OS keyring so nothing sensitive ever lives in a plaintext env file.
+Write a prompt, set a schedule, walk away. Kronloop fires it at the time you picked, captures the output, and keeps your API keys in the OS keyring so nothing sensitive ever lives in a plaintext env file.
 
 ## Install (v0.3 — unsigned)
 
-Download the latest release from [GitHub Releases](https://github.com/0xcvj/relay/releases).
+Download the latest release from [GitHub Releases](https://github.com/0xcvj/kronloop/releases).
 
-- **macOS (.dmg)** — open, drag Relay.app to Applications. First launch: right-click the icon → Open → Open.
+- **macOS (.dmg)** — open, drag Kronloop.app to Applications. First launch: right-click the icon → Open → Open.
 - **Windows (.msi)** — double-click to install. First launch: SmartScreen may appear → More info → Run anyway.
-- **Linux (.AppImage)** — `chmod +x Relay-*.AppImage && ./Relay-*.AppImage`.
-- **Linux (.deb)** — `sudo apt install ./Relay_*.deb` (auto-resolves deps; the `./` prefix is required).
+- **Linux (.AppImage)** — `chmod +x Kronloop-*.AppImage && ./Kronloop-*.AppImage`.
+- **Linux (.deb)** — `sudo apt install ./Kronloop_*.deb` (auto-resolves deps; the `./` prefix is required).
 
 Signed, auto-updating builds ship in a future release — see [docs/v0.2-auto-update.md](docs/v0.2-auto-update.md) for the plan.
 
@@ -30,7 +30,7 @@ Signed, auto-updating builds ship in a future release — see [docs/v0.2-auto-up
 
 - [Claude Code](https://docs.claude.com/en/docs/claude-code) installed and authenticated, with an active Claude subscription.
 
-Relay drives `claude -p` directly today. Other agent CLIs (Codex, Gemini, your own scripts) are not invoked by Relay itself, but they can still benefit from the same scheduler and secrets vault: a Claude job whose prompt asks Claude to run, say, `codex …` or a Python script will inherit every secret you've ticked in the job's allow-list. The agent-agnostic env injection is how Relay stays useful even for tools it doesn't natively speak.
+Kronloop drives `claude -p` directly today. Other agent CLIs (Codex, Gemini, your own scripts) are not invoked by Kronloop itself, but they can still benefit from the same scheduler and secrets vault: a Claude job whose prompt asks Claude to run, say, `codex …` or a Python script will inherit every secret you've ticked in the job's allow-list. The agent-agnostic env injection is how Kronloop stays useful even for tools it doesn't natively speak.
 
 ## What's new in v0.3 — keyring-backed secrets
 
@@ -44,7 +44,7 @@ Your old `~/.config/openclaw/env` is left untouched; migration is opt-in via the
 
 ## How it works
 
-Relay writes one entry in your native OS scheduler (`cron`, `launchd`, `systemd --user`, or Task Scheduler) per enabled job. Each entry calls a small helper binary (`relay-run`) that:
+Kronloop writes one entry in your native OS scheduler (`cron`, `launchd`, `systemd --user`, or Task Scheduler) per enabled job. Each entry calls a small helper binary (`kronloop-run`) that:
 
 1. Loads the job from SQLite.
 2. Pulls the allow-listed secrets from the OS keyring and merges them into the process env.
@@ -55,8 +55,8 @@ The app itself is an editor and observer — **scheduled runs fire even if the a
 ## Development
 
 ```bash
-git clone https://github.com/0xcvj/relay
-cd relay
+git clone https://github.com/0xcvj/kronloop
+cd kronloop
 pnpm install
 pnpm tauri dev
 ```

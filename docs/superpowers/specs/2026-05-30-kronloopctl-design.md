@@ -6,7 +6,7 @@
 
 ## Problem
 
-Today, Relay (renaming to **Kronloop** — see [Naming](#naming)) has no command-line interface for managing scheduled jobs. Every job has to be created, edited, enabled, and deleted through the Tauri GUI. That works for a human at a desk, but it shuts out:
+Today, Kronloop has no command-line interface for managing scheduled jobs. Every job has to be created, edited, enabled, and deleted through the Tauri GUI. That works for a human at a desk, but it shuts out:
 
 1. **AI agents** (Claude Code, scripted assistants) that can't drive a GUI
 2. **Headless workflows** (CI, server-side automation, remote sessions)
@@ -27,7 +27,7 @@ Ship `kronloopctl`, a CLI binary that exposes full CRUD over the same job store 
 
 ## Naming
 
-The app is being renamed from **Relay** to **Kronloop** (collision with another app called Relay). For this CLI:
+The app was being renamed from **Relay** to **Kronloop** (collision with `relay.app` SaaS). For this CLI:
 
 - **Binary name:** `kronloopctl`
 - **Crate path:** `crates/kronloopctl/`
@@ -102,7 +102,7 @@ kronloopctl job update  <id|name> [--name X] [--cron X] [--prompt-file P] ...
 kronloopctl job delete  <id|name> [--yes]
 kronloopctl job enable  <id|name>
 kronloopctl job disable <id|name>
-kronloopctl job run-now <id|name>     # invokes relay-run synchronously, streams logs
+kronloopctl job run-now <id|name>     # invokes kronloop-run synchronously, streams logs
 ```
 
 Global flags:
@@ -120,7 +120,7 @@ ALTER TABLE jobs ADD COLUMN run_once INTEGER NOT NULL DEFAULT 0;
 
 Schema struct gets `pub run_once: bool` on `Job` and `NewJob`. CLI flag `--once` sets it.
 
-**Behavior:** after `relay-run` finishes a job with `run_once = true`, it invokes the post-run hook `kronloopctl job disable <self>`. The job stays in the DB (audit trail) but the systemd timer is removed. User can re-enable manually if they want to fire it again.
+**Behavior:** after `kronloop-run` finishes a job with `run_once = true`, it invokes the post-run hook `kronloopctl job disable <self>`. The job stays in the DB (audit trail) but the systemd timer is removed. User can re-enable manually if they want to fire it again.
 
 **Why not just delete?** Audit-log-friendly: you can still see the job and its run history in the GUI after the fact.
 
@@ -164,14 +164,14 @@ When kronloopctl writes a job, the open GUI does not auto-refresh. The user must
 ### `kronloopctl job run-now`
 
 1. Resolve job by id or name
-2. Spawn `relay-run --job-id <id>` as a subprocess
-3. Stream its stdout/stderr to the CLI's stdout/stderr (no log file plumbing — `relay-run` already writes its own log)
+2. Spawn `kronloop-run --job-id <id>` as a subprocess
+3. Stream its stdout/stderr to the CLI's stdout/stderr (no log file plumbing — `kronloop-run` already writes its own log)
 4. Propagate exit code
 
 ### One-shot fire flow (no CLI involvement at fire time)
 
 1. systemd timer fires at 16:20:00
-2. `relay-run` executes the job
+2. `kronloop-run` executes the job
 3. Job's `post_run_hook` (auto-set to `kronloopctl job disable <id>` when `run_once=true`) runs after success
 4. `kronloopctl job disable` uninstalls the timer + sets `enabled=false` in DB
 5. Audit log records `job_disable` with `AuditContext::Cli { agent: "post-run-hook" }`

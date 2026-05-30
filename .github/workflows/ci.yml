@@ -28,7 +28,7 @@ jobs:
       - name: Stage kronloop-run sidecar
         # Tauri's build.rs validates `externalBin` at compile time, so the
         # triple-suffixed sidecar must exist before any cargo command that
-        # touches the `relay` crate (clippy --all-targets, cargo build, …).
+        # touches the `kronloop` crate (clippy --all-targets, cargo build, …).
         run: node scripts/stage-sidecar.mjs --release
       - name: Format
         if: runner.os == 'Linux'
@@ -45,7 +45,7 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo nextest run -p kronloop-run
       - name: Build Tauri app
-        run: cargo build -p relay --release
+        run: cargo build -p kronloop --release
 
   frontend:
     runs-on: ubuntu-latest
