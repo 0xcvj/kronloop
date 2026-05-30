@@ -44,6 +44,16 @@ pub fn emit_job_delete(sink: &dyn AuditSink, job_id: &str, name: &str, ctx: &Aud
     );
 }
 
+pub fn emit_job_run_manual(sink: &dyn AuditSink, job_id: &str, name: &str, ctx: &AuditContext) {
+    emit(
+        sink,
+        "job_run_manual",
+        job_id,
+        ctx,
+        serde_json::json!({ "name": name }),
+    );
+}
+
 /// Build the `AuditEvent`, layer the cli_agent (when applicable), record it.
 /// Logs at warn level if the sink fails — never panics or propagates.
 fn emit(

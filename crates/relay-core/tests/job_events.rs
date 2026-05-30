@@ -88,3 +88,19 @@ fn non_cli_context_omits_cli_agent() {
     let detail = events[0].detail.as_ref().unwrap();
     assert!(detail.get("cli_agent").is_none());
 }
+
+#[test]
+fn emit_job_run_manual_records_event() {
+    let sink = InMemoryAuditSink::new();
+    let ctx = AuditContext::Cli {
+        agent: "claude-code".into(),
+    };
+    job_events::emit_job_run_manual(&sink, "job-id-rn", "manual-fire", &ctx);
+    let events = sink.events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].action, "job_run_manual");
+    let detail = events[0].detail.as_ref().unwrap();
+    assert_eq!(detail["extra"]["name"], "manual-fire");
+    assert_eq!(detail["job_id"], "job-id-rn");
+    assert_eq!(detail["cli_agent"], "claude-code");
+}
