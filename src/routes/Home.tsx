@@ -2,16 +2,41 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useJobs, useRunNow, useUpdateJob, useDeleteJob } from "@/lib/queries";
 import { Link } from "react-router-dom";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Loader2Icon } from "lucide-react";
 import { NextFire } from "@/components/NextFire";
 import { EmptyState } from "@/components/EmptyState";
 
+type Filter = "all" | "enabled" | "disabled";
+const FILTER_STORAGE_KEY = "kronloop.home.filter";
+
+function readStoredFilter(): Filter {
+  if (typeof window === "undefined") return "enabled";
+  const raw = window.localStorage.getItem(FILTER_STORAGE_KEY);
+  return raw === "all" || raw === "disabled" ? raw : "enabled";
+}
+
 export default function Home() {
   const { data: jobs = [], isLoading } = useJobs();
   const runNow = useRunNow();
   const [running, setRunning] = useState<Set<string>>(new Set());
+  const [filter, setFilter] = useState<Filter>(readStoredFilter);
+
+  useEffect(() => {
+    window.localStorage.setItem(FILTER_STORAGE_KEY, filter);
+  }, [filter]);
+
+  const counts = useMemo(() => {
+    const enabled = jobs.filter((j) => j.enabled).length;
+    return { all: jobs.length, enabled, disabled: jobs.length - enabled };
+  }, [jobs]);
+
+  const visible = useMemo(() => {
+    if (filter === "enabled") return jobs.filter((j) => j.enabled);
+    if (filter === "disabled") return jobs.filter((j) => !j.enabled);
+    return jobs;
+  }, [jobs, filter]);
 
   useEffect(() => {
     const un = listen<{ job_id?: string }>("run_finished", (ev) => {
@@ -51,21 +76,46 @@ export default function Home() {
       {jobs.length === 0 ? (
         <EmptyState />
       ) : (
-        <ul className="space-y-2">
-          {jobs.map(j => (
-            <JobRow
-              key={j.id}
-              id={j.id}
-              name={j.name}
-              cron={j.cron}
-              enabled={j.enabled}
-              isRunning={running.has(j.id)}
-              onRunNow={() => handleRunNow(j.id)}
-            />
-          ))}
-        </ul>
+        <>
+          <div role="tablist" aria-label="Filter jobs" className="flex items-center gap-2 mb-4">
+            <FilterPill label="All" count={counts.all} active={filter === "all"} onClick={() => setFilter("all")} />
+            <FilterPill label="Enabled" count={counts.enabled} active={filter === "enabled"} onClick={() => setFilter("enabled")} />
+            <FilterPill label="Disabled" count={counts.disabled} active={filter === "disabled"} onClick={() => setFilter("disabled")} />
+          </div>
+          {visible.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No {filter} jobs.</p>
+          ) : (
+            <ul className="space-y-2">
+              {visible.map(j => (
+                <JobRow
+                  key={j.id}
+                  id={j.id}
+                  name={j.name}
+                  cron={j.cron}
+                  enabled={j.enabled}
+                  isRunning={running.has(j.id)}
+                  onRunNow={() => handleRunNow(j.id)}
+                />
+              ))}
+            </ul>
+          )}
+        </>
       )}
     </div>
+  );
+}
+
+function FilterPill({ label, count, active, onClick }: { label: string; count: number; active: boolean; onClick: () => void }) {
+  return (
+    <Button
+      role="tab"
+      aria-selected={active}
+      size="sm"
+      variant={active ? "default" : "outline"}
+      onClick={onClick}
+    >
+      {label} <span className="ml-1.5 opacity-70 tabular-nums">{count}</span>
+    </Button>
   );
 }
 
