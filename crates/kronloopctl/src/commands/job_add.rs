@@ -15,7 +15,11 @@ pub async fn run(rt: &Runtime, args: JobAdd, json: bool) -> anyhow::Result<()> {
         run_once: args.once,
         model: args.model,
         cwd: args.cwd.map(|p| p.to_string_lossy().into_owned()),
-        allowed_tools: if args.allowed_tool.is_empty() { None } else { Some(args.allowed_tool) },
+        allowed_tools: if args.allowed_tool.is_empty() {
+            None
+        } else {
+            Some(args.allowed_tool)
+        },
         mcp: None,
         env: None,
         timeout_sec: args.timeout_sec,
@@ -25,9 +29,8 @@ pub async fn run(rt: &Runtime, args: JobAdd, json: bool) -> anyhow::Result<()> {
     };
 
     let installer = SchedulerInstaller(rt.scheduler.as_ref());
-    let mut job = create_job_with_schedule(
-        &rt.repo, &rt.dirs, new, &installer, &rt.runner_path,
-    ).await?;
+    let mut job =
+        create_job_with_schedule(&rt.repo, &rt.dirs, new, &installer, &rt.runner_path).await?;
 
     if args.once {
         job = set_run_once_hook(&rt.repo, &rt.dirs, &job.id, &rt.kronloopctl_path).await?;

@@ -75,7 +75,10 @@ mod tests {
     #[test]
     fn cli_context_kind_str() {
         assert_eq!(
-            AuditContext::Cli { agent: "claude-code".into() }.kind_str(),
+            AuditContext::Cli {
+                agent: "claude-code".into()
+            }
+            .kind_str(),
             "cli"
         );
     }

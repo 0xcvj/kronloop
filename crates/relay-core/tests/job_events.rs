@@ -5,7 +5,9 @@ use relay_core::audit::sink::InMemoryAuditSink;
 #[test]
 fn emit_job_create_records_event() {
     let backing = InMemoryAuditSink::new();
-    let ctx = AuditContext::Cli { agent: "test".into() };
+    let ctx = AuditContext::Cli {
+        agent: "test".into(),
+    };
     job_events::emit_job_create(&backing, "job-id-1", "post-1620", &ctx);
     let events = backing.events();
     assert_eq!(events.len(), 1);
@@ -19,7 +21,9 @@ fn emit_job_create_records_event() {
 #[test]
 fn emit_job_update_records_changed_fields() {
     let backing = InMemoryAuditSink::new();
-    let ctx = AuditContext::Cli { agent: "claude-code".into() };
+    let ctx = AuditContext::Cli {
+        agent: "claude-code".into(),
+    };
     job_events::emit_job_update(&backing, "job-id-2", &["schedule", "enabled"], &ctx);
     let events = backing.events();
     assert_eq!(events.len(), 1);
@@ -33,7 +37,9 @@ fn emit_job_update_records_changed_fields() {
 #[test]
 fn emit_job_enable_records_event() {
     let backing = InMemoryAuditSink::new();
-    let ctx = AuditContext::Cli { agent: "claude-code".into() };
+    let ctx = AuditContext::Cli {
+        agent: "claude-code".into(),
+    };
     job_events::emit_job_enable(&backing, "job-id-3", &ctx);
     let events = backing.events();
     assert_eq!(events.len(), 1);
@@ -46,7 +52,9 @@ fn emit_job_enable_records_event() {
 #[test]
 fn emit_job_disable_records_event() {
     let backing = InMemoryAuditSink::new();
-    let ctx = AuditContext::Cli { agent: "claude-code".into() };
+    let ctx = AuditContext::Cli {
+        agent: "claude-code".into(),
+    };
     job_events::emit_job_disable(&backing, "job-id-4", &ctx);
     let events = backing.events();
     assert_eq!(events.len(), 1);
@@ -58,7 +66,9 @@ fn emit_job_disable_records_event() {
 #[test]
 fn emit_job_delete_records_event() {
     let backing = InMemoryAuditSink::new();
-    let ctx = AuditContext::Cli { agent: "claude-code".into() };
+    let ctx = AuditContext::Cli {
+        agent: "claude-code".into(),
+    };
     job_events::emit_job_delete(&backing, "job-id-5", "old-job", &ctx);
     let events = backing.events();
     assert_eq!(events.len(), 1);

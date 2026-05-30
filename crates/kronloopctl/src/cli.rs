@@ -80,18 +80,25 @@ pub struct JobGet {
 #[derive(Debug, clap::Args)]
 pub struct JobUpdate {
     pub ident: String,
-    #[arg(long)] pub name: Option<String>,
-    #[arg(long)] pub cron: Option<String>,
-    #[arg(long)] pub prompt_file: Option<PathBuf>,
-    #[arg(long)] pub model: Option<String>,
-    #[arg(long)] pub cwd: Option<PathBuf>,
-    #[arg(long)] pub timeout_sec: Option<i64>,
+    #[arg(long)]
+    pub name: Option<String>,
+    #[arg(long)]
+    pub cron: Option<String>,
+    #[arg(long)]
+    pub prompt_file: Option<PathBuf>,
+    #[arg(long)]
+    pub model: Option<String>,
+    #[arg(long)]
+    pub cwd: Option<PathBuf>,
+    #[arg(long)]
+    pub timeout_sec: Option<i64>,
 }
 
 #[derive(Debug, clap::Args)]
 pub struct JobDelete {
     pub ident: String,
-    #[arg(long, short)] pub yes: bool,
+    #[arg(long, short)]
+    pub yes: bool,
 }
 
 #[derive(Debug, clap::Args)]

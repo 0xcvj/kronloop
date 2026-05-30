@@ -10,15 +10,30 @@ pub async fn run(rt: &Runtime, args: JobUpdate, json: bool) -> anyhow::Result<()
     let mut changed: BTreeSet<&'static str> = BTreeSet::new();
     let mut patch = JobPatch::default();
 
-    if let Some(name) = args.name { patch.name = Some(name); changed.insert("name"); }
-    if let Some(cron) = args.cron { patch.cron = Some(cron); changed.insert("cron"); }
+    if let Some(name) = args.name {
+        patch.name = Some(name);
+        changed.insert("name");
+    }
+    if let Some(cron) = args.cron {
+        patch.cron = Some(cron);
+        changed.insert("cron");
+    }
     if let Some(file) = args.prompt_file {
         patch.prompt_body = Some(std::fs::read_to_string(&file)?);
         changed.insert("prompt_body");
     }
-    if let Some(m) = args.model { patch.model = Some(Some(m)); changed.insert("model"); }
-    if let Some(c) = args.cwd { patch.cwd = Some(Some(c.to_string_lossy().into_owned())); changed.insert("cwd"); }
-    if let Some(t) = args.timeout_sec { patch.timeout_sec = Some(t); changed.insert("timeout_sec"); }
+    if let Some(m) = args.model {
+        patch.model = Some(Some(m));
+        changed.insert("model");
+    }
+    if let Some(c) = args.cwd {
+        patch.cwd = Some(Some(c.to_string_lossy().into_owned()));
+        changed.insert("cwd");
+    }
+    if let Some(t) = args.timeout_sec {
+        patch.timeout_sec = Some(t);
+        changed.insert("timeout_sec");
+    }
 
     if changed.is_empty() {
         anyhow::bail!("no fields to update");

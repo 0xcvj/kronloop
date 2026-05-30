@@ -54,7 +54,10 @@ async fn install_failure_rolls_back_db_row() {
 
     assert!(result.is_err(), "expected install to fail");
     assert!(
-        repo.get_job_by_name("rollback-test").await.unwrap().is_none(),
+        repo.get_job_by_name("rollback-test")
+            .await
+            .unwrap()
+            .is_none(),
         "DB row must be rolled back when install fails"
     );
 }

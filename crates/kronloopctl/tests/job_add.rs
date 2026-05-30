@@ -7,16 +7,24 @@ fn job_add_writes_row_and_prints_id() {
     let prompt = td.path().join("p.md");
     std::fs::write(&prompt, "test prompt body").unwrap();
 
-    let assert = Command::cargo_bin("kronloopctl").unwrap()
+    let assert = Command::cargo_bin("kronloopctl")
+        .unwrap()
         .args([
-            "--data-dir", td.path().to_str().unwrap(),
-            "--agent", "test-agent",
+            "--data-dir",
+            td.path().to_str().unwrap(),
+            "--agent",
+            "test-agent",
             "--json",
-            "job", "add",
-            "--name", "test-one",
-            "--cron", "0 * * * *",
-            "--prompt-file", prompt.to_str().unwrap(),
-            "--enabled", "false",
+            "job",
+            "add",
+            "--name",
+            "test-one",
+            "--cron",
+            "0 * * * *",
+            "--prompt-file",
+            prompt.to_str().unwrap(),
+            "--enabled",
+            "false",
         ])
         .assert()
         .success();

@@ -7,15 +7,36 @@ fn job_list_shows_created_jobs() {
     let prompt = td.path().join("p.md");
     std::fs::write(&prompt, "body").unwrap();
 
-    Command::cargo_bin("kronloopctl").unwrap()
-        .args(["--data-dir", td.path().to_str().unwrap(), "job", "add",
-               "--name", "lj-1", "--cron", "0 * * * *",
-               "--prompt-file", prompt.to_str().unwrap(), "--enabled", "false"])
-        .assert().success();
+    Command::cargo_bin("kronloopctl")
+        .unwrap()
+        .args([
+            "--data-dir",
+            td.path().to_str().unwrap(),
+            "job",
+            "add",
+            "--name",
+            "lj-1",
+            "--cron",
+            "0 * * * *",
+            "--prompt-file",
+            prompt.to_str().unwrap(),
+            "--enabled",
+            "false",
+        ])
+        .assert()
+        .success();
 
-    let out = Command::cargo_bin("kronloopctl").unwrap()
-        .args(["--data-dir", td.path().to_str().unwrap(), "--json", "job", "list"])
-        .assert().success();
+    let out = Command::cargo_bin("kronloopctl")
+        .unwrap()
+        .args([
+            "--data-dir",
+            td.path().to_str().unwrap(),
+            "--json",
+            "job",
+            "list",
+        ])
+        .assert()
+        .success();
 
     let stdout = String::from_utf8(out.get_output().stdout.clone()).unwrap();
     let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();

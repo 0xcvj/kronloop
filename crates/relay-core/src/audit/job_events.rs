@@ -2,11 +2,28 @@ use crate::audit::event::{AuditContext, AuditEvent};
 use crate::audit::sink::AuditSink;
 
 pub fn emit_job_create(sink: &dyn AuditSink, job_id: &str, name: &str, ctx: &AuditContext) {
-    emit(sink, "job_create", job_id, ctx, serde_json::json!({ "name": name }));
+    emit(
+        sink,
+        "job_create",
+        job_id,
+        ctx,
+        serde_json::json!({ "name": name }),
+    );
 }
 
-pub fn emit_job_update(sink: &dyn AuditSink, job_id: &str, changed_fields: &[&str], ctx: &AuditContext) {
-    emit(sink, "job_update", job_id, ctx, serde_json::json!({ "fields": changed_fields }));
+pub fn emit_job_update(
+    sink: &dyn AuditSink,
+    job_id: &str,
+    changed_fields: &[&str],
+    ctx: &AuditContext,
+) {
+    emit(
+        sink,
+        "job_update",
+        job_id,
+        ctx,
+        serde_json::json!({ "fields": changed_fields }),
+    );
 }
 
 pub fn emit_job_enable(sink: &dyn AuditSink, job_id: &str, ctx: &AuditContext) {
@@ -18,7 +35,13 @@ pub fn emit_job_disable(sink: &dyn AuditSink, job_id: &str, ctx: &AuditContext) 
 }
 
 pub fn emit_job_delete(sink: &dyn AuditSink, job_id: &str, name: &str, ctx: &AuditContext) {
-    emit(sink, "job_delete", job_id, ctx, serde_json::json!({ "name": name }));
+    emit(
+        sink,
+        "job_delete",
+        job_id,
+        ctx,
+        serde_json::json!({ "name": name }),
+    );
 }
 
 /// Build the `AuditEvent`, layer the cli_agent (when applicable), record it.

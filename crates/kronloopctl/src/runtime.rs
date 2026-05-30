@@ -52,7 +52,15 @@ impl Runtime {
         let ctx = AuditContext::Cli { agent };
         let kronloopctl_path = std::env::current_exe()?;
         let runner_path = resolve_runner_path()?;
-        Ok(Self { repo, dirs, scheduler, audit_sink, ctx, kronloopctl_path, runner_path })
+        Ok(Self {
+            repo,
+            dirs,
+            scheduler,
+            audit_sink,
+            ctx,
+            kronloopctl_path,
+            runner_path,
+        })
     }
 }
 
@@ -67,10 +75,12 @@ fn resolve_runner_path() -> anyhow::Result<PathBuf> {
         }
     }
     // Cargo workspace fallback for `cargo run` / dev builds.
-    let workspace_target = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/debug/relay-run");
+    let workspace_target =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/relay-run");
     if workspace_target.exists() {
         return Ok(workspace_target);
     }
-    anyhow::bail!("cannot locate relay-run binary; install it next to kronloopctl or build the workspace")
+    anyhow::bail!(
+        "cannot locate relay-run binary; install it next to kronloopctl or build the workspace"
+    )
 }
