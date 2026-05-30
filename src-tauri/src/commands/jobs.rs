@@ -91,15 +91,15 @@ pub async fn get_prompt(state: tauri::State<'_, AppState>, id: String) -> Result
 
 #[tauri::command]
 pub async fn create_job(state: tauri::State<'_, AppState>, new: NewJob) -> Result<Job, ApiError> {
-    let job = state.repo.create_job(&state.dirs, new).await?;
-    if job.enabled {
-        state
-            .scheduler
-            .install(&job, &state.runner_path)
-            .map_err(|e| ApiError::Internal {
-                message: e.to_string(),
-            })?;
-    }
+    let installer = crate::state::SchedulerInstaller(state.scheduler.as_ref());
+    let job = relay_core::job_install::create_job_with_schedule(
+        &state.repo,
+        &state.dirs,
+        new,
+        &installer,
+        &state.runner_path,
+    )
+    .await?;
     Ok(job)
 }
 

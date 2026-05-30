@@ -1,10 +1,25 @@
 use relay_core::{
     audit::{AuditSink, AuditingBackend, SqliteAuditSink},
     db::Repo,
+    job_install::JobInstaller,
     paths::Dirs,
     secrets::KeyringBackend,
 };
 use relay_scheduler::SchedulerDriver;
+
+/// Newtype that bridges `relay_scheduler::SchedulerDriver` → `relay_core::JobInstaller`.
+/// Lives here (not in relay-core) to avoid a circular crate dependency.
+pub(crate) struct SchedulerInstaller<'a>(pub &'a dyn SchedulerDriver);
+
+impl JobInstaller for SchedulerInstaller<'_> {
+    fn install(
+        &self,
+        job: &relay_core::job::Job,
+        runner_path: &std::path::Path,
+    ) -> anyhow::Result<()> {
+        self.0.install(job, runner_path)
+    }
+}
 use std::path::PathBuf;
 use std::sync::Arc;
 use uuid::Uuid;

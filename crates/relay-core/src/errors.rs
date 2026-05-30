@@ -28,6 +28,9 @@ pub enum CoreError {
 
     #[error("invalid config: {0}")]
     Config(String),
+
+    #[error("{0}")]
+    Internal(String),
 }
 
 pub type CoreResult<T> = Result<T, CoreError>;

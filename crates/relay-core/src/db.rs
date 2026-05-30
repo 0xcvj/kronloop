@@ -260,6 +260,16 @@ impl Repo {
         self.get_job(id).await
     }
 
+    /// Hard-delete a job row (no soft-delete column toggle). Used by the
+    /// install-failure rollback path. Does not touch the prompt file.
+    pub async fn hard_delete_job(&self, id: &str) -> CoreResult<()> {
+        sqlx::query("DELETE FROM jobs WHERE id = ?1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn soft_delete_job(&self, dirs: &Dirs, id: &str) -> CoreResult<()> {
         let now = chrono::Utc::now().timestamp_millis();
         sqlx::query("UPDATE jobs SET enabled = 0, deleted_at = ?1, updated_at = ?1 WHERE id = ?2")
