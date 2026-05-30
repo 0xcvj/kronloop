@@ -183,6 +183,7 @@ mod tests {
             cron: cron.into(),
             prompt_path: "/p".into(),
             enabled: true,
+            run_once: false,
             model: None,
             cwd: None,
             allowed_tools: None,
