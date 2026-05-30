@@ -1,5 +1,6 @@
 use crate::cli::JobUpdate;
 use crate::commands::resolve::job_by_ident;
+use crate::exit::UsageError;
 use crate::runtime::Runtime;
 use relay_core::audit::job_events;
 use relay_core::job::JobPatch;
@@ -36,7 +37,7 @@ pub async fn run(rt: &Runtime, args: JobUpdate, json: bool) -> anyhow::Result<()
     }
 
     if changed.is_empty() {
-        anyhow::bail!("no fields to update");
+        return Err(anyhow::Error::new(UsageError::new("no fields to update")));
     }
 
     let updated = rt.repo.update_job(&rt.dirs, &j.id, patch).await?;
