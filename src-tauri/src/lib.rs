@@ -38,9 +38,11 @@ pub fn run() {
                 Err(e) => tracing::warn!("startup reconcile failed: {e:?}"),
             }
             let data_dir = state.dirs.data.clone();
+            let db_path = state.dirs.db_path();
             let app_handle = app.handle().clone();
             app.manage(state);
-            events::start_watcher(app_handle, &data_dir);
+            events::start_watcher(app_handle.clone(), &data_dir);
+            events::start_db_watcher(app_handle, &db_path);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

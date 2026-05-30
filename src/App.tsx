@@ -4,6 +4,7 @@ import { useGSAP } from "@gsap/react";
 import gsap from "gsap";
 import { useClaudeBinary } from "@/lib/queries";
 import { useRunEventsInvalidation } from "@/lib/useRunEvents";
+import { useJobsChangedListener } from "@/lib/useJobsChanged";
 import Home from "./routes/Home";
 import Editor from "./routes/Editor";
 import History from "./routes/History";
@@ -16,6 +17,7 @@ export default function App() {
   const mainRef = useRef<HTMLDivElement>(null);
   const { data: claudePath } = useClaudeBinary();
   useRunEventsInvalidation();
+  useJobsChangedListener();
 
   useGSAP(() => {
     gsap.fromTo(
