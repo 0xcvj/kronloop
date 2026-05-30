@@ -16,6 +16,7 @@ pub enum AuditContext {
     UiReveal { session_id: Uuid },
     UiEdit { session_id: Uuid },
     Import { source: String },
+    Cli { agent: String },
     Unknown,
 }
 
@@ -26,6 +27,7 @@ impl AuditContext {
             AuditContext::UiReveal { .. } => "ui_reveal",
             AuditContext::UiEdit { .. } => "ui_edit",
             AuditContext::Import { .. } => "import",
+            AuditContext::Cli { .. } => "cli",
             AuditContext::Unknown => "unknown",
         }
     }
@@ -67,6 +69,14 @@ mod tests {
         assert_eq!(
             AuditContext::Import { source: "x".into() }.kind_str(),
             "import"
+        );
+    }
+
+    #[test]
+    fn cli_context_kind_str() {
+        assert_eq!(
+            AuditContext::Cli { agent: "claude-code".into() }.kind_str(),
+            "cli"
         );
     }
 }
