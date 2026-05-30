@@ -1,6 +1,6 @@
 use crate::state::AppState;
-use relay_core::audit::{AuditContext, AuditEvent, AuditSink};
-use relay_core::job::{Job, JobPatch, NewJob};
+use kronloop_core::audit::{AuditContext, AuditEvent, AuditSink};
+use kronloop_core::job::{Job, JobPatch, NewJob};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -49,9 +49,9 @@ fn emit_allow_list_change_if_changed(
     }
 }
 
-impl From<relay_core::CoreError> for ApiError {
-    fn from(e: relay_core::CoreError) -> Self {
-        use relay_core::CoreError as C;
+impl From<kronloop_core::CoreError> for ApiError {
+    fn from(e: kronloop_core::CoreError) -> Self {
+        use kronloop_core::CoreError as C;
         match e {
             C::Validation { field, message } => ApiError::Validation { field, message },
             C::JobNotFound(n) | C::RunNotFound(n) => ApiError::NotFound { message: n },
@@ -91,15 +91,15 @@ pub async fn get_prompt(state: tauri::State<'_, AppState>, id: String) -> Result
 
 #[tauri::command]
 pub async fn create_job(state: tauri::State<'_, AppState>, new: NewJob) -> Result<Job, ApiError> {
-    let job = state.repo.create_job(&state.dirs, new).await?;
-    if job.enabled {
-        state
-            .scheduler
-            .install(&job, &state.runner_path)
-            .map_err(|e| ApiError::Internal {
-                message: e.to_string(),
-            })?;
-    }
+    let installer = crate::state::SchedulerInstaller(state.scheduler.as_ref());
+    let job = kronloop_core::job_install::create_job_with_schedule(
+        &state.repo,
+        &state.dirs,
+        new,
+        &installer,
+        &state.runner_path,
+    )
+    .await?;
     Ok(job)
 }
 
@@ -150,7 +150,7 @@ pub async fn delete_job(state: tauri::State<'_, AppState>, id: String) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use relay_core::audit::InMemoryAuditSink;
+    use kronloop_core::audit::InMemoryAuditSink;
     use std::sync::Arc;
     use uuid::Uuid;
 

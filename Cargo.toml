@@ -2,17 +2,18 @@
 resolver = "2"
 members = [
     "src-tauri",
-    "crates/relay-core",
-    "crates/relay-scheduler",
-    "crates/relay-run",
+    "crates/kronloop-core",
+    "crates/kronloop-scheduler",
+    "crates/kronloop-run",
+    "crates/kronloopctl",
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
-repository = "https://github.com/0xcvj/relay"
+repository = "https://github.com/0xcvj/kronloop"
 
 [workspace.dependencies]
 anyhow = "1.0"

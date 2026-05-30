@@ -28,7 +28,7 @@
 **Modified files:**
 - `crates/relay-core/src/lib.rs` — add `pub mod audit;`
 - `crates/relay-core/src/secrets.rs` — `SecretBackend` gains `_with_context` methods + default shims
-- `crates/relay-run/src/main.rs` — `inject_secrets` takes `AuditContext`
+- `crates/kronloop-run/src/main.rs` — `inject_secrets` takes `AuditContext`
 - `src-tauri/src/state.rs` — `AppState` gains `audit_sink`, `session_id`; `secrets` becomes `AuditingBackend`
 - `src-tauri/src/commands/secrets.rs` — call sites construct context
 - `src-tauri/src/commands/jobs.rs` — save_job emits `allow_list_change`
@@ -1039,14 +1039,14 @@ git commit -m "feat(audit): AppState wires AuditingBackend + audit_sink + sessio
 
 ---
 
-## Task 8: relay-run inject_secrets takes AuditContext
+## Task 8: kronloop-run inject_secrets takes AuditContext
 
 **Files:**
-- Modify: `crates/relay-run/src/main.rs`
+- Modify: `crates/kronloop-run/src/main.rs`
 
 - [ ] **Step 1: Update the failing test**
 
-Find the existing `inject_secrets` tests around `crates/relay-run/src/main.rs:337`. Replace with:
+Find the existing `inject_secrets` tests around `crates/kronloop-run/src/main.rs:337`. Replace with:
 
 ```rust
 #[test]
@@ -1085,12 +1085,12 @@ fn inject_secrets_skips_missing_keys_without_failing() {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cargo test -p relay-run inject_secrets`
+Run: `cargo test -p kronloop-run inject_secrets`
 Expected: FAIL — `inject_secrets` doesn't take 4 args yet.
 
 - [ ] **Step 3: Update inject_secrets signature**
 
-Modify `crates/relay-run/src/main.rs:216` — change the function signature and body:
+Modify `crates/kronloop-run/src/main.rs:216` — change the function signature and body:
 
 ```rust
 fn inject_secrets(
@@ -1115,7 +1115,7 @@ fn inject_secrets(
 }
 ```
 
-Also update the call site around `crates/relay-run/src/main.rs:168`:
+Also update the call site around `crates/kronloop-run/src/main.rs:168`:
 
 ```rust
 let backend = relay_core::secrets::KeyringBackend::new();
@@ -1130,7 +1130,7 @@ Note: `run.id` — verify the actual field name in the `run` struct around that 
 
 - [ ] **Step 4: Run test**
 
-Run: `cargo test -p relay-run inject_secrets`
+Run: `cargo test -p kronloop-run inject_secrets`
 Expected: PASS.
 
 Run: `cargo check --workspace`
@@ -1139,7 +1139,7 @@ Expected: Clean.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add crates/relay-run/src/main.rs
+git add crates/kronloop-run/src/main.rs
 git commit -m "feat(audit): inject_secrets threads AuditContext::JobRun"
 ```
 
@@ -1748,7 +1748,7 @@ export default function AuditLog() {
         <div className="text-sm text-muted-foreground">Loading…</div>
       ) : events.length === 0 ? (
         <div className="rounded border border-dashed p-8 text-center text-sm text-muted-foreground">
-          No audit events yet. Relay will log secret access here as it happens.
+          No audit events yet. Kronloop will log secret access here as it happens.
         </div>
       ) : (
         <ul className="rounded border bg-card">
@@ -2010,7 +2010,7 @@ Expected: Frontend tests green.
 2. Click reveal → one `get` row with `ui_reveal` context.
 3. Run a job that uses 2 keys → two `get` rows with matching `job_run` context, same `run_id`.
 4. Toggle a key off in a job's allow-list, save → one `allow_list_change` row with the diff in `detail`.
-5. Stop Relay, manually delete a keyring entry via `secret-tool`, run the job → one `get` row with `success=false` and an error message.
+5. Stop Kronloop, manually delete a keyring entry via `secret-tool`, run the job → one `get` row with `success=false` and an error message.
 
 - [ ] **Open follow-ups** (do not implement now; track in a future plan)
 

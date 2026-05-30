@@ -1,0 +1,320 @@
+use sha2::Digest as _;
+use std::process::Command;
+
+fn bin() -> std::path::PathBuf {
+    let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    p.pop();
+    p.pop();
+    p.push("target");
+    p.push(if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    });
+    p.push("kronloop-run");
+    p
+}
+
+fn fixture_fake_claude_dir() -> std::path::PathBuf {
+    let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    p.pop();
+    p.pop();
+    p.push("tests");
+    p.push("fixtures");
+    p.push("fake-claude");
+    p
+}
+
+fn fixture_fake_hook_path() -> std::path::PathBuf {
+    let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    p.pop();
+    p.pop();
+    p.push("tests");
+    p.push("fixtures");
+    p.push("fake-hook");
+    p.push("fake-hook.sh");
+    p
+}
+
+/// Build a directory with a `claude` symlink pointing at the fake-claude fixture
+/// and return a PATH string that includes it plus system bin dirs (so bash, etc.
+/// are findable when shebang scripts run).
+#[cfg(unix)]
+fn make_test_path(tmp: &std::path::Path) -> String {
+    let fake_dir = fixture_fake_claude_dir();
+    let bin_dir = tmp.join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let link = bin_dir.join("claude");
+    if !link.exists() {
+        std::os::unix::fs::symlink(fake_dir.join("fake-claude.sh"), &link).unwrap();
+    }
+    format!("{}:/usr/bin:/bin", bin_dir.display())
+}
+
+fn bootstrap(
+    dir: &std::path::Path,
+    name: &str,
+    cron: &str,
+    prompt: &str,
+    timeout: i64,
+    post_run_hook: Option<&str>,
+    env_json: Option<&str>,
+) {
+    let migrations_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("kronloop-core/migrations");
+    let migration_specs: &[(i64, &str, &str)] = &[
+        (1, "init", "0001_init.sql"),
+        (2, "skip_permissions", "0002_skip_permissions.sql"),
+        (3, "post_run_hook", "0003_post_run_hook.sql"),
+    ];
+
+    let conn = rusqlite::Connection::open(dir.join("kronloop.db")).unwrap();
+
+    // Apply all migrations so the test INSERT can reference all columns.
+    for (_v, _desc, file) in migration_specs {
+        let path = migrations_dir.join(file);
+        let body = std::fs::read_to_string(&path).unwrap();
+        conn.execute_batch(&body).unwrap();
+    }
+
+    // Populate _sqlx_migrations so sqlx doesn't try to re-apply the migrations.
+    // sqlx checksum = SHA-384 of the raw migration file bytes.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS _sqlx_migrations (\
+            version         INTEGER NOT NULL PRIMARY KEY,\
+            description     TEXT NOT NULL,\
+            installed_on    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S','now')),\
+            success         BOOLEAN NOT NULL,\
+            checksum        BLOB NOT NULL,\
+            execution_time  INTEGER NOT NULL\
+        )",
+    )
+    .unwrap();
+    for (v, desc, file) in migration_specs {
+        let bytes = std::fs::read(migrations_dir.join(file)).unwrap();
+        let checksum = sha2::Sha384::digest(&bytes).to_vec();
+        conn.execute(
+            "INSERT OR IGNORE INTO _sqlx_migrations(version, description, success, checksum, execution_time) \
+             VALUES(?1,?2,1,?3,0)",
+            rusqlite::params![*v, *desc, checksum],
+        ).unwrap();
+    }
+
+    std::fs::create_dir_all(dir.join("prompts")).unwrap();
+    std::fs::write(dir.join(format!("prompts/{name}-id.md")), prompt).unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    conn.execute(
+        "INSERT INTO jobs(id,name,cron,prompt_path,enabled,timeout_sec,env,post_run_hook,created_at,updated_at) \
+         VALUES(?1,?2,?3,?4,1,?5,?6,?7,?8,?8)",
+        rusqlite::params![
+            format!("{name}-id"),
+            name,
+            cron,
+            dir.join(format!("prompts/{name}-id.md"))
+                .to_string_lossy()
+                .to_string(),
+            timeout,
+            env_json,
+            post_run_hook,
+            now,
+        ],
+    )
+    .unwrap();
+}
+
+#[test]
+fn job_not_found_exits_2() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = Command::new(bin())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
+        .env("PATH", fixture_fake_claude_dir())
+        .arg("does-not-exist")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn missing_claude_exits_127_and_logs_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    bootstrap(tmp.path(), "job1", "* * * * *", "hi", 60, None, None);
+    let out = Command::new(bin())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
+        .env("PATH", "")
+        .arg("job1")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(127));
+    let logs: Vec<_> = std::fs::read_dir(tmp.path().join("logs"))
+        .unwrap()
+        .collect();
+    assert!(!logs.is_empty());
+    let contents = std::fs::read_to_string(logs[0].as_ref().unwrap().path()).unwrap();
+    assert!(contents.contains("PATH="));
+}
+
+#[test]
+fn happy_path_exits_0_and_writes_log() {
+    let tmp = tempfile::tempdir().unwrap();
+    bootstrap(tmp.path(), "job2", "* * * * *", "hi", 60, None, None);
+    let fake_dir = fixture_fake_claude_dir();
+    let bin_dir = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(fake_dir.join("fake-claude.sh"), bin_dir.join("claude")).unwrap();
+    #[cfg(windows)]
+    std::fs::copy(fake_dir.join("fake-claude.cmd"), bin_dir.join("claude.cmd")).unwrap();
+
+    // Include system dirs so bash is findable when the shebang script runs.
+    let test_path = format!("{}:/usr/bin:/bin", bin_dir.display());
+    let out = Command::new(bin())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
+        .env("PATH", &test_path)
+        .env("FAKE_CLAUDE_STDOUT", "hello from fake")
+        .arg("job2")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let logs: Vec<_> = std::fs::read_dir(tmp.path().join("logs"))
+        .unwrap()
+        .collect();
+    let contents = std::fs::read_to_string(logs[0].as_ref().unwrap().path()).unwrap();
+    assert!(contents.contains("hello from fake"));
+}
+
+#[test]
+fn concurrent_second_run_exits_5() {
+    let tmp = tempfile::tempdir().unwrap();
+    bootstrap(tmp.path(), "job3", "* * * * *", "hi", 60, None, None);
+    let fake_dir = fixture_fake_claude_dir();
+    let bin_dir = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(fake_dir.join("fake-claude.sh"), bin_dir.join("claude")).unwrap();
+    #[cfg(windows)]
+    std::fs::copy(fake_dir.join("fake-claude.cmd"), bin_dir.join("claude.cmd")).unwrap();
+
+    // Include system dirs so bash is findable when the shebang script runs.
+    let test_path = format!("{}:/usr/bin:/bin", bin_dir.display());
+    let first = Command::new(bin())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
+        .env("PATH", &test_path)
+        .env("FAKE_CLAUDE_SLEEP", "2")
+        .arg("job3")
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let second = Command::new(bin())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
+        .env("PATH", &test_path)
+        .arg("job3")
+        .output()
+        .unwrap();
+    assert_eq!(second.status.code(), Some(5));
+    let _ = first.wait_with_output();
+}
+
+#[test]
+fn post_run_hook_fires_with_correct_argv_and_inherits_env() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sink = tmp.path().join("hook-sink.txt");
+    let hook = fixture_fake_hook_path();
+
+    let env_json = serde_json::json!({
+        "NTFY_TOPIC": "test-topic-abc",
+        "FAKE_HOOK_SINK": sink.to_string_lossy(),
+    })
+    .to_string();
+
+    bootstrap(
+        tmp.path(),
+        "hooked",
+        "* * * * *",
+        "noop",
+        60,
+        Some(hook.to_string_lossy().as_ref()),
+        Some(&env_json),
+    );
+
+    let test_path = make_test_path(tmp.path());
+    let out = Command::new(bin())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
+        .env("PATH", &test_path)
+        .env("FAKE_CLAUDE_EXIT", "0")
+        .arg("hooked")
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let body = std::fs::read_to_string(&sink).expect("hook sink not written");
+    assert!(body.contains("name=hooked"), "argv name: {body}");
+    assert!(body.contains("rc=0"), "argv rc: {body}");
+    assert!(
+        body.contains("NTFY_TOPIC=test-topic-abc"),
+        "env inherit: {body}"
+    );
+}
+
+#[test]
+fn post_run_hook_missing_binary_does_not_fail_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    bootstrap(
+        tmp.path(),
+        "missing-hook",
+        "* * * * *",
+        "noop",
+        60,
+        Some("/nonexistent/path/to/hook"),
+        None,
+    );
+
+    let test_path = make_test_path(tmp.path());
+    let out = Command::new(bin())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
+        .env("PATH", &test_path)
+        .env("FAKE_CLAUDE_EXIT", "0")
+        .arg("missing-hook")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+}
+
+#[test]
+fn post_run_hook_timeout_does_not_fail_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let hook = fixture_fake_hook_path();
+    let env_json = serde_json::json!({ "FAKE_HOOK_SLEEP": "60" }).to_string();
+    bootstrap(
+        tmp.path(),
+        "slow-hook",
+        "* * * * *",
+        "noop",
+        60,
+        Some(hook.to_string_lossy().as_ref()),
+        Some(&env_json),
+    );
+
+    let test_path = make_test_path(tmp.path());
+    let start = std::time::Instant::now();
+    let out = Command::new(bin())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
+        .env("PATH", &test_path)
+        .env("FAKE_CLAUDE_EXIT", "0")
+        .arg("slow-hook")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(50),
+        "hook should be killed by HOOK_TIMEOUT+grace, not run to completion. Elapsed: {elapsed:?}"
+    );
+}

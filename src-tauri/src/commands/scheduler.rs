@@ -1,6 +1,6 @@
 use crate::commands::jobs::ApiError;
 use crate::state::AppState;
-use relay_scheduler::InstalledEntry;
+use kronloop_scheduler::InstalledEntry;
 
 #[tauri::command]
 pub async fn install_job(state: tauri::State<'_, AppState>, id: String) -> Result<(), ApiError> {

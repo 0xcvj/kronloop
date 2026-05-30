@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Relay",
-  "version": "0.4.0",
-  "identifier": "app.relay.desktop",
+  "productName": "Kronloop",
+  "version": "0.5.0",
+  "identifier": "app.kronloop.desktop",
   "build": {
     "beforeDevCommand": "pnpm dev:all",
     "devUrl": "http://localhost:1420",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Relay",
+        "title": "Kronloop",
         "width": 800,
         "height": 600
       }
@@ -24,13 +24,13 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "externalBin": ["binaries/relay-run"],
+    "externalBin": ["binaries/kronloop-run"],
     "publisher": "Jacegrnd",
-    "homepage": "https://github.com/0xcvj/relay",
+    "homepage": "https://github.com/0xcvj/kronloop",
     "copyright": "Copyright © 2026 Jacegrnd",
     "category": "Utility",
     "shortDescription": "Schedule Claude Code runs from a desktop app.",
-    "longDescription": "Relay is a cross-platform desktop app that schedules Claude Code runs via your native OS scheduler (cron / launchd / Task Scheduler). Scheduled runs fire even when Relay is closed.",
+    "longDescription": "Kronloop is a cross-platform desktop app that schedules Claude Code runs via your native OS scheduler (systemd / launchd / Task Scheduler). Scheduled runs fire even when Kronloop is closed.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

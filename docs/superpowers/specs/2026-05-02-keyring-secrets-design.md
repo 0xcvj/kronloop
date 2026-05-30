@@ -1,24 +1,24 @@
 ---
-title: Relay secrets via OS keyring with per-job allow-list
+title: Kronloop secrets via OS keyring with per-job allow-list
 date: 2026-05-02
 status: ready
 ---
 
-# Relay secrets via OS keyring
+# Kronloop secrets via OS keyring
 
 ## Problem
 
 Today, jobs that need API tokens (`metrics-daily` for GitHub + Threads,
 `brain-review-weekly` for GitHub) rely on the underlying scripts sourcing
-`~/.config/openclaw/env` directly. Relay's GUI exposes no way to manage
+`~/.config/openclaw/env` directly. Kronloop's GUI exposes no way to manage
 those secrets, and nothing prevents the env file from being readable by
 any process running as the user, accidentally synced to a cloud folder,
-or committed to git. As Relay moves toward a public release, "compromised
+or committed to git. As Kronloop moves toward a public release, "compromised
 API keys via easy-to-read on-disk storage" is the threat we want closed.
 
 ## Goal
 
-Single source of truth for API keys, managed inside Relay, never
+Single source of truth for API keys, managed inside Kronloop, never
 plaintext on disk. Existing jobs continue to work after a one-time
 import.
 
@@ -41,8 +41,8 @@ Defends against:
   shell history, accidental `tee` to a logged file).
 - **Accidental leakage.** Sync folder mistakes, `git add .` in the wrong
   directory, screen-shared editor windows.
-- **Forgotten keys at rest after Relay uninstall.** Today the env file
-  outlives any tooling. With keyring storage, uninstalling Relay leaves
+- **Forgotten keys at rest after Kronloop uninstall.** Today the env file
+  outlives any tooling. With keyring storage, uninstalling Kronloop leaves
   the keys in the OS keyring (separate decision: whether `Prepare for
   uninstall` should also clear keyring entries — see Open Questions).
 
@@ -144,7 +144,7 @@ Selected secrets are injected as environment variables when this job runs.
 
 ### Runtime injection
 
-In `crates/relay-run/src/main.rs` (or `spawn.rs`):
+In `crates/kronloop-run/src/main.rs` (or `spawn.rs`):
 
 ```rust
 let mut env: BTreeMap<String, String> = BTreeMap::new();
@@ -161,14 +161,14 @@ for key_name in &job.secret_keys {
 }
 ```
 
-The post-run hook (`notify-cron`) is spawned by `relay-run` as a child
+The post-run hook (`notify-cron`) is spawned by `kronloop-run` as a child
 process and inherits this env automatically — no extra plumbing.
 
 ### Migration of existing setup
 
 One-time, user-initiated:
 
-1. Open Relay → Settings → Secrets → click **Import from env file**.
+1. Open Kronloop → Settings → Secrets → click **Import from env file**.
 2. File picker defaults to `~/.config/openclaw/env`. Confirm.
 3. Toast: "Imported N secrets from `<path>`."
 4. Open each API-using job (`metrics-daily`, `brain-review-weekly`),
@@ -192,9 +192,9 @@ Both are explicit user actions.
   secret but didn't untick the job): same path — logged WARN, run
   proceeds without it.
 - **`known_secret_keys` and keyring drift** (someone deletes a keyring
-  entry via `secret-tool` outside Relay): Settings shows the name with
+  entry via `secret-tool` outside Kronloop): Settings shows the name with
   a "Missing in keyring" badge. Add or Delete restores consistency.
-- **Schema migration fails** on existing v4 DB: Relay's migration runner
+- **Schema migration fails** on existing v4 DB: Kronloop's migration runner
   applies migrations in a transaction; a failure leaves the DB at v4.
   User sees the error in app logs; secrets feature is unavailable until
   the migration is fixed and re-applied. No data loss.
@@ -203,7 +203,7 @@ Both are explicit user actions.
 
 - Encrypted-file fallback (the option C from brainstorming). Reasoning:
   re-implements what the OS already provides; adds passphrase UX; new
-  attack surface in Relay's own crypto code.
+  attack surface in Kronloop's own crypto code.
 - Per-key TTL or rotation reminders.
 - Hardware-backed keys (TPM, Secure Enclave) — `keyring` crate uses OS
   defaults; user can configure their OS keyring backend separately.
@@ -212,14 +212,14 @@ Both are explicit user actions.
 ## Open questions (defer to plan or implementation)
 
 - Should `Prepare for uninstall` also clear keyring entries? Default
-  guess: **no** — uninstalling Relay shouldn't lose the user's API
+  guess: **no** — uninstalling Kronloop shouldn't lose the user's API
   keys; they may reinstall or use them elsewhere. Add a separate
-  "Delete all Relay secrets from keyring" button in Settings if
+  "Delete all Kronloop secrets from keyring" button in Settings if
   someone explicitly wants it.
 - macOS / Windows packaging implications of the `keyring` crate (link
   flags, code signing entitlements). Probably free; verify during
   implementation.
-- What's the right `service` string when multiple Relay versions or
+- What's the right `service` string when multiple Kronloop versions or
   staging builds coexist on one machine (`relay-secrets` vs
   `relay-secrets-dev`)? For now: single string, treat staging as
   user's responsibility.

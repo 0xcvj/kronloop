@@ -1,5 +1,5 @@
 [package]
-name = "relay"
+name = "kronloop"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,7 +10,7 @@ authors = ["Jacegrnd"]
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [lib]
-name = "relay"
+name = "kronloop"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -21,8 +21,8 @@ tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-shell = "2"
-relay-core = { path = "../crates/relay-core" }
-relay-scheduler = { path = "../crates/relay-scheduler" }
+kronloop-core = { path = "../crates/kronloop-core" }
+kronloop-scheduler = { path = "../crates/kronloop-scheduler" }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

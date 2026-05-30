@@ -1,0 +1,67 @@
+use crate::cli::JobAdd;
+use crate::runtime::{Runtime, SchedulerInstaller};
+use kronloop_core::audit::job_events;
+use kronloop_core::job::NewJob;
+use kronloop_core::job_install::{create_job_with_schedule, set_run_once_hook};
+use std::io::Read;
+
+pub async fn run(rt: &Runtime, args: JobAdd, json: bool) -> anyhow::Result<()> {
+    let prompt_body = read_prompt(&args.prompt_file)?;
+    let new = NewJob {
+        name: args.name.clone(),
+        cron: args.cron.clone(),
+        prompt_body,
+        enabled: args.enabled,
+        run_once: args.once,
+        model: args.model,
+        cwd: args.cwd.map(|p| p.to_string_lossy().into_owned()),
+        allowed_tools: if args.allowed_tool.is_empty() {
+            None
+        } else {
+            Some(args.allowed_tool)
+        },
+        mcp: None,
+        env: None,
+        timeout_sec: args.timeout_sec,
+        dangerously_skip_permissions: false,
+        post_run_hook: None,
+        secret_keys: vec![],
+    };
+
+    let installer = SchedulerInstaller(rt.scheduler.as_ref());
+    let mut job =
+        create_job_with_schedule(&rt.repo, &rt.dirs, new, &installer, &rt.runner_path).await?;
+
+    if args.once {
+        job = set_run_once_hook(&rt.repo, &rt.dirs, &job.id, &rt.kronloopctl_path).await?;
+    }
+
+    job_events::emit_job_create(&*rt.audit_sink, &job.id, &job.name, &rt.ctx);
+
+    if json {
+        let v = serde_json::json!({
+            "id": job.id,
+            "name": job.name,
+            "cron": job.cron,
+            "enabled": job.enabled,
+            "run_once": job.run_once,
+        });
+        println!("{}", serde_json::to_string(&v)?);
+    } else {
+        println!(
+            "created job {} ({}) cron=\"{}\" enabled={} run_once={}",
+            job.id, job.name, job.cron, job.enabled, job.run_once,
+        );
+    }
+    Ok(())
+}
+
+fn read_prompt(path: &std::path::Path) -> anyhow::Result<String> {
+    if path.as_os_str() == "-" {
+        let mut buf = String::new();
+        std::io::stdin().read_to_string(&mut buf)?;
+        Ok(buf)
+    } else {
+        Ok(std::fs::read_to_string(path)?)
+    }
+}

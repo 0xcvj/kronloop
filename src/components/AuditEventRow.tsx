@@ -19,6 +19,8 @@ export function AuditEventRow({ event }: { event: AuditEvent }) {
   const contextSummary =
     event.context_kind === "job_run"
       ? `job: ${event.job_id ?? "?"} · run: ${event.run_id?.slice(0, 6) ?? "?"}`
+      : event.context_kind === "cli"
+      ? `cli · agent: ${(() => { try { return JSON.parse(event.detail ?? "")?.cli_agent ?? "unknown"; } catch { return "unknown"; } })()}`
       : event.context_kind.replace(/_/g, " ");
 
   return (

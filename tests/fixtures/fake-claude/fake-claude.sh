@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A configurable stand-in for `claude -p` used by relay-run integration tests.
+# A configurable stand-in for `claude -p` used by kronloop-run integration tests.
 #
 # Env vars:
 #   FAKE_CLAUDE_STDOUT: string printed to stdout

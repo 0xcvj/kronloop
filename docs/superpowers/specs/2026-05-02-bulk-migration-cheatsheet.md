@@ -1,5 +1,5 @@
 ---
-title: Bulk cron-to-Relay migration cheat-sheet (v0.2-aware)
+title: Bulk cron-to-Kronloop migration cheat-sheet (v0.2-aware)
 date: 2026-05-02
 status: ready
 supersedes: portions of 2026-04-26-cron-migration-runbook.md and 2026-04-26-cron-migration-data-sheet.md
@@ -21,11 +21,11 @@ updated verification checklist, and a recommended migration order.
 # Rollback target
 crontab -l > "/home/jace/Obsidian/obsidian-brain/9 - Operations/crontab.pre-relay-migration.bak.txt"
 
-# Confirm Relay version + reconcile is live
+# Confirm Kronloop version + reconcile is live
 relay --version  # should print 0.2.0 once .deb is rebuilt from current main
 ```
 
-Open Relay → Settings → confirm Claude binary detected at `/home/jace/.local/bin/claude`.
+Open Kronloop → Settings → confirm Claude binary detected at `/home/jace/.local/bin/claude`.
 
 ## Common values for every job
 
@@ -37,7 +37,7 @@ Open Relay → Settings → confirm Claude binary detected at `/home/jace/.local
 
 ## Per-job procedure (replaces runbook §Phase 1 step 6 onward)
 
-1. Relay → New Job. Fill name + cron + env from the job's section below. Paste the prompt body verbatim.
+1. Kronloop → New Job. Fill name + cron + env from the job's section below. Paste the prompt body verbatim.
 2. Save.
 3. **Verify install** (replaces the old crontab grep):
    ```bash
@@ -45,8 +45,8 @@ Open Relay → Settings → confirm Claude binary detected at `/home/jace/.local
    ls ~/.config/systemd/user/ | grep <name>
    ```
    Expect one `.timer` + one `.service` file, and a row in `list-timers` with the next-fire time matching the cron.
-4. Click **Run now** in Relay.
-5. Verify: phone ntfy `OK <name> / rc=0 / ✅`, Relay UI shows the run with rc=0, log content looks correct.
+4. Click **Run now** in Kronloop.
+5. Verify: phone ntfy `OK <name> / rc=0 / ✅`, Kronloop UI shows the run with rc=0, log content looks correct.
 6. Comment out the legacy line for this job in `crontab -e`.
 7. Wait for next scheduled fire to validate the timer end-to-end (or fast-forward by editing cron to ~2 min ahead, save, then restore).
 8. Move to next job.
@@ -72,13 +72,13 @@ Group C (lower frequency, harder to validate live):
 10. **brain-review-monthly**
 11. **brain-review-quarterly**
 
-Tip: don't migrate all of Group B in one session — Notion auth path failures look identical to Relay regressions. Migrate one, wait for the next real fire, confirm Notion side-effect, then move on.
+Tip: don't migrate all of Group B in one session — Notion auth path failures look identical to Kronloop regressions. Migrate one, wait for the next real fire, confirm Notion side-effect, then move on.
 
 ---
 
 ## Job paste-ready bodies
 
-Each section below is exactly what to type/paste in Relay's New Job form.
+Each section below is exactly what to type/paste in Kronloop's New Job form.
 
 ### Job 1 — `inbox-nightly`
 - **cron**: `0 22 * * *`
@@ -169,20 +169,20 @@ Reminder: it's Friday, time for your Weekly OS review with Marley. Open /home/ja
 
 `fetch-metrics.py` now invokes `fetch-post-insights.py` as its final step
 (see `refresh_threads_leaderboard()` near the bottom of the script). The
-`metrics-daily` Relay job at 11:00 produces both the snapshot and a fresh
+`metrics-daily` Kronloop job at 11:00 produces both the snapshot and a fresh
 `THREADS-LEADERBOARD.md`; `daily-threads` was bumped to 11:15 so its
 STEP 0 read picks up the fresh data. No separate scheduler needed.
 
 The three options below are kept for context.
 
-### Option A — Relay job (consistent with the other 12)
+### Option A — Kronloop job (consistent with the other 12)
 - **cron**: `30 9 * * *` (15 min before daily-threads)
 - **env**: `NTFY_TOPIC`, `THREADS_ACCESS_TOKEN`, `THREADS_USER_ID`
 - **prompt**:
   ```
   [EXECUTE NOW] Run `python3 /home/jace/Obsidian/obsidian-brain/.inbox/scripts/fetch-post-insights.py` and reply with one line: "wrote THREADS-LEADERBOARD.md" or the error.
   ```
-- **Tradeoff**: spins up Claude (~5–10 s + tokens) to wrap a 2-second python call. Wasteful but keeps everything inside Relay.
+- **Tradeoff**: spins up Claude (~5–10 s + tokens) to wrap a 2-second python call. Wasteful but keeps everything inside Kronloop.
 
 ### Option B — Standalone systemd timer (cleanest, no Claude tax) ★ recommended fallback
 - Plain user systemd timer firing the python directly. Zero Claude overhead.
@@ -208,7 +208,7 @@ The three options below are kept for context.
   WantedBy=timers.target
   ```
 - Then: `systemctl --user enable --now threads-leaderboard.timer`
-- **Tradeoff**: ops surface split (some jobs in Relay, this one not). But it's the right primitive for a 2-second python script.
+- **Tradeoff**: ops surface split (some jobs in Kronloop, this one not). But it's the right primitive for a 2-second python script.
 
 ### Option C — Inline into daily-threads ★ recommended primary
 - Add a new STEP -1 to `~/.claude/cron/prompts/daily-threads.md`:
