@@ -1,5 +1,6 @@
 pub mod decorator;
 pub mod event;
+pub mod job_events;
 pub mod sink;
 
 pub use decorator::AuditingBackend;
