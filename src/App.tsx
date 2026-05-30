@@ -37,11 +37,11 @@ export default function App() {
       )}
       <div className="flex-1 grid grid-cols-[240px_1fr]">
         <aside className="border-r bg-muted/30 p-6 flex flex-col gap-1">
-          <Link to="/" className="mb-8 inline-block">
+          <Link to="/" className="mb-8 -mx-2 inline-block">
             <img
               src={kronloopWordmark}
               alt="Kronloop"
-              className="h-10 w-auto select-none"
+              className="h-24 w-auto select-none"
               draggable={false}
             />
           </Link>
