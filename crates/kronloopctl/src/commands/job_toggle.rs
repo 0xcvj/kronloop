@@ -7,6 +7,7 @@ use relay_core::job::JobPatch;
 pub async fn enable(rt: &Runtime, args: JobToggle) -> anyhow::Result<()> {
     let j = job_by_ident(&rt.repo, &args.ident).await?;
     if j.enabled {
+        job_events::emit_job_enable(&*rt.audit_sink, &j.id, &rt.ctx);
         println!("job {} already enabled", j.id);
         return Ok(());
     }
