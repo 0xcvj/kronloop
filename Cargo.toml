@@ -5,6 +5,7 @@ members = [
     "crates/relay-core",
     "crates/relay-scheduler",
     "crates/relay-run",
+    "crates/kronloopctl",
 ]
 
 [workspace.package]
