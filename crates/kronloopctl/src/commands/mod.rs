@@ -1,4 +1,5 @@
 pub mod job_add;
+pub mod job_get;
 pub mod job_list;
 pub mod job_toggle;
 pub mod resolve;
@@ -12,7 +13,7 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
         Cmd::Job { action } => match action {
             JobCmd::Add(a)     => job_add::run(&rt, a, json).await,
             JobCmd::List(a)    => job_list::run(&rt, a, json).await,
-            JobCmd::Get(_)     => anyhow::bail!("not implemented yet"),
+            JobCmd::Get(a)     => job_get::run(&rt, a, json).await,
             JobCmd::Update(_)  => anyhow::bail!("not implemented yet"),
             JobCmd::Delete(_)  => anyhow::bail!("not implemented yet"),
             JobCmd::Enable(a)  => job_toggle::enable(&rt, a).await,
