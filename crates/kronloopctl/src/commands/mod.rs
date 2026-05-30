@@ -2,6 +2,7 @@ pub mod job_add;
 pub mod job_delete;
 pub mod job_get;
 pub mod job_list;
+pub mod job_run_now;
 pub mod job_toggle;
 pub mod job_update;
 pub mod resolve;
@@ -20,7 +21,7 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
             JobCmd::Delete(a)  => job_delete::run(&rt, a).await,
             JobCmd::Enable(a)  => job_toggle::enable(&rt, a).await,
             JobCmd::Disable(a) => job_toggle::disable(&rt, a).await,
-            JobCmd::RunNow(_)  => anyhow::bail!("not implemented yet"),
+            JobCmd::RunNow(a)  => job_run_now::run(&rt, a).await,
         }
     }
 }
