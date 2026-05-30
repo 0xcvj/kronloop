@@ -1,4 +1,6 @@
 pub mod job_add;
+pub mod job_toggle;
+pub mod resolve;
 
 use crate::cli::{Cli, Cmd, JobCmd};
 
@@ -12,8 +14,8 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
             JobCmd::Get(_)     => anyhow::bail!("not implemented yet"),
             JobCmd::Update(_)  => anyhow::bail!("not implemented yet"),
             JobCmd::Delete(_)  => anyhow::bail!("not implemented yet"),
-            JobCmd::Enable(_)  => anyhow::bail!("not implemented yet"),
-            JobCmd::Disable(_) => anyhow::bail!("not implemented yet"),
+            JobCmd::Enable(a)  => job_toggle::enable(&rt, a).await,
+            JobCmd::Disable(a) => job_toggle::disable(&rt, a).await,
             JobCmd::RunNow(_)  => anyhow::bail!("not implemented yet"),
         }
     }
