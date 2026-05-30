@@ -1,3 +1,10 @@
+// The run_once post-run-hook script is a bash artifact invoked by relay-run
+// (Unix-only) after a job fires. The mechanism is not used on Windows: the
+// Task Scheduler driver has no post-run-hook path, and `bash -n` isn't
+// available in stock Windows CI runners (WSL is not installed). Gating the
+// whole suite to unix keeps the test honest about what it covers.
+#![cfg(unix)]
+
 use kronloop_core::db::Repo;
 use kronloop_core::job::NewJob;
 use kronloop_core::job_install::set_run_once_hook;
