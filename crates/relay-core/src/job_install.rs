@@ -54,8 +54,6 @@ pub async fn set_run_once_hook(
     job_id: &str,
     kronloopctl_path: &Path,
 ) -> CoreResult<Job> {
-    use std::os::unix::fs::PermissionsExt;
-
     let hooks_dir = dirs.data.join("hooks");
     std::fs::create_dir_all(&hooks_dir)
         .map_err(|e| CoreError::Internal(format!("create hooks dir: {e}")))?;
@@ -79,12 +77,20 @@ pub async fn set_run_once_hook(
     );
     std::fs::write(&script_path, &script)
         .map_err(|e| CoreError::Internal(format!("write hook script: {e}")))?;
-    let mut perm = std::fs::metadata(&script_path)
-        .map_err(|e| CoreError::Internal(format!("stat hook script: {e}")))?
-        .permissions();
-    perm.set_mode(0o755);
-    std::fs::set_permissions(&script_path, perm)
-        .map_err(|e| CoreError::Internal(format!("chmod hook script: {e}")))?;
+
+    // Mark the wrapper script executable. POSIX-only: on Windows the script
+    // is generated for completeness (e.g. WSL-driven runs) but there's no
+    // exec-bit concept, so we skip the chmod.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perm = std::fs::metadata(&script_path)
+            .map_err(|e| CoreError::Internal(format!("stat hook script: {e}")))?
+            .permissions();
+        perm.set_mode(0o755);
+        std::fs::set_permissions(&script_path, perm)
+            .map_err(|e| CoreError::Internal(format!("chmod hook script: {e}")))?;
+    }
 
     let patch = JobPatch {
         post_run_hook: Some(Some(script_path.to_string_lossy().into_owned())),
