@@ -152,7 +152,7 @@ impl Repo {
              CAST(dangerously_skip_permissions AS BOOLEAN) AS dangerously_skip_permissions, \
              post_run_hook, secret_keys, \
              CAST(run_once AS BOOLEAN) AS run_once, \
-             deleted_at, created_at, updated_at FROM jobs WHERE id = ?1",
+             deleted_at, created_at, updated_at FROM jobs WHERE id = ?1 AND deleted_at IS NULL",
         )
         .bind(id)
         .fetch_optional(&self.pool)
