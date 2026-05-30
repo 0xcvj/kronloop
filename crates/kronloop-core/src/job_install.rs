@@ -4,9 +4,9 @@ use crate::job::{Job, JobPatch, NewJob};
 use crate::paths::Dirs;
 use std::path::Path;
 
-/// Minimal installer interface that mirrors `relay_scheduler::SchedulerDriver::install`.
-/// Defined here (rather than re-using `relay_scheduler`) to avoid a circular
-/// crate dependency (relay-scheduler already depends on relay-core).
+/// Minimal installer interface that mirrors `kronloop_scheduler::SchedulerDriver::install`.
+/// Defined here (rather than re-using `kronloop_scheduler`) to avoid a circular
+/// crate dependency (kronloop-scheduler already depends on kronloop-core).
 ///
 /// The Tauri crate bridges the two via the blanket impl in `src-tauri/src/state.rs`.
 pub trait JobInstaller: Send + Sync {
@@ -43,7 +43,7 @@ pub async fn create_job_with_schedule(
 /// set the job's `post_run_hook` to its path. The wrapper invokes
 /// `kronloopctl --data-dir <data_dir> job disable <id>`.
 ///
-/// We need a wrapper because `post_run_hook` is an executable path (relay-run
+/// We need a wrapper because `post_run_hook` is an executable path (kronloop-run
 /// calls it with positional args), not a shell command line.
 ///
 /// Idempotent: overwrites the script and the DB row's `post_run_hook` if either

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stand-in for a post-run hook used by relay-run integration tests.
+# Stand-in for a post-run hook used by kronloop-run integration tests.
 #
 # Args (positional):
 #   $1 = job name

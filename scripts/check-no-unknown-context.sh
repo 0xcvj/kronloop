@@ -11,8 +11,8 @@ import os
 from pathlib import Path
 
 WHITELISTED_FILES = {
-    'crates/relay-core/src/secrets.rs',
-    'crates/relay-core/src/audit/event.rs',
+    'crates/kronloop-core/src/secrets.rs',
+    'crates/kronloop-core/src/audit/event.rs',
 }
 
 violations = []

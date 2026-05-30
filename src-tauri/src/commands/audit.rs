@@ -99,7 +99,7 @@ pub async fn list_audit_events(
         .collect())
 }
 
-use relay_core::audit::{AuditEvent, AuditResult, AuditSink};
+use kronloop_core::audit::{AuditEvent, AuditResult, AuditSink};
 use std::sync::Arc;
 use tauri::Emitter;
 
@@ -125,8 +125,8 @@ impl AuditSink for EmittingAuditSink {
 
 #[cfg(test)]
 mod tests {
-    use relay_core::audit::{AuditContext, AuditEvent, AuditSink, SqliteAuditSink};
-    use relay_core::db::Repo;
+    use kronloop_core::audit::{AuditContext, AuditEvent, AuditSink, SqliteAuditSink};
+    use kronloop_core::db::Repo;
 
     // EmittingAuditSink test: we can't easily construct an AppHandle in unit
     // tests, so the test below verifies the forwarding-to-inner contract via
@@ -134,7 +134,7 @@ mod tests {
     // smoke (Task 13 React page).
     #[test]
     fn emitting_sink_forwards_to_inner_when_emit_unavailable() {
-        use relay_core::audit::{AuditContext, AuditEvent, AuditSink, InMemoryAuditSink};
+        use kronloop_core::audit::{AuditContext, AuditEvent, AuditSink, InMemoryAuditSink};
         use std::sync::Arc;
 
         // We can't construct a real AppHandle in a unit test. Instead, test the

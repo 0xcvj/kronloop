@@ -9,7 +9,7 @@
 //! Clap's own argparse errors already exit 64 by default; this module only
 //! handles errors that bubble up through `anyhow::Result`.
 
-use relay_core::CoreError;
+use kronloop_core::CoreError;
 
 pub const EX_USAGE: i32 = 64;
 pub const EX_RUNTIME: i32 = 2;

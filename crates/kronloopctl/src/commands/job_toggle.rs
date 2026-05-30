@@ -1,8 +1,8 @@
 use crate::cli::JobToggle;
 use crate::commands::resolve::job_by_ident;
 use crate::runtime::Runtime;
-use relay_core::audit::job_events;
-use relay_core::job::JobPatch;
+use kronloop_core::audit::job_events;
+use kronloop_core::job::JobPatch;
 
 pub async fn enable(rt: &Runtime, args: JobToggle) -> anyhow::Result<()> {
     let j = job_by_ident(&rt.repo, &args.ident).await?;

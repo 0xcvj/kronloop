@@ -1,7 +1,7 @@
-use relay_core::db::Repo;
-use relay_core::job::NewJob;
-use relay_core::job_install::set_run_once_hook;
-use relay_core::paths::Dirs;
+use kronloop_core::db::Repo;
+use kronloop_core::job::NewJob;
+use kronloop_core::job_install::set_run_once_hook;
+use kronloop_core::paths::Dirs;
 use std::path::PathBuf;
 use tempfile::tempdir;
 

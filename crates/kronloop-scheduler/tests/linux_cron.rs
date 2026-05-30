@@ -2,8 +2,8 @@
 
 #![cfg(target_os = "linux")]
 
-use relay_core::job::Job;
-use relay_scheduler::{CronDriver, RealCommandRunner, SchedulerDriver};
+use kronloop_core::job::Job;
+use kronloop_scheduler::{CronDriver, RealCommandRunner, SchedulerDriver};
 use std::path::Path;
 
 fn sample(id: &str, name: &str) -> Job {

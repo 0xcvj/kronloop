@@ -1,6 +1,6 @@
 use crate::driver::{CommandRunner, InstalledEntry, SchedulerDriver};
 use anyhow::{bail, Result};
-use relay_core::job::Job;
+use kronloop_core::job::Job;
 use std::path::Path;
 
 pub struct TaskSchedulerDriver<R: CommandRunner> {
@@ -14,7 +14,7 @@ impl<R: CommandRunner> TaskSchedulerDriver<R> {
 }
 
 fn task_name(uuid: &str) -> String {
-    format!("Relay\\{uuid}")
+    format!("Kronloop\\{uuid}")
 }
 
 /// Turn `minute hour dom mon dow` into `schtasks` triggers. We support:
@@ -133,7 +133,7 @@ impl<R: CommandRunner> SchedulerDriver for TaskSchedulerDriver<R> {
     fn list(&self) -> Result<Vec<InstalledEntry>> {
         let out = self.runner.run(
             "schtasks.exe",
-            &["/Query", "/FO", "CSV", "/V", "/TN", "Relay\\"],
+            &["/Query", "/FO", "CSV", "/V", "/TN", "Kronloop\\"],
             None,
         )?;
         let mut entries = vec![];
@@ -141,7 +141,7 @@ impl<R: CommandRunner> SchedulerDriver for TaskSchedulerDriver<R> {
             // Column 0 is TaskName, e.g. `\Relay\abc-123`
             let cols: Vec<&str> = line.split("\",\"").map(|s| s.trim_matches('"')).collect();
             if let Some(tn) = cols.first() {
-                if let Some(uuid) = tn.strip_prefix("\\Relay\\") {
+                if let Some(uuid) = tn.strip_prefix("\\Kronloop\\") {
                     entries.push(InstalledEntry {
                         job_uuid: uuid.to_string(),
                         name: String::new(),
@@ -250,17 +250,17 @@ mod tests {
         });
         let job = sample("abc-123", "nightly", "30 9 * * *");
         driver
-            .install(&job, Path::new("C:/tools/relay-run.exe"))
+            .install(&job, Path::new("C:/tools/kronloop-run.exe"))
             .unwrap();
         let c = calls.lock().unwrap();
         assert!(c[0].contains(&"/Delete".to_string()));
         assert!(c[1].contains(&"/Create".to_string()));
-        assert!(c[1].iter().any(|s| s.contains("Relay\\abc-123")));
+        assert!(c[1].iter().any(|s| s.contains("Kronloop\\abc-123")));
     }
 
     #[test]
     fn list_parses_query_csv() {
-        let csv = "\"TaskName\",\"Next Run Time\",\"Status\"\r\n\"\\Relay\\abc-123\",\"N/A\",\"Ready\"\r\n";
+        let csv = "\"TaskName\",\"Next Run Time\",\"Status\"\r\n\"\\Kronloop\\abc-123\",\"N/A\",\"Ready\"\r\n";
         let driver = TaskSchedulerDriver::new(MockRunner {
             calls: Arc::new(Mutex::new(vec![])),
             query_out: csv.into(),

@@ -33,7 +33,7 @@ pub fn start_watcher(app: AppHandle, data_dir: &Path) {
 pub fn start_db_watcher(app: AppHandle, db_path: &Path) {
     let (tx, rx) = channel::<notify::Result<Event>>();
     // Watch the DB file's PARENT directory (not the file itself) — SQLite WAL
-    // mode writes to relay.db-wal and relay.db-shm, and rename-on-write can
+    // mode writes to kronloop.db-wal and kronloop.db-shm, and rename-on-write can
     // confuse watchers attached directly to the file inode.
     let parent = match db_path.parent() {
         Some(p) => p.to_path_buf(),
@@ -65,7 +65,7 @@ pub fn start_db_watcher(app: AppHandle, db_path: &Path) {
             if !matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_)) {
                 continue;
             }
-            // Only react when the event touched relay.db (or its WAL/SHM siblings).
+            // Only react when the event touched kronloop.db (or its WAL/SHM siblings).
             let touched_db = event
                 .paths
                 .iter()
@@ -73,7 +73,7 @@ pub fn start_db_watcher(app: AppHandle, db_path: &Path) {
                     (Some(want), Some(got)) => {
                         let got = got.to_string_lossy();
                         let want = want.to_string_lossy();
-                        got == want || got.starts_with(&*want) // matches relay.db, relay.db-wal, relay.db-shm
+                        got == want || got.starts_with(&*want) // matches kronloop.db, kronloop.db-wal, kronloop.db-shm
                     }
                     _ => false,
                 });

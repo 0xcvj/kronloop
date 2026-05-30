@@ -1,6 +1,6 @@
 use crate::driver::{CommandRunner, InstalledEntry, SchedulerDriver};
 use anyhow::{anyhow, bail, Context, Result};
-use relay_core::job::Job;
+use kronloop_core::job::Job;
 use std::path::{Path, PathBuf};
 
 pub struct LaunchdDriver<R: CommandRunner> {
@@ -70,7 +70,7 @@ fn build_plist(job: &Job, runner_path: &Path) -> plist::Value {
     );
     let mut env = plist::Dictionary::new();
     env.insert(
-        "RELAY_RUN_TRIGGER".into(),
+        "KRONLOOP_RUN_TRIGGER".into(),
         Value::String("scheduled".into()),
     );
     dict.insert("EnvironmentVariables".into(), Value::Dictionary(env));
@@ -229,12 +229,12 @@ mod tests {
         );
         let job = sample("abc-123", "nightly", "47 9 * * *");
         driver
-            .install(&job, Path::new("/usr/local/bin/relay-run"))
+            .install(&job, Path::new("/usr/local/bin/kronloop-run"))
             .unwrap();
         let plist_path = tmp.path().join("app.relay.abc-123.plist");
         assert!(plist_path.exists());
         let contents = std::fs::read_to_string(&plist_path).unwrap();
-        assert!(contents.contains("<string>/usr/local/bin/relay-run</string>"));
+        assert!(contents.contains("<string>/usr/local/bin/kronloop-run</string>"));
         assert!(contents.contains("<string>nightly</string>"));
         assert!(contents.contains("<integer>47</integer>"));
         let c = calls.lock().unwrap();

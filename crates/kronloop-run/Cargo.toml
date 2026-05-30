@@ -1,19 +1,19 @@
 [package]
-name = "relay-run"
+name = "kronloop-run"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "relay-run"
+name = "kronloop-run"
 path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
 fs2 = "0.4"
 chrono.workspace = true
-relay-core = { path = "../relay-core" }
+kronloop-core = { path = "../kronloop-core" }
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

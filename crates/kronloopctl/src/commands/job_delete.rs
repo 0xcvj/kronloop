@@ -2,7 +2,7 @@ use crate::cli::JobDelete;
 use crate::commands::resolve::job_by_ident;
 use crate::exit::UsageError;
 use crate::runtime::Runtime;
-use relay_core::audit::job_events;
+use kronloop_core::audit::job_events;
 
 pub async fn run(rt: &Runtime, args: JobDelete) -> anyhow::Result<()> {
     if !args.yes {

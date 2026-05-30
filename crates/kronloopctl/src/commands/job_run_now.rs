@@ -1,7 +1,7 @@
 use crate::cli::JobRunNow;
 use crate::commands::resolve::job_by_ident;
 use crate::runtime::Runtime;
-use relay_core::audit::job_events;
+use kronloop_core::audit::job_events;
 use std::process::{Command, Stdio};
 
 pub async fn run(rt: &Runtime, args: JobRunNow) -> anyhow::Result<()> {
@@ -13,7 +13,7 @@ pub async fn run(rt: &Runtime, args: JobRunNow) -> anyhow::Result<()> {
         .stderr(Stdio::inherit())
         .status()?;
     if !status.success() {
-        anyhow::bail!("relay-run exited with {}", status);
+        anyhow::bail!("kronloop-run exited with {}", status);
     }
     Ok(())
 }

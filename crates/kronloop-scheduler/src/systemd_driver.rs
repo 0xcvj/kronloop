@@ -1,7 +1,7 @@
 use crate::driver::{CommandRunner, InstalledEntry, SchedulerDriver};
 use crate::schedule_translate::{cron_to_oncalendar, slug_for};
 use anyhow::{bail, Context, Result};
-use relay_core::job::Job;
+use kronloop_core::job::Job;
 use std::path::{Path, PathBuf};
 
 pub struct SystemdDriver<R: CommandRunner> {
@@ -15,7 +15,7 @@ impl<R: CommandRunner> SystemdDriver<R> {
     }
 
     fn unit_basename(&self, job: &Job) -> String {
-        format!("relay-{}-{}", slug_for(&job.name), job.id)
+        format!("kronloop-{}-{}", slug_for(&job.name), job.id)
     }
 
     fn service_path(&self, job: &Job) -> PathBuf {
@@ -101,7 +101,7 @@ impl<R: CommandRunner> SchedulerDriver for SystemdDriver<R> {
             for entry in entries.flatten() {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
-                if name.starts_with("relay-") && name.ends_with(&suffix) {
+                if name.starts_with("kronloop-") && name.ends_with(&suffix) {
                     basename = Some(name.trim_end_matches(".timer").to_string());
                     break;
                 }
@@ -145,7 +145,7 @@ impl<R: CommandRunner> SchedulerDriver for SystemdDriver<R> {
         for entry in entries.flatten() {
             let path = entry.path();
             let _name = match path.file_name().and_then(|n| n.to_str()) {
-                Some(n) if n.starts_with("relay-") && n.ends_with(".timer") => n.to_string(),
+                Some(n) if n.starts_with("kronloop-") && n.ends_with(".timer") => n.to_string(),
                 _ => continue,
             };
             let contents = match std::fs::read_to_string(&path) {
@@ -182,7 +182,7 @@ impl<R: CommandRunner> SchedulerDriver for SystemdDriver<R> {
     }
 }
 
-// Safe to interpolate `job.name` unquoted: schema::check_name in relay-core
+// Safe to interpolate `job.name` unquoted: schema::check_name in kronloop-core
 // constrains it to [a-zA-Z0-9\-_].
 pub(crate) fn render_service(job: &Job, runner_path: &Path) -> String {
     // PATH and HOME are set explicitly because user-systemd's default PATH
@@ -191,21 +191,21 @@ pub(crate) fn render_service(job: &Job, runner_path: &Path) -> String {
     // binaries are not found. %h expands to the user's home directory.
     format!(
         "[Unit]\n\
-         Description=Relay job: {name}\n\
+         Description=Kronloop job: {name}\n\
          After=network-online.target\n\
          \n\
          [Service]\n\
          Type=oneshot\n\
          Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/snap/bin\n\
          Environment=HOME=%h\n\
-         Environment=RELAY_RUN_TRIGGER=scheduled\n\
+         Environment=KRONLOOP_RUN_TRIGGER=scheduled\n\
          ExecStart={runner} {name}\n",
         name = job.name,
         runner = runner_path.display(),
     )
 }
 
-// Safe to interpolate `job.name` unquoted: schema::check_name in relay-core
+// Safe to interpolate `job.name` unquoted: schema::check_name in kronloop-core
 // constrains it to [a-zA-Z0-9\-_].
 pub(crate) fn render_timer(job: &Job, oncalendar: &str, unit_basename: &str) -> String {
     format!(
@@ -261,17 +261,17 @@ mod tests {
     #[test]
     fn service_contains_exec_and_env() {
         let job = sample("abc-123", "metrics-daily", "30 6 * * *");
-        let s = render_service(&job, Path::new("/usr/bin/relay-run"));
-        assert!(s.contains("ExecStart=/usr/bin/relay-run metrics-daily"));
-        assert!(s.contains("Environment=RELAY_RUN_TRIGGER=scheduled"));
-        assert!(s.contains("Description=Relay job: metrics-daily"));
+        let s = render_service(&job, Path::new("/usr/bin/kronloop-run"));
+        assert!(s.contains("ExecStart=/usr/bin/kronloop-run metrics-daily"));
+        assert!(s.contains("Environment=KRONLOOP_RUN_TRIGGER=scheduled"));
+        assert!(s.contains("Description=Kronloop job: metrics-daily"));
         assert!(
             s.contains("Environment=PATH=%h/.local/bin:%h/.cargo/bin:"),
             "PATH must include user-local bin dirs: {s}"
         );
         assert!(s.contains("Environment=HOME=%h"));
         // PassEnvironment was misleading (vars weren't actually in user-systemd's
-        // env) and is no longer emitted. Per-job env still flows through relay-run.
+        // env) and is no longer emitted. Per-job env still flows through kronloop-run.
         assert!(
             !s.contains("PassEnvironment="),
             "PassEnvironment line must not be present: {s}"
@@ -281,13 +281,13 @@ mod tests {
     #[test]
     fn timer_contains_marker_comments_and_oncalendar() {
         let job = sample("abc-123", "metrics-daily", "30 6 * * *");
-        let t = render_timer(&job, "*-*-* 06:30:00", "relay-metrics-daily-abc-123");
+        let t = render_timer(&job, "*-*-* 06:30:00", "kronloop-metrics-daily-abc-123");
         assert!(t.contains("# X-Relay-Id: abc-123"));
         assert!(t.contains("# X-Relay-Name: metrics-daily"));
         assert!(t.contains("# X-Relay-Cron: 30 6 * * *"));
         assert!(t.contains("OnCalendar=*-*-* 06:30:00"));
         assert!(t.contains("Persistent=true"));
-        assert!(t.contains("Unit=relay-metrics-daily-abc-123.service"));
+        assert!(t.contains("Unit=kronloop-metrics-daily-abc-123.service"));
         assert!(t.contains("[Unit]\n"));
         assert!(t.contains("[Timer]\n"));
         assert!(t.contains("[Install]\n"));
@@ -341,16 +341,16 @@ mod tests {
         );
         let job = sample("abc-123", "metrics-daily", "30 6 * * *");
         driver
-            .install(&job, Path::new("/usr/bin/relay-run"))
+            .install(&job, Path::new("/usr/bin/kronloop-run"))
             .unwrap();
 
-        let svc = tmp.path().join("relay-metrics-daily-abc-123.service");
-        let tmr = tmp.path().join("relay-metrics-daily-abc-123.timer");
+        let svc = tmp.path().join("kronloop-metrics-daily-abc-123.service");
+        let tmr = tmp.path().join("kronloop-metrics-daily-abc-123.timer");
         assert!(svc.exists(), "service file missing");
         assert!(tmr.exists(), "timer file missing");
 
         let svc_content = std::fs::read_to_string(&svc).unwrap();
-        assert!(svc_content.contains("ExecStart=/usr/bin/relay-run metrics-daily"));
+        assert!(svc_content.contains("ExecStart=/usr/bin/kronloop-run metrics-daily"));
 
         let tmr_content = std::fs::read_to_string(&tmr).unwrap();
         assert!(tmr_content.contains("OnCalendar=*-*-* 06:30:00"));
@@ -372,7 +372,7 @@ mod tests {
                     "--user",
                     "enable",
                     "--now",
-                    "relay-metrics-daily-abc-123.timer",
+                    "kronloop-metrics-daily-abc-123.timer",
                 ]),
             "missing enable --now call: {argv:?}"
         );
@@ -390,19 +390,19 @@ mod tests {
         );
         let job = sample("abc-123", "metrics-daily", "30 6 * * *");
         let err = driver
-            .install(&job, Path::new("/usr/bin/relay-run"))
+            .install(&job, Path::new("/usr/bin/kronloop-run"))
             .unwrap_err();
         assert!(err.to_string().contains("enable"), "got: {err}");
         // Files remain on disk so user can debug.
         assert!(
             tmp.path()
-                .join("relay-metrics-daily-abc-123.service")
+                .join("kronloop-metrics-daily-abc-123.service")
                 .exists(),
             "service file missing after enable failure"
         );
         assert!(
             tmp.path()
-                .join("relay-metrics-daily-abc-123.timer")
+                .join("kronloop-metrics-daily-abc-123.timer")
                 .exists(),
             "timer file missing after enable failure"
         );
@@ -420,11 +420,11 @@ mod tests {
         );
         let job = sample("abc-123", "weird", "0 9 * JAN *"); // named month
         let err = driver
-            .install(&job, Path::new("/usr/bin/relay-run"))
+            .install(&job, Path::new("/usr/bin/kronloop-run"))
             .unwrap_err();
         assert!(err.to_string().contains("translate cron"), "got: {err}");
         // No files written when translation fails.
-        assert!(!tmp.path().join("relay-weird-abc-123.timer").exists());
+        assert!(!tmp.path().join("kronloop-weird-abc-123.timer").exists());
     }
 
     #[test]
@@ -440,7 +440,7 @@ mod tests {
         );
         let job = sample("abc-123", "metrics-daily", "30 6 * * *");
         driver
-            .install(&job, Path::new("/usr/bin/relay-run"))
+            .install(&job, Path::new("/usr/bin/kronloop-run"))
             .unwrap();
         calls.lock().unwrap().clear(); // discard install calls so we only assert on uninstall
 
@@ -448,11 +448,11 @@ mod tests {
 
         assert!(!tmp
             .path()
-            .join("relay-metrics-daily-abc-123.service")
+            .join("kronloop-metrics-daily-abc-123.service")
             .exists());
         assert!(!tmp
             .path()
-            .join("relay-metrics-daily-abc-123.timer")
+            .join("kronloop-metrics-daily-abc-123.timer")
             .exists());
 
         let argv: Vec<Vec<String>> = calls.lock().unwrap().clone();
@@ -498,7 +498,7 @@ mod tests {
         );
         let job = sample("abc-123", "metrics-daily", "30 6 * * *");
         driver
-            .install(&job, Path::new("/usr/bin/relay-run"))
+            .install(&job, Path::new("/usr/bin/kronloop-run"))
             .unwrap();
         calls.lock().unwrap().clear();
 
@@ -507,11 +507,11 @@ mod tests {
 
         assert!(!tmp
             .path()
-            .join("relay-metrics-daily-abc-123.service")
+            .join("kronloop-metrics-daily-abc-123.service")
             .exists());
         assert!(!tmp
             .path()
-            .join("relay-metrics-daily-abc-123.timer")
+            .join("kronloop-metrics-daily-abc-123.timer")
             .exists());
     }
 
@@ -597,17 +597,17 @@ mod tests {
         );
         let job = sample("abc-123", "metrics-daily", "30 6 * * *");
         let err = driver
-            .install(&job, Path::new("/usr/bin/relay-run"))
+            .install(&job, Path::new("/usr/bin/kronloop-run"))
             .unwrap_err();
         assert!(err.to_string().contains("daemon-reload"), "got: {err}");
         // Files remain on disk (consistent with enable-failure case).
         assert!(tmp
             .path()
-            .join("relay-metrics-daily-abc-123.service")
+            .join("kronloop-metrics-daily-abc-123.service")
             .exists());
         assert!(tmp
             .path()
-            .join("relay-metrics-daily-abc-123.timer")
+            .join("kronloop-metrics-daily-abc-123.timer")
             .exists());
     }
 

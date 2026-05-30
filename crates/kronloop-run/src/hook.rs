@@ -1,4 +1,4 @@
-// crates/relay-run/src/hook.rs
+// crates/kronloop-run/src/hook.rs
 //
 // Best-effort post-run hook invocation. Hook problems must NEVER mutate
 // runs.exit_code — that field is owned exclusively by the claude process.

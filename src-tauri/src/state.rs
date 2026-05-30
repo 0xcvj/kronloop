@@ -1,20 +1,20 @@
-use relay_core::{
+use kronloop_core::{
     audit::{AuditSink, AuditingBackend, SqliteAuditSink},
     db::Repo,
     job_install::JobInstaller,
     paths::Dirs,
     secrets::KeyringBackend,
 };
-use relay_scheduler::SchedulerDriver;
+use kronloop_scheduler::SchedulerDriver;
 
-/// Newtype that bridges `relay_scheduler::SchedulerDriver` → `relay_core::JobInstaller`.
-/// Lives here (not in relay-core) to avoid a circular crate dependency.
+/// Newtype that bridges `kronloop_scheduler::SchedulerDriver` → `kronloop_core::JobInstaller`.
+/// Lives here (not in kronloop-core) to avoid a circular crate dependency.
 pub(crate) struct SchedulerInstaller<'a>(pub &'a dyn SchedulerDriver);
 
 impl JobInstaller for SchedulerInstaller<'_> {
     fn install(
         &self,
-        job: &relay_core::job::Job,
+        job: &kronloop_core::job::Job,
         runner_path: &std::path::Path,
     ) -> anyhow::Result<()> {
         self.0.install(job, runner_path)
@@ -39,7 +39,7 @@ impl AppState {
         let dirs = Dirs::resolve()?;
         dirs.ensure()?;
         let repo = Repo::open_file(&dirs.db_path()).await?;
-        let scheduler = relay_scheduler::default_driver()?;
+        let scheduler = kronloop_scheduler::default_driver()?;
         let runner_path = resolve_runner_path()?;
 
         let raw_sink: Arc<dyn AuditSink> = Arc::new(SqliteAuditSink::new(repo.pool.clone()));
@@ -83,14 +83,14 @@ impl AppState {
     }
 }
 
-/// Locate the `relay-run` sidecar as placed by Tauri's externalBin
+/// Locate the `kronloop-run` sidecar as placed by Tauri's externalBin
 /// (next to the main executable); falls back to the cargo build output
 /// for `cargo run` / `tauri dev`.
 pub(crate) fn resolve_runner_path() -> anyhow::Result<PathBuf> {
     let name = if cfg!(windows) {
-        "relay-run.exe"
+        "kronloop-run.exe"
     } else {
-        "relay-run"
+        "kronloop-run"
     };
 
     let exe = std::env::current_exe()?;
@@ -108,7 +108,7 @@ pub(crate) fn resolve_runner_path() -> anyhow::Result<PathBuf> {
     // behavior and avoids panicking at startup during `cargo run` scenarios
     // where the sibling binary has not yet been built.
     tracing::warn!(
-        "relay-run sidecar not found at {}; scheduled runs will fail until it is built/bundled",
+        "kronloop-run sidecar not found at {}; scheduled runs will fail until it is built/bundled",
         candidate.display()
     );
     Ok(candidate)
@@ -125,9 +125,9 @@ mod tests {
         // regardless of whether the file exists (last-chance fallback), so we
         // assert the path shape.
         let name = if cfg!(windows) {
-            "relay-run.exe"
+            "kronloop-run.exe"
         } else {
-            "relay-run"
+            "kronloop-run"
         };
 
         let resolved = resolve_runner_path().expect("resolve_runner_path");

@@ -1,14 +1,14 @@
-use relay_core::db::Repo;
-use relay_core::job::NewJob;
-use relay_core::job_install::{create_job_with_schedule, JobInstaller};
-use relay_core::paths::Dirs;
+use kronloop_core::db::Repo;
+use kronloop_core::job::NewJob;
+use kronloop_core::job_install::{create_job_with_schedule, JobInstaller};
+use kronloop_core::paths::Dirs;
 use std::path::Path;
 use tempfile::tempdir;
 
 /// Always-failing installer; install() returns Err.
 struct FailingDriver;
 impl JobInstaller for FailingDriver {
-    fn install(&self, _job: &relay_core::job::Job, _runner_path: &Path) -> anyhow::Result<()> {
+    fn install(&self, _job: &kronloop_core::job::Job, _runner_path: &Path) -> anyhow::Result<()> {
         anyhow::bail!("simulated install failure")
     }
 }
@@ -48,7 +48,7 @@ async fn install_failure_rolls_back_db_row() {
         &dirs,
         new,
         &FailingDriver,
-        Path::new("/nonexistent/relay-run"),
+        Path::new("/nonexistent/kronloop-run"),
     )
     .await;
 

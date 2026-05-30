@@ -1,6 +1,6 @@
-use relay_core::audit::event::AuditContext;
-use relay_core::audit::job_events;
-use relay_core::audit::sink::InMemoryAuditSink;
+use kronloop_core::audit::event::AuditContext;
+use kronloop_core::audit::job_events;
+use kronloop_core::audit::sink::InMemoryAuditSink;
 
 #[test]
 fn emit_job_create_records_event() {

@@ -1,6 +1,6 @@
 use crate::commands::jobs::ApiError;
 use crate::state::AppState;
-use relay_core::secrets::SecretBackend;
+use kronloop_core::secrets::SecretBackend;
 use serde::Deserialize;
 
 #[tauri::command]
@@ -13,7 +13,7 @@ pub async fn get_secret(
     state: tauri::State<'_, AppState>,
     name: String,
 ) -> Result<Option<String>, ApiError> {
-    let ctx = relay_core::audit::AuditContext::UiReveal {
+    let ctx = kronloop_core::audit::AuditContext::UiReveal {
         session_id: state.session_id,
     };
     state
@@ -41,7 +41,7 @@ pub async fn set_secret(
             message: "must not be empty".into(),
         });
     }
-    let ctx = relay_core::audit::AuditContext::UiEdit {
+    let ctx = kronloop_core::audit::AuditContext::UiEdit {
         session_id: state.session_id,
     };
     state
@@ -59,7 +59,7 @@ pub async fn delete_secret(
     state: tauri::State<'_, AppState>,
     name: String,
 ) -> Result<(), ApiError> {
-    let ctx = relay_core::audit::AuditContext::UiEdit {
+    let ctx = kronloop_core::audit::AuditContext::UiEdit {
         session_id: state.session_id,
     };
     state
@@ -89,7 +89,7 @@ pub async fn import_env_file(
         field: "path".into(),
         message: format!("read failed: {e}"),
     })?;
-    let ctx = relay_core::audit::AuditContext::Import {
+    let ctx = kronloop_core::audit::AuditContext::Import {
         source: format!("env_file:{}", args.path),
     };
     let mut count = 0u32;
@@ -165,8 +165,8 @@ mod tests {
 
     #[test]
     fn reveal_get_produces_ui_reveal_row() {
-        use relay_core::audit::{AuditContext, AuditSink, AuditingBackend, InMemoryAuditSink};
-        use relay_core::secrets::{InMemoryBackend, SecretBackend};
+        use kronloop_core::audit::{AuditContext, AuditSink, AuditingBackend, InMemoryAuditSink};
+        use kronloop_core::secrets::{InMemoryBackend, SecretBackend};
         use std::sync::Arc;
         use uuid::Uuid;
 
@@ -185,8 +185,8 @@ mod tests {
 
     #[test]
     fn import_context_emits_one_row_per_key_with_shared_source() {
-        use relay_core::audit::{AuditContext, AuditSink, AuditingBackend, InMemoryAuditSink};
-        use relay_core::secrets::{InMemoryBackend, SecretBackend};
+        use kronloop_core::audit::{AuditContext, AuditSink, AuditingBackend, InMemoryAuditSink};
+        use kronloop_core::secrets::{InMemoryBackend, SecretBackend};
         use std::sync::Arc;
 
         let inner_sink = Arc::new(InMemoryAuditSink::new());

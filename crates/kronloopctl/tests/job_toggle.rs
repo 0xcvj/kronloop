@@ -128,7 +128,7 @@ fn enable_already_enabled_succeeds_and_audits() {
         .success();
 
     // Flip to enabled=1 directly in the DB so `enable` hits its no-op branch.
-    let db = format!("{data}/relay.db");
+    let db = format!("{data}/kronloop.db");
     let conn = Connection::open(&db).unwrap();
     conn.execute("UPDATE jobs SET enabled = 1 WHERE name = ?1", ["en-noop"])
         .unwrap();

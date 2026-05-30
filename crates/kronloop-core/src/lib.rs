@@ -77,12 +77,12 @@ mod tests {
     #[test]
     fn paths_override_via_env() {
         let tmp = tempfile::tempdir().unwrap();
-        std::env::set_var("RELAY_DATA_DIR", tmp.path());
+        std::env::set_var("KRONLOOP_DATA_DIR", tmp.path());
         let dirs = paths::Dirs::resolve().unwrap();
         assert_eq!(dirs.data, tmp.path());
         assert!(dirs.logs.starts_with(tmp.path()));
         assert!(dirs.prompts.starts_with(tmp.path()));
-        std::env::remove_var("RELAY_DATA_DIR");
+        std::env::remove_var("KRONLOOP_DATA_DIR");
     }
 
     #[tokio::test]
@@ -105,7 +105,7 @@ mod tests {
             run_once: false,
         };
         let tmp = tempfile::tempdir().unwrap();
-        std::env::set_var("RELAY_DATA_DIR", tmp.path());
+        std::env::set_var("KRONLOOP_DATA_DIR", tmp.path());
         let dirs = paths::Dirs::resolve().unwrap();
         dirs.ensure().unwrap();
 
@@ -119,14 +119,14 @@ mod tests {
         let jobs = repo.list_jobs(false).await.unwrap();
         assert_eq!(jobs.len(), 1);
 
-        std::env::remove_var("RELAY_DATA_DIR");
+        std::env::remove_var("KRONLOOP_DATA_DIR");
     }
 
     #[tokio::test]
     async fn repo_dangerously_skip_permissions_roundtrip() {
         let repo = db::Repo::open_in_memory().await.unwrap();
         let tmp = tempfile::tempdir().unwrap();
-        std::env::set_var("RELAY_DATA_DIR", tmp.path());
+        std::env::set_var("KRONLOOP_DATA_DIR", tmp.path());
         let dirs = paths::Dirs::resolve().unwrap();
         dirs.ensure().unwrap();
 
@@ -183,14 +183,14 @@ mod tests {
             .unwrap();
         assert!(!preserved.dangerously_skip_permissions);
 
-        std::env::remove_var("RELAY_DATA_DIR");
+        std::env::remove_var("KRONLOOP_DATA_DIR");
     }
 
     #[tokio::test]
     async fn repo_post_run_hook_roundtrip() {
         let repo = db::Repo::open_in_memory().await.unwrap();
         let tmp = tempfile::tempdir().unwrap();
-        std::env::set_var("RELAY_DATA_DIR", tmp.path());
+        std::env::set_var("KRONLOOP_DATA_DIR", tmp.path());
         let dirs = paths::Dirs::resolve().unwrap();
         dirs.ensure().unwrap();
 
@@ -263,14 +263,14 @@ mod tests {
             .unwrap();
         assert_eq!(preserved.post_run_hook.as_deref(), Some("/opt/hook"));
 
-        std::env::remove_var("RELAY_DATA_DIR");
+        std::env::remove_var("KRONLOOP_DATA_DIR");
     }
 
     #[tokio::test]
     async fn repo_duplicate_name_rejected() {
         let repo = db::Repo::open_in_memory().await.unwrap();
         let tmp = tempfile::tempdir().unwrap();
-        std::env::set_var("RELAY_DATA_DIR", tmp.path());
+        std::env::set_var("KRONLOOP_DATA_DIR", tmp.path());
         let dirs = paths::Dirs::resolve().unwrap();
         dirs.ensure().unwrap();
 
@@ -293,7 +293,7 @@ mod tests {
         repo.create_job(&dirs, make("dup")).await.unwrap();
         let err = repo.create_job(&dirs, make("dup")).await.unwrap_err();
         assert!(matches!(err, CoreError::DuplicateName(_)));
-        std::env::remove_var("RELAY_DATA_DIR");
+        std::env::remove_var("KRONLOOP_DATA_DIR");
     }
 
     #[tokio::test]
@@ -303,7 +303,7 @@ mod tests {
         // partial — `WHERE deleted_at IS NULL`.
         let repo = db::Repo::open_in_memory().await.unwrap();
         let tmp = tempfile::tempdir().unwrap();
-        std::env::set_var("RELAY_DATA_DIR", tmp.path());
+        std::env::set_var("KRONLOOP_DATA_DIR", tmp.path());
         let dirs = paths::Dirs::resolve().unwrap();
         dirs.ensure().unwrap();
 
@@ -328,14 +328,14 @@ mod tests {
         // Same name, fresh row — must not be rejected as a duplicate.
         let second = repo.create_job(&dirs, make("recyclable")).await.unwrap();
         assert_ne!(first.id, second.id);
-        std::env::remove_var("RELAY_DATA_DIR");
+        std::env::remove_var("KRONLOOP_DATA_DIR");
     }
 
     #[tokio::test]
     async fn repo_run_lifecycle() {
         let repo = db::Repo::open_in_memory().await.unwrap();
         let tmp = tempfile::tempdir().unwrap();
-        std::env::set_var("RELAY_DATA_DIR", tmp.path());
+        std::env::set_var("KRONLOOP_DATA_DIR", tmp.path());
         let dirs = paths::Dirs::resolve().unwrap();
         dirs.ensure().unwrap();
 
@@ -384,7 +384,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(rows.len(), 1);
-        std::env::remove_var("RELAY_DATA_DIR");
+        std::env::remove_var("KRONLOOP_DATA_DIR");
     }
 
     #[test]
@@ -478,7 +478,7 @@ mod tests {
     async fn update_rejects_shell_metachar_in_name() {
         let repo = db::Repo::open_in_memory().await.unwrap();
         let tmp = tempfile::tempdir().unwrap();
-        std::env::set_var("RELAY_DATA_DIR", tmp.path());
+        std::env::set_var("KRONLOOP_DATA_DIR", tmp.path());
         let dirs = paths::Dirs::resolve().unwrap();
         dirs.ensure().unwrap();
 
@@ -511,14 +511,14 @@ mod tests {
         };
         let err = repo.update_job(&dirs, &j.id, bad).await.unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "name"));
-        std::env::remove_var("RELAY_DATA_DIR");
+        std::env::remove_var("KRONLOOP_DATA_DIR");
     }
 
     #[tokio::test]
     async fn update_rejects_bad_cron_via_patch() {
         let repo = db::Repo::open_in_memory().await.unwrap();
         let tmp = tempfile::tempdir().unwrap();
-        std::env::set_var("RELAY_DATA_DIR", tmp.path());
+        std::env::set_var("KRONLOOP_DATA_DIR", tmp.path());
         let dirs = paths::Dirs::resolve().unwrap();
         dirs.ensure().unwrap();
 
@@ -557,14 +557,14 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "cron"));
-        std::env::remove_var("RELAY_DATA_DIR");
+        std::env::remove_var("KRONLOOP_DATA_DIR");
     }
 
     #[tokio::test]
     async fn update_rejects_out_of_range_timeout() {
         let repo = db::Repo::open_in_memory().await.unwrap();
         let tmp = tempfile::tempdir().unwrap();
-        std::env::set_var("RELAY_DATA_DIR", tmp.path());
+        std::env::set_var("KRONLOOP_DATA_DIR", tmp.path());
         let dirs = paths::Dirs::resolve().unwrap();
         dirs.ensure().unwrap();
 
@@ -603,14 +603,14 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "timeout_sec"));
-        std::env::remove_var("RELAY_DATA_DIR");
+        std::env::remove_var("KRONLOOP_DATA_DIR");
     }
 
     #[tokio::test]
     async fn update_accepts_valid_rename() {
         let repo = db::Repo::open_in_memory().await.unwrap();
         let tmp = tempfile::tempdir().unwrap();
-        std::env::set_var("RELAY_DATA_DIR", tmp.path());
+        std::env::set_var("KRONLOOP_DATA_DIR", tmp.path());
         let dirs = paths::Dirs::resolve().unwrap();
         dirs.ensure().unwrap();
 
@@ -649,14 +649,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(updated.name, "renamed-ok");
-        std::env::remove_var("RELAY_DATA_DIR");
+        std::env::remove_var("KRONLOOP_DATA_DIR");
     }
 
     #[tokio::test]
     async fn job_secret_keys_roundtrip() {
         let repo = db::Repo::open_in_memory().await.unwrap();
         let tmp = tempfile::tempdir().unwrap();
-        std::env::set_var("RELAY_DATA_DIR", tmp.path());
+        std::env::set_var("KRONLOOP_DATA_DIR", tmp.path());
         let dirs = paths::Dirs::resolve().unwrap();
         dirs.ensure().unwrap();
 
@@ -682,7 +682,7 @@ mod tests {
         let got = repo.get_job(&job.id).await.unwrap();
         assert_eq!(got.secret_keys, vec!["GITHUB_TOKEN", "NTFY_TOPIC"]);
 
-        std::env::remove_var("RELAY_DATA_DIR");
+        std::env::remove_var("KRONLOOP_DATA_DIR");
     }
 
     #[tokio::test]

@@ -1,6 +1,6 @@
 use crate::driver::{CommandRunner, InstalledEntry, SchedulerDriver};
 use anyhow::{bail, Context, Result};
-use relay_core::job::Job;
+use kronloop_core::job::Job;
 use std::path::Path;
 
 pub struct CronDriver<R: CommandRunner> {
@@ -65,7 +65,7 @@ fn strip_block(ct: &str, uuid: &str) -> String {
 
 fn build_block(job: &Job, runner_path: &Path) -> String {
     format!(
-        "{begin}\n# Relay job: {name}\n{cron} RELAY_RUN_TRIGGER=scheduled {runner} {name}\n{end}\n",
+        "{begin}\n# Kronloop job: {name}\n{cron} KRONLOOP_RUN_TRIGGER=scheduled {runner} {name}\n{end}\n",
         begin = begin_marker(&job.id),
         end = end_marker(&job.id),
         name = job.name,
@@ -106,7 +106,7 @@ impl<R: CommandRunner> SchedulerDriver for CronDriver<R> {
                     if t == format!("# END relay: {uuid}") {
                         break;
                     }
-                    if let Some(rest) = t.strip_prefix("# Relay job: ") {
+                    if let Some(rest) = t.strip_prefix("# Kronloop job: ") {
                         name = rest.to_string();
                     } else if !t.starts_with('#') && !t.is_empty() {
                         let toks: Vec<&str> = t.split_whitespace().take(5).collect();
@@ -208,13 +208,13 @@ mod tests {
 
         let job = sample_job("abc-123", "nightly", "0 3 * * *");
         driver
-            .install(&job, Path::new("/usr/local/bin/relay-run"))
+            .install(&job, Path::new("/usr/local/bin/kronloop-run"))
             .unwrap();
 
         let written = ct.lock().unwrap().clone().unwrap();
         assert!(written.contains("# BEGIN relay: abc-123"));
         assert!(written
-            .contains("0 3 * * * RELAY_RUN_TRIGGER=scheduled /usr/local/bin/relay-run nightly"));
+            .contains("0 3 * * * KRONLOOP_RUN_TRIGGER=scheduled /usr/local/bin/kronloop-run nightly"));
         assert!(written.contains("# END relay: abc-123"));
 
         let c = calls.lock().unwrap();
@@ -229,10 +229,10 @@ mod tests {
 
         let job = sample_job("abc-123", "nightly", "0 3 * * *");
         driver
-            .install(&job, Path::new("/usr/local/bin/relay-run"))
+            .install(&job, Path::new("/usr/local/bin/kronloop-run"))
             .unwrap();
         driver
-            .install(&job, Path::new("/usr/local/bin/relay-run"))
+            .install(&job, Path::new("/usr/local/bin/kronloop-run"))
             .unwrap();
 
         let written = ct.lock().unwrap().clone().unwrap();
@@ -245,8 +245,8 @@ mod tests {
         *runner.crontab.lock().unwrap() = Some(
             "# user's own job\n0 0 * * * /home/me/backup.sh\n\
              # BEGIN relay: abc-123\n\
-             # Relay job: nightly\n\
-             0 3 * * * /usr/local/bin/relay-run nightly\n\
+             # Kronloop job: nightly\n\
+             0 3 * * * /usr/local/bin/kronloop-run nightly\n\
              # END relay: abc-123\n"
                 .to_string(),
         );
@@ -265,7 +265,7 @@ mod tests {
         *ct.lock().unwrap() = Some(
             "0 0 * * * /home/me/backup.sh\n\
              # BEGIN relay: abc-123\n\
-             0 3 * * * /usr/local/bin/relay-run nightly\n\
+             0 3 * * * /usr/local/bin/kronloop-run nightly\n\
              # END relay: abc-123\n"
                 .to_string(),
         );

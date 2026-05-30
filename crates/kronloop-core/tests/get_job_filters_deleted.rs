@@ -1,6 +1,6 @@
-use relay_core::db::Repo;
-use relay_core::job::NewJob;
-use relay_core::paths::Dirs;
+use kronloop_core::db::Repo;
+use kronloop_core::job::NewJob;
+use kronloop_core::paths::Dirs;
 use tempfile::tempdir;
 
 #[tokio::test]
@@ -40,7 +40,7 @@ async fn get_job_excludes_soft_deleted_rows() {
 
     // get_job by ID should now return JobNotFound (was: returned the soft-deleted row).
     match repo.get_job(&id).await {
-        Err(relay_core::errors::CoreError::JobNotFound(_)) => (),
+        Err(kronloop_core::errors::CoreError::JobNotFound(_)) => (),
         Err(e) => panic!("expected JobNotFound, got: {:?}", e),
         Ok(j) => panic!("expected JobNotFound, but got job {:?}", j.name),
     }

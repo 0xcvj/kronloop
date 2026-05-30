@@ -11,7 +11,7 @@ fn bin() -> std::path::PathBuf {
     } else {
         "release"
     });
-    p.push("relay-run");
+    p.push("kronloop-run");
     p
 }
 
@@ -63,14 +63,14 @@ fn bootstrap(
     let migrations_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
-        .join("relay-core/migrations");
+        .join("kronloop-core/migrations");
     let migration_specs: &[(i64, &str, &str)] = &[
         (1, "init", "0001_init.sql"),
         (2, "skip_permissions", "0002_skip_permissions.sql"),
         (3, "post_run_hook", "0003_post_run_hook.sql"),
     ];
 
-    let conn = rusqlite::Connection::open(dir.join("relay.db")).unwrap();
+    let conn = rusqlite::Connection::open(dir.join("kronloop.db")).unwrap();
 
     // Apply all migrations so the test INSERT can reference all columns.
     for (_v, _desc, file) in migration_specs {
@@ -128,7 +128,7 @@ fn bootstrap(
 fn job_not_found_exits_2() {
     let tmp = tempfile::tempdir().unwrap();
     let out = Command::new(bin())
-        .env("RELAY_DATA_DIR", tmp.path())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
         .env("PATH", fixture_fake_claude_dir())
         .arg("does-not-exist")
         .output()
@@ -141,7 +141,7 @@ fn missing_claude_exits_127_and_logs_path() {
     let tmp = tempfile::tempdir().unwrap();
     bootstrap(tmp.path(), "job1", "* * * * *", "hi", 60, None, None);
     let out = Command::new(bin())
-        .env("RELAY_DATA_DIR", tmp.path())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
         .env("PATH", "")
         .arg("job1")
         .output()
@@ -170,7 +170,7 @@ fn happy_path_exits_0_and_writes_log() {
     // Include system dirs so bash is findable when the shebang script runs.
     let test_path = format!("{}:/usr/bin:/bin", bin_dir.display());
     let out = Command::new(bin())
-        .env("RELAY_DATA_DIR", tmp.path())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
         .env("PATH", &test_path)
         .env("FAKE_CLAUDE_STDOUT", "hello from fake")
         .arg("job2")
@@ -199,7 +199,7 @@ fn concurrent_second_run_exits_5() {
     // Include system dirs so bash is findable when the shebang script runs.
     let test_path = format!("{}:/usr/bin:/bin", bin_dir.display());
     let first = Command::new(bin())
-        .env("RELAY_DATA_DIR", tmp.path())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
         .env("PATH", &test_path)
         .env("FAKE_CLAUDE_SLEEP", "2")
         .arg("job3")
@@ -207,7 +207,7 @@ fn concurrent_second_run_exits_5() {
         .unwrap();
     std::thread::sleep(std::time::Duration::from_millis(300));
     let second = Command::new(bin())
-        .env("RELAY_DATA_DIR", tmp.path())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
         .env("PATH", &test_path)
         .arg("job3")
         .output()
@@ -240,7 +240,7 @@ fn post_run_hook_fires_with_correct_argv_and_inherits_env() {
 
     let test_path = make_test_path(tmp.path());
     let out = Command::new(bin())
-        .env("RELAY_DATA_DIR", tmp.path())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
         .env("PATH", &test_path)
         .env("FAKE_CLAUDE_EXIT", "0")
         .arg("hooked")
@@ -278,7 +278,7 @@ fn post_run_hook_missing_binary_does_not_fail_run() {
 
     let test_path = make_test_path(tmp.path());
     let out = Command::new(bin())
-        .env("RELAY_DATA_DIR", tmp.path())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
         .env("PATH", &test_path)
         .env("FAKE_CLAUDE_EXIT", "0")
         .arg("missing-hook")
@@ -305,7 +305,7 @@ fn post_run_hook_timeout_does_not_fail_run() {
     let test_path = make_test_path(tmp.path());
     let start = std::time::Instant::now();
     let out = Command::new(bin())
-        .env("RELAY_DATA_DIR", tmp.path())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
         .env("PATH", &test_path)
         .env("FAKE_CLAUDE_EXIT", "0")
         .arg("slow-hook")

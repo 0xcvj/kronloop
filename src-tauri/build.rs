@@ -4,7 +4,7 @@ fn main() {
     // Tauri's `externalBin` bundling expects the sidecar staged at
     // `src-tauri/binaries/<name>-<target-triple>[.exe]`. If it's missing,
     // `tauri_build::build()` aborts with the cryptic message:
-    //   `resource path `binaries/relay-run-<triple>` doesn't exist`
+    //   `resource path `binaries/kronloop-run-<triple>` doesn't exist`
     //
     // Detect that case up-front and emit a clearer, actionable error so the
     // dev knows to run the staging script before invoking cargo directly.
@@ -19,7 +19,7 @@ fn main() {
         } else {
             ""
         };
-        let sidecar = format!("binaries/relay-run-{target}{exe}");
+        let sidecar = format!("binaries/kronloop-run-{target}{exe}");
         let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
         let sidecar_path = Path::new(&manifest_dir).join(&sidecar);
         if !sidecar_path.exists() {
@@ -27,7 +27,7 @@ fn main() {
             eprintln!("error: missing Tauri sidecar binary");
             eprintln!("       expected: {}", sidecar_path.display());
             eprintln!();
-            eprintln!("The `relay-run` workspace binary must be staged as a sidecar");
+            eprintln!("The `kronloop-run` workspace binary must be staged as a sidecar");
             eprintln!("before building the `relay` Tauri crate. Run from the repo root:");
             eprintln!();
             eprintln!("    pnpm stage-sidecar              # debug build (for `cargo build`)");

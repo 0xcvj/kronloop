@@ -1,19 +1,19 @@
-use relay_core::audit::{AuditContext, AuditSink, SqliteAuditSink};
-use relay_core::db::Repo;
-use relay_core::job_install::JobInstaller;
-use relay_core::paths::Dirs;
-use relay_scheduler::SchedulerDriver;
+use kronloop_core::audit::{AuditContext, AuditSink, SqliteAuditSink};
+use kronloop_core::db::Repo;
+use kronloop_core::job_install::JobInstaller;
+use kronloop_core::paths::Dirs;
+use kronloop_scheduler::SchedulerDriver;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// Newtype that bridges `relay_scheduler::SchedulerDriver` → `relay_core::JobInstaller`.
-/// Lives here (not in relay-core) to avoid a circular crate dependency.
+/// Newtype that bridges `kronloop_scheduler::SchedulerDriver` → `kronloop_core::JobInstaller`.
+/// Lives here (not in kronloop-core) to avoid a circular crate dependency.
 pub(crate) struct SchedulerInstaller<'a>(pub &'a dyn SchedulerDriver);
 
 impl<'a> JobInstaller for SchedulerInstaller<'a> {
     fn install(
         &self,
-        job: &relay_core::job::Job,
+        job: &kronloop_core::job::Job,
         runner_path: &std::path::Path,
     ) -> anyhow::Result<()> {
         self.0.install(job, runner_path)
@@ -47,7 +47,7 @@ impl Runtime {
         };
         dirs.ensure()?;
         let repo = Repo::open_file(&dirs.db_path()).await?;
-        let scheduler = relay_scheduler::default_driver()?;
+        let scheduler = kronloop_scheduler::default_driver()?;
         let audit_sink: Arc<dyn AuditSink> = Arc::new(SqliteAuditSink::new(repo.pool.clone()));
         let ctx = AuditContext::Cli { agent };
         let kronloopctl_path = std::env::current_exe()?;
@@ -68,7 +68,7 @@ fn resolve_runner_path() -> anyhow::Result<PathBuf> {
     // Sibling to our binary first (production install).
     if let Ok(here) = std::env::current_exe() {
         if let Some(parent) = here.parent() {
-            let candidate = parent.join("relay-run");
+            let candidate = parent.join("kronloop-run");
             if candidate.exists() {
                 return Ok(candidate);
             }
@@ -76,11 +76,11 @@ fn resolve_runner_path() -> anyhow::Result<PathBuf> {
     }
     // Cargo workspace fallback for `cargo run` / dev builds.
     let workspace_target =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/relay-run");
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/kronloop-run");
     if workspace_target.exists() {
         return Ok(workspace_target);
     }
     anyhow::bail!(
-        "cannot locate relay-run binary; install it next to kronloopctl or build the workspace"
+        "cannot locate kronloop-run binary; install it next to kronloopctl or build the workspace"
     )
 }

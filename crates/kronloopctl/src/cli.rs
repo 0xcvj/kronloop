@@ -9,7 +9,7 @@ pub struct Cli {
     pub agent: String,
 
     /// Override the platform data dir. Defaults to the same dir Relay/Kronloop GUI uses.
-    #[arg(long, global = true, env = "RELAY_DATA_DIR")]
+    #[arg(long, global = true, env = "KRONLOOP_DATA_DIR")]
     pub data_dir: Option<PathBuf>,
 
     /// Emit JSON instead of human-readable output where supported.

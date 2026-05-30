@@ -1,5 +1,5 @@
 [package]
-name = "relay-scheduler"
+name = "kronloop-scheduler"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ license.workspace = true
 anyhow.workspace = true
 directories.workspace = true
 plist = "1.7"
-relay-core = { path = "../relay-core" }
+kronloop-core = { path = "../kronloop-core" }
 thiserror.workspace = true
 tracing.workspace = true
 serde.workspace = true

@@ -5,7 +5,7 @@ mod spawn;
 mod timeout;
 
 use anyhow::{Context, Result};
-use relay_core::{db::Repo, paths::Dirs, run::Trigger};
+use kronloop_core::{db::Repo, paths::Dirs, run::Trigger};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -20,7 +20,7 @@ const EXIT_ALREADY_RUNNING: u8 = 5;
 const EXIT_CLAUDE_NOT_FOUND: u8 = 127;
 
 fn usage() -> ! {
-    eprintln!("usage: relay-run <job-name>");
+    eprintln!("usage: kronloop-run <job-name>");
     std::process::exit(64);
 }
 
@@ -29,7 +29,7 @@ async fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "relay_run=info".into()),
+                .unwrap_or_else(|_| "kronloop_run=info".into()),
         )
         .with_writer(std::io::stderr)
         .init();
@@ -43,7 +43,7 @@ async fn main() -> ExitCode {
     match run(job_name).await {
         Ok(code) => ExitCode::from(code as u8),
         Err(e) => {
-            eprintln!("relay-run error: {e:#}");
+            eprintln!("kronloop-run error: {e:#}");
             ExitCode::from(101)
         }
     }
@@ -109,7 +109,7 @@ async fn run(job_name: &str) -> Result<i32> {
         None => return Ok(EXIT_ALREADY_RUNNING as i32),
     };
 
-    let trigger = match std::env::var("RELAY_RUN_TRIGGER").as_deref() {
+    let trigger = match std::env::var("KRONLOOP_RUN_TRIGGER").as_deref() {
         Ok("manual") => Trigger::Manual,
         _ => Trigger::Scheduled,
     };
@@ -164,21 +164,21 @@ async fn run(job_name: &str) -> Result<i32> {
     }
 
     if !job.secret_keys.is_empty() {
-        use relay_core::audit::{AuditSink, AuditingBackend, SqliteAuditSink};
+        use kronloop_core::audit::{AuditSink, AuditingBackend, SqliteAuditSink};
         use std::sync::Arc;
 
         let raw_sink: Arc<dyn AuditSink> = Arc::new(SqliteAuditSink::new(repo.pool.clone()));
-        // relay-run is a sidecar process with no AppHandle, so we use the raw sink
+        // kronloop-run is a sidecar process with no AppHandle, so we use the raw sink
         // (no EmittingAuditSink wrapper). Audit rows are still persisted; the live
         // `audit_event_appended` Tauri event only fires for in-process writes.
-        // For known_lookup: relay-run never writes secrets — only reads — so the
+        // For known_lookup: kronloop-run never writes secrets — only reads — so the
         // `create` vs `update` distinction is irrelevant here. Always-false is safe.
         let backend = AuditingBackend::new(
-            relay_core::secrets::KeyringBackend::new(),
+            kronloop_core::secrets::KeyringBackend::new(),
             raw_sink,
             Box::new(|_| false),
         );
-        let ctx = relay_core::audit::AuditContext::JobRun {
+        let ctx = kronloop_core::audit::AuditContext::JobRun {
             job_id: job.id.clone(),
             run_id: run_row.id.clone(),
         };
@@ -233,8 +233,8 @@ fn which_claude() -> Option<PathBuf> {
 fn inject_secrets(
     env: &mut BTreeMap<String, String>,
     secret_keys: &[String],
-    backend: &dyn relay_core::secrets::SecretBackend,
-    ctx: &relay_core::audit::AuditContext,
+    backend: &dyn kronloop_core::secrets::SecretBackend,
+    ctx: &kronloop_core::audit::AuditContext,
 ) {
     for key_name in secret_keys {
         match backend.get_with_context(key_name, ctx) {
@@ -352,8 +352,8 @@ mod tests {
 
     #[test]
     fn inject_secrets_adds_present_keys() {
-        use relay_core::audit::AuditContext;
-        use relay_core::secrets::{InMemoryBackend, SecretBackend};
+        use kronloop_core::audit::AuditContext;
+        use kronloop_core::secrets::{InMemoryBackend, SecretBackend};
 
         let backend = InMemoryBackend::new();
         backend
@@ -370,8 +370,8 @@ mod tests {
 
     #[test]
     fn inject_secrets_skips_missing_keys_without_failing() {
-        use relay_core::audit::AuditContext;
-        use relay_core::secrets::InMemoryBackend;
+        use kronloop_core::audit::AuditContext;
+        use kronloop_core::secrets::InMemoryBackend;
 
         let backend = InMemoryBackend::new();
         let mut env = std::collections::BTreeMap::new();
@@ -385,8 +385,8 @@ mod tests {
 
     #[test]
     fn inject_secrets_through_auditing_backend_produces_job_run_rows() {
-        use relay_core::audit::{AuditContext, AuditSink, AuditingBackend, InMemoryAuditSink};
-        use relay_core::secrets::{InMemoryBackend, SecretBackend};
+        use kronloop_core::audit::{AuditContext, AuditSink, AuditingBackend, InMemoryAuditSink};
+        use kronloop_core::secrets::{InMemoryBackend, SecretBackend};
         use std::sync::Arc;
 
         let inner_sink = Arc::new(InMemoryAuditSink::new());

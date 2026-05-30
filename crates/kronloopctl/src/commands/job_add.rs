@@ -1,8 +1,8 @@
 use crate::cli::JobAdd;
 use crate::runtime::{Runtime, SchedulerInstaller};
-use relay_core::audit::job_events;
-use relay_core::job::NewJob;
-use relay_core::job_install::{create_job_with_schedule, set_run_once_hook};
+use kronloop_core::audit::job_events;
+use kronloop_core::job::NewJob;
+use kronloop_core::job_install::{create_job_with_schedule, set_run_once_hook};
 use std::io::Read;
 
 pub async fn run(rt: &Runtime, args: JobAdd, json: bool) -> anyhow::Result<()> {

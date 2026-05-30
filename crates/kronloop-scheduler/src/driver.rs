@@ -1,5 +1,5 @@
 use anyhow::Result;
-use relay_core::job::Job;
+use kronloop_core::job::Job;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 

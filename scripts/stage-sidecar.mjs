@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// Build and stage the `relay-run` workspace binary as a Tauri sidecar.
+// Build and stage the `kronloop-run` workspace binary as a Tauri sidecar.
 //
 // Tauri's `externalBin` bundling expects each sidecar as `<name>-<target-triple>`
 // (plus `.exe` on Windows, appended *after* the triple). Our workspace produces
-// a plain `target/<triple>/release/relay-run[.exe]`, so this script bridges the
-// gap: it invokes `cargo build -p relay-run` with the right profile/target and
-// copies the output into `src-tauri/binaries/relay-run-<triple>[.exe]`.
+// a plain `target/<triple>/release/kronloop-run[.exe]`, so this script bridges the
+// gap: it invokes `cargo build -p kronloop-run` with the right profile/target and
+// copies the output into `src-tauri/binaries/kronloop-run-<triple>[.exe]`.
 //
 // Invoked automatically by `beforeDevCommand` and `beforeBuildCommand` in
 // tauri.conf.json, and explicitly from .github/workflows/release.yml for CI.
@@ -61,10 +61,10 @@ const exe = isWindows ? '.exe' : '';
 const profile = release ? 'release' : 'debug';
 
 console.log(
-  `[stage-sidecar] building relay-run (${profile}) for ${target}`,
+  `[stage-sidecar] building kronloop-run (${profile}) for ${target}`,
 );
 
-const cargoArgs = ['build', '-p', 'relay-run', '--target', target];
+const cargoArgs = ['build', '-p', 'kronloop-run', '--target', target];
 if (release) cargoArgs.push('--release');
 run('cargo', cargoArgs, { cwd: repoRoot });
 
@@ -73,7 +73,7 @@ const srcBin = join(
   'target',
   target,
   profile,
-  `relay-run${exe}`,
+  `kronloop-run${exe}`,
 );
 if (!existsSync(srcBin)) {
   console.error(`[stage-sidecar] expected binary missing: ${srcBin}`);
@@ -82,14 +82,14 @@ if (!existsSync(srcBin)) {
 
 const destDir = join(repoRoot, 'src-tauri', 'binaries');
 // Tauri's naming: `<name>-<triple>[.exe]` — extension goes AFTER the triple.
-const destName = `relay-run-${target}${exe}`;
+const destName = `kronloop-run-${target}${exe}`;
 
 // Remove stale sidecars from other target triples so the bundler only picks
 // up the current target's binary. Without this, a developer who builds for
 // multiple triples locally would ship every staged sidecar in the bundle.
 if (existsSync(destDir)) {
   for (const f of readdirSync(destDir)) {
-    if (f.startsWith('relay-run-') && f !== destName) {
+    if (f.startsWith('kronloop-run-') && f !== destName) {
       unlinkSync(join(destDir, f));
       console.log(`[stage-sidecar] removed stale sidecar ${f}`);
     }

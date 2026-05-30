@@ -221,7 +221,7 @@ mod tests {
     #[test]
     fn keyring_roundtrip_when_available() {
         let backend = KeyringBackend::with_service("relay-secrets-test");
-        let key = format!("RELAY_TEST_{}", std::process::id());
+        let key = format!("KRONLOOP_TEST_{}", std::process::id());
         match backend.set(&key, "abc123") {
             Ok(()) => {
                 let got = backend.get(&key).expect("get after set");

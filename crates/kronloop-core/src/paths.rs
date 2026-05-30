@@ -12,10 +12,10 @@ pub struct Dirs {
 
 impl Dirs {
     pub fn resolve() -> CoreResult<Self> {
-        let data = if let Ok(env) = std::env::var("RELAY_DATA_DIR") {
+        let data = if let Ok(env) = std::env::var("KRONLOOP_DATA_DIR") {
             PathBuf::from(env)
         } else {
-            let proj = directories::ProjectDirs::from("app", "Relay", "Relay")
+            let proj = directories::ProjectDirs::from("app", "Kronloop", "Kronloop")
                 .ok_or_else(|| CoreError::Config("cannot resolve platform data dir".into()))?;
             proj.data_dir().to_path_buf()
         };
@@ -46,7 +46,7 @@ impl Dirs {
     }
 
     pub fn db_path(&self) -> PathBuf {
-        self.data.join("relay.db")
+        self.data.join("kronloop.db")
     }
 
     pub fn prompt_path(&self, job_id: &str) -> PathBuf {

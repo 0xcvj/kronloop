@@ -1,6 +1,6 @@
 use crate::commands::jobs::ApiError;
 use crate::state::AppState;
-use relay_core::run::{HeatmapDay, Run, RunFilters};
+use kronloop_core::run::{HeatmapDay, Run, RunFilters};
 use tauri::Emitter;
 
 #[tauri::command]
@@ -24,8 +24,8 @@ pub async fn run_now(
     tokio::spawn(async move {
         let mut cmd = tokio::process::Command::new(&runner);
         cmd.arg(&job.name)
-            .env("RELAY_RUN_TRIGGER", "manual")
-            .env("RELAY_DATA_DIR", &data_dir);
+            .env("KRONLOOP_RUN_TRIGGER", "manual")
+            .env("KRONLOOP_DATA_DIR", &data_dir);
         let status = cmd.status().await;
         let _ = app.emit(
             "run_finished",

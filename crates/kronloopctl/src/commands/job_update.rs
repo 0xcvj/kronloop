@@ -2,8 +2,8 @@ use crate::cli::JobUpdate;
 use crate::commands::resolve::job_by_ident;
 use crate::exit::UsageError;
 use crate::runtime::Runtime;
-use relay_core::audit::job_events;
-use relay_core::job::JobPatch;
+use kronloop_core::audit::job_events;
+use kronloop_core::job::JobPatch;
 use std::collections::BTreeSet;
 
 pub async fn run(rt: &Runtime, args: JobUpdate, json: bool) -> anyhow::Result<()> {
