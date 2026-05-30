@@ -75,8 +75,8 @@ fn resolve_runner_path() -> anyhow::Result<PathBuf> {
         }
     }
     // Cargo workspace fallback for `cargo run` / dev builds.
-    let workspace_target =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/kronloop-run");
+    let workspace_target = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/debug/kronloop-run");
     if workspace_target.exists() {
         return Ok(workspace_target);
     }

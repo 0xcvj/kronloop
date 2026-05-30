@@ -213,8 +213,9 @@ mod tests {
 
         let written = ct.lock().unwrap().clone().unwrap();
         assert!(written.contains("# BEGIN relay: abc-123"));
-        assert!(written
-            .contains("0 3 * * * KRONLOOP_RUN_TRIGGER=scheduled /usr/local/bin/kronloop-run nightly"));
+        assert!(written.contains(
+            "0 3 * * * KRONLOOP_RUN_TRIGGER=scheduled /usr/local/bin/kronloop-run nightly"
+        ));
         assert!(written.contains("# END relay: abc-123"));
 
         let c = calls.lock().unwrap();
