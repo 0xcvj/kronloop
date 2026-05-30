@@ -11,6 +11,7 @@ import History from "./routes/History";
 import RunDetail from "./routes/RunDetail";
 import Settings from "./routes/Settings";
 import AuditLog from "./routes/AuditLog";
+import kronloopWordmark from "./assets/kronloop-wordmark.png";
 
 export default function App() {
   const { pathname } = useLocation();
@@ -36,7 +37,14 @@ export default function App() {
       )}
       <div className="flex-1 grid grid-cols-[240px_1fr]">
         <aside className="border-r bg-muted/30 p-6 flex flex-col gap-1">
-          <Link to="/" className="font-serif text-3xl mb-8">Relay</Link>
+          <Link to="/" className="mb-8 inline-block">
+            <img
+              src={kronloopWordmark}
+              alt="Kronloop"
+              className="h-10 w-auto select-none"
+              draggable={false}
+            />
+          </Link>
           <NavItem to="/">Home</NavItem>
           <NavItem to="/editor/new">New job</NavItem>
           <NavItem to="/history">History</NavItem>
