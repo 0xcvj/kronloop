@@ -50,7 +50,71 @@ Kronloop writes one entry in your native OS scheduler (`cron`, `launchd`, `syste
 2. Pulls the allow-listed secrets from the OS keyring and merges them into the process env.
 3. Spawns `claude -p` with your saved prompt, logs the output, and records the run.
 
+The same jobs can be managed without the GUI via the [`kronloopctl` CLI](#cli--kronloopctl).
+
 The app itself is an editor and observer — **scheduled runs fire even if the app is closed, crashed, or uninstalled** until you explicitly remove the job.
+
+## CLI — `kronloopctl`
+
+Everything the GUI does to a job, you can do headlessly with `kronloopctl`. It talks to the **same SQLite database and OS scheduler the app uses**, so a job created from the terminal shows up in the GUI and fires on schedule without the app ever being opened. Every mutation is recorded in the audit log under the CLI context (`AuditContext::Cli`), tagged with `--agent` (default `cli`) so automated callers are distinguishable from GUI edits.
+
+This makes Kronloop scriptable: another agent, a Makefile, or a one-off shell command can create, inspect, and tear down scheduled runs.
+
+Build it from source (ships in the workspace):
+
+```bash
+cargo build --release -p kronloopctl
+# binary at target/release/kronloopctl
+```
+
+### Commands
+
+```
+kronloopctl job list      [--enabled-only] [--json]
+kronloopctl job get       <id|name> [--json]
+kronloopctl job add       --name <NAME> --cron <CRON> --prompt-file <PATH|->
+                          [--enabled true|false] [--once] [--model <MODEL>]
+                          [--cwd <DIR>] [--allowed-tool <TOOL>]... [--timeout-sec <N>]
+kronloopctl job update    <id|name> [--name] [--cron] [--prompt-file] [--model] [--cwd] [--timeout-sec]
+kronloopctl job enable    <id|name>
+kronloopctl job disable   <id|name>
+kronloopctl job run-now   <id|name>
+kronloopctl job delete    <id|name> [-y|--yes]
+```
+
+Global flags (any subcommand):
+
+- `--agent <NAME>` — name recorded in the audit log for this action (env `KRONLOOP_AGENT`, default `cli`).
+- `--data-dir <DIR>` — point at a non-default data dir (env `KRONLOOP_DATA_DIR`); defaults to the same dir the GUI uses.
+- `--json` — machine-readable output, for piping into `jq` or another tool.
+
+Notes:
+
+- `--prompt-file` reads the prompt body from a file, or from stdin when set to `-`.
+- `--allowed-tool` is repeatable — pass it once per tool you want the agent to have (e.g. `--allowed-tool Bash --allowed-tool Read`).
+- `--once` fires the job a single time, then auto-disables it via a generated post-run hook — ideal for a scheduled one-shot like a dated reminder or a timed social post.
+
+### Example — schedule a one-time run
+
+```bash
+# prompt body
+cat > /tmp/job.md <<'EOF'
+Run this command exactly and confirm the URL it prints:
+/path/to/script.sh
+EOF
+
+# fire once at 11:00 on June 8, with the Bash tool available
+kronloopctl job add \
+  --name "one-shot-2026-06-08" \
+  --cron "0 11 8 6 *" \
+  --prompt-file /tmp/job.md \
+  --allowed-tool Bash \
+  --once
+
+kronloopctl job get one-shot-2026-06-08 --json | jq .enabled   # false after it has fired
+```
+
+> **Secrets:** `job add` does not yet expose the per-job secret allow-list — a CLI-created job starts with no keyring secrets attached. To grant a job keyring-backed secrets, open it in the GUI Editor and tick them under the allow-list. (Secrets your prompt's downstream command reads from the ambient shell environment are unaffected.)
 
 ## Development
 
