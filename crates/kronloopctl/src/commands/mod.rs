@@ -5,6 +5,7 @@ pub mod job_list;
 pub mod job_run_now;
 pub mod job_toggle;
 pub mod job_update;
+pub mod reconcile;
 pub mod resolve;
 
 use crate::cli::{Cli, Cmd, JobCmd};
@@ -23,5 +24,6 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
             JobCmd::Disable(a) => job_toggle::disable(&rt, a).await,
             JobCmd::RunNow(a) => job_run_now::run(&rt, a).await,
         },
+        Cmd::Reconcile => reconcile::run(&rt, json).await,
     }
 }

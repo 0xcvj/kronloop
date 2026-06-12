@@ -9,10 +9,13 @@ pub mod systemd_driver;
 pub mod task_scheduler_driver;
 
 pub use cron_driver::CronDriver;
-pub use driver::{CmdOutput, CommandRunner, InstalledEntry, RealCommandRunner, SchedulerDriver};
+pub use driver::{
+    CmdOutput, CommandRunner, FailedUnitObservation, InstalledEntry, RealCommandRunner,
+    ReconcileError, ReconcileReport, RepairedUnit, SchedulerDriver,
+};
 pub use factory::default_driver;
 pub use launchd_driver::LaunchdDriver;
-pub use systemd_driver::SystemdDriver;
+pub use systemd_driver::{parse_systemd_show, SystemdDriver, UnitStatus, SHOW_PROPERTIES};
 pub use task_scheduler_driver::TaskSchedulerDriver;
 
 #[cfg(test)]

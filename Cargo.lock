@@ -2568,6 +2568,7 @@ dependencies = [
  "chrono",
  "fs2",
  "kronloop-core",
+ "kronloop-scheduler",
  "nix",
  "rusqlite",
  "serde_json",

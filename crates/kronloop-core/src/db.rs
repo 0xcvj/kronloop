@@ -288,8 +288,20 @@ impl Repo {
     }
 
     pub async fn start_run(&self, dirs: &Dirs, job_id: &str, trigger: Trigger) -> CoreResult<Run> {
-        let id = uuid::Uuid::now_v7().to_string();
         let started = chrono::Utc::now().timestamp_millis();
+        self.insert_run_at(dirs, job_id, trigger, started).await
+    }
+
+    /// Shared insert used by `start_run` (started = now) and
+    /// `backfill_exec_failure_run` (started = when the scheduler fired).
+    async fn insert_run_at(
+        &self,
+        dirs: &Dirs,
+        job_id: &str,
+        trigger: Trigger,
+        started_at: i64,
+    ) -> CoreResult<Run> {
+        let id = uuid::Uuid::now_v7().to_string();
         let log_path = dirs.log_path(&id);
         let trigger_str = match trigger {
             Trigger::Scheduled => "scheduled",
@@ -302,7 +314,7 @@ impl Repo {
         .bind(&id)
         .bind(job_id)
         .bind(trigger_str)
-        .bind(started)
+        .bind(started_at)
         .bind(log_path.to_string_lossy().to_string())
         .execute(&self.pool)
         .await?;
@@ -319,11 +331,34 @@ impl Repo {
         tokens_out: Option<i64>,
     ) -> CoreResult<()> {
         let ended = chrono::Utc::now().timestamp_millis();
+        self.finish_run_at(
+            run_id,
+            exit_code,
+            duration_ms,
+            timed_out,
+            tokens_in,
+            tokens_out,
+            ended,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn finish_run_at(
+        &self,
+        run_id: &str,
+        exit_code: i32,
+        duration_ms: i64,
+        timed_out: bool,
+        tokens_in: Option<i64>,
+        tokens_out: Option<i64>,
+        ended_at: i64,
+    ) -> CoreResult<()> {
         sqlx::query(
             "UPDATE runs SET ended_at=?1, exit_code=?2, duration_ms=?3, \
              timed_out=?4, tokens_in=?5, tokens_out=?6 WHERE id=?7",
         )
-        .bind(ended)
+        .bind(ended_at)
         .bind(exit_code)
         .bind(duration_ms)
         .bind(timed_out as i64)
@@ -333,6 +368,63 @@ impl Repo {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// Record an exec-layer failure that the runner never got to record itself
+    /// (e.g. systemd `203/EXEC` killing the unit before `kronloop-run` starts).
+    ///
+    /// Inserts a complete failed run row (trigger `scheduled`) and writes
+    /// `reason` into its log file. Returns `Ok(None)` — without inserting —
+    /// when the failure is already covered, i.e. when the job has any run that
+    /// started at/after the failed invocation (minus a small clock-slack
+    /// window) or a run still in flight. This makes the call idempotent and
+    /// safe to invoke from both the `OnFailure=` handler and the reconcile
+    /// backfill scan without double-inserting.
+    pub async fn backfill_exec_failure_run(
+        &self,
+        dirs: &Dirs,
+        job_id: &str,
+        exit_code: i32,
+        started_at_ms: Option<i64>,
+        exited_at_ms: Option<i64>,
+        reason: &str,
+    ) -> CoreResult<Option<Run>> {
+        const DEDUP_SLACK_MS: i64 = 120_000;
+
+        let now = chrono::Utc::now().timestamp_millis();
+        let started = started_at_ms.or(exited_at_ms).unwrap_or(now);
+        let ended = exited_at_ms.unwrap_or(started).max(started);
+
+        let covered: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM runs \
+             WHERE job_id = ?1 AND (started_at >= ?2 OR exit_code IS NULL)",
+        )
+        .bind(job_id)
+        .bind(started - DEDUP_SLACK_MS)
+        .fetch_one(&self.pool)
+        .await?;
+        if covered.0 > 0 {
+            return Ok(None);
+        }
+
+        let run = self
+            .insert_run_at(dirs, job_id, Trigger::Scheduled, started)
+            .await?;
+        if let Some(parent) = std::path::Path::new(&run.log_path).parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::write(&run.log_path, format!("{reason}\n"))?;
+        self.finish_run_at(
+            &run.id,
+            exit_code,
+            ended - started,
+            false,
+            None,
+            None,
+            ended,
+        )
+        .await?;
+        Ok(Some(self.get_run(&run.id).await?))
     }
 
     pub async fn get_run(&self, id: &str) -> CoreResult<Run> {
@@ -415,5 +507,188 @@ mod tests {
             .await
             .expect("audit_log table should exist after migrations");
         assert_eq!(row.0, 0);
+    }
+
+    fn test_dirs(tmp: &tempfile::TempDir) -> Dirs {
+        let d = tmp.path().to_path_buf();
+        Dirs {
+            data: d.clone(),
+            prompts: d.join("prompts"),
+            logs: d.join("logs"),
+            runs: d.join("runs"),
+            backups: d.join("backups"),
+        }
+    }
+
+    async fn make_job(repo: &Repo, dirs: &Dirs, name: &str) -> Job {
+        repo.create_job(
+            dirs,
+            NewJob {
+                name: name.into(),
+                cron: "30 6 * * *".into(),
+                prompt_body: "body".into(),
+                enabled: true,
+                model: None,
+                cwd: None,
+                allowed_tools: None,
+                mcp: None,
+                env: None,
+                timeout_sec: Some(60),
+                dangerously_skip_permissions: false,
+                post_run_hook: None,
+                secret_keys: vec![],
+                run_once: false,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn backfill_exec_failure_inserts_failed_run_with_log() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(&tmp);
+        dirs.ensure().unwrap();
+        let repo = Repo::open_in_memory().await.unwrap();
+        let job = make_job(&repo, &dirs, "metrics-daily").await;
+
+        let started = 1_717_050_601_000;
+        let exited = 1_717_050_602_000;
+        let run = repo
+            .backfill_exec_failure_run(
+                &dirs,
+                &job.id,
+                203,
+                Some(started),
+                Some(exited),
+                "systemd reported 203/EXEC",
+            )
+            .await
+            .unwrap()
+            .expect("run row must be synthesized");
+
+        assert_eq!(run.job_id, job.id);
+        assert_eq!(run.exit_code, Some(203));
+        assert_eq!(run.started_at, started);
+        assert_eq!(run.ended_at, Some(exited));
+        assert_eq!(run.duration_ms, Some(1000));
+        assert_eq!(run.trigger, Trigger::Scheduled);
+        let log = std::fs::read_to_string(&run.log_path).unwrap();
+        assert!(log.contains("203/EXEC"), "log must explain: {log}");
+    }
+
+    #[tokio::test]
+    async fn backfill_exec_failure_is_idempotent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(&tmp);
+        dirs.ensure().unwrap();
+        let repo = Repo::open_in_memory().await.unwrap();
+        let job = make_job(&repo, &dirs, "metrics-daily").await;
+
+        let started = 1_717_050_601_000;
+        let first = repo
+            .backfill_exec_failure_run(&dirs, &job.id, 203, Some(started), Some(started), "x")
+            .await
+            .unwrap();
+        assert!(first.is_some());
+
+        let second = repo
+            .backfill_exec_failure_run(&dirs, &job.id, 203, Some(started), Some(started), "x")
+            .await
+            .unwrap();
+        assert!(second.is_none(), "second call must not double-insert");
+
+        let runs = repo
+            .list_runs(RunFilters {
+                job_id: Some(job.id.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(runs.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn backfill_skips_when_runner_already_recorded_the_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(&tmp);
+        dirs.ensure().unwrap();
+        let repo = Repo::open_in_memory().await.unwrap();
+        let job = make_job(&repo, &dirs, "metrics-daily").await;
+
+        // A real (failed) run the runner recorded itself.
+        let run = repo
+            .start_run(&dirs, &job.id, Trigger::Scheduled)
+            .await
+            .unwrap();
+        repo.finish_run(&run.id, 1, 500, false, None, None)
+            .await
+            .unwrap();
+
+        // OnFailure fires for the same invocation: timestamps ≈ the run row's.
+        let synthesized = repo
+            .backfill_exec_failure_run(
+                &dirs,
+                &job.id,
+                1,
+                Some(run.started_at),
+                Some(run.started_at + 500),
+                "x",
+            )
+            .await
+            .unwrap();
+        assert!(synthesized.is_none(), "covered failure must not duplicate");
+    }
+
+    #[tokio::test]
+    async fn backfill_skips_when_a_run_is_still_in_flight() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(&tmp);
+        dirs.ensure().unwrap();
+        let repo = Repo::open_in_memory().await.unwrap();
+        let job = make_job(&repo, &dirs, "metrics-daily").await;
+
+        // Long-running run started well outside the dedup slack window…
+        let old_start = chrono::Utc::now().timestamp_millis() - 3_600_000;
+        sqlx::query("UPDATE runs SET started_at = ?1 WHERE id = ?2")
+            .bind(old_start)
+            .bind(
+                &repo
+                    .start_run(&dirs, &job.id, Trigger::Scheduled)
+                    .await
+                    .unwrap()
+                    .id,
+            )
+            .execute(&repo.pool)
+            .await
+            .unwrap();
+
+        // …and a skipped fire (kronloop-run exits 5/already-running, unit
+        // fails, OnFailure fires). The in-flight run must suppress backfill.
+        let now = chrono::Utc::now().timestamp_millis();
+        let synthesized = repo
+            .backfill_exec_failure_run(&dirs, &job.id, 5, Some(now), Some(now), "x")
+            .await
+            .unwrap();
+        assert!(synthesized.is_none());
+    }
+
+    #[tokio::test]
+    async fn backfill_with_unknown_timestamps_uses_now() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(&tmp);
+        dirs.ensure().unwrap();
+        let repo = Repo::open_in_memory().await.unwrap();
+        let job = make_job(&repo, &dirs, "metrics-daily").await;
+
+        let before = chrono::Utc::now().timestamp_millis();
+        let run = repo
+            .backfill_exec_failure_run(&dirs, &job.id, -1, None, None, "x")
+            .await
+            .unwrap()
+            .expect("synthesized even without timestamps");
+        let after = chrono::Utc::now().timestamp_millis();
+        assert!(run.started_at >= before && run.started_at <= after);
+        assert_eq!(run.exit_code, Some(-1));
     }
 }

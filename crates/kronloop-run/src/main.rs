@@ -20,8 +20,45 @@ const EXIT_ALREADY_RUNNING: u8 = 5;
 const EXIT_CLAUDE_NOT_FOUND: u8 = 127;
 
 fn usage() -> ! {
-    eprintln!("usage: kronloop-run <job-name>");
+    eprintln!(
+        "usage: kronloop-run <job-name>\n       \
+         kronloop-run --job-id <uuid>\n       \
+         kronloop-run --record-failure <unit-prefix>"
+    );
     std::process::exit(64);
+}
+
+/// How the job to run is identified on the command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum JobSelector {
+    Name(String),
+    Id(String),
+}
+
+impl JobSelector {
+    fn ident(&self) -> &str {
+        match self {
+            JobSelector::Name(s) | JobSelector::Id(s) => s,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Mode {
+    Run(JobSelector),
+    /// Invoked by the systemd `OnFailure=kronloop-failure@%p.service` handler
+    /// with the failed unit's prefix name; records a failed run row when the
+    /// runner itself never got to (e.g. 203/EXEC).
+    RecordFailure(String),
+}
+
+fn parse_cli(args: &[String]) -> Option<Mode> {
+    match args {
+        [name] if !name.starts_with('-') => Some(Mode::Run(JobSelector::Name(name.clone()))),
+        [flag, id] if flag == "--job-id" => Some(Mode::Run(JobSelector::Id(id.clone()))),
+        [flag, unit] if flag == "--record-failure" => Some(Mode::RecordFailure(unit.clone())),
+        _ => None,
+    }
 }
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
@@ -34,13 +71,16 @@ async fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .init();
 
-    let args: Vec<String> = std::env::args().collect();
-    if args.len() != 2 {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(mode) = parse_cli(&args) else {
         usage();
-    }
-    let job_name = &args[1];
+    };
 
-    match run(job_name).await {
+    let result = match &mode {
+        Mode::Run(selector) => run(selector).await,
+        Mode::RecordFailure(unit) => record_failure(unit).await,
+    };
+    match result {
         Ok(code) => ExitCode::from(code as u8),
         Err(e) => {
             eprintln!("kronloop-run error: {e:#}");
@@ -49,7 +89,7 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(job_name: &str) -> Result<i32> {
+async fn run(selector: &JobSelector) -> Result<i32> {
     let dirs = Dirs::resolve().context("resolve data dir")?;
     dirs.ensure().context("create data dirs")?;
 
@@ -67,14 +107,14 @@ async fn run(job_name: &str) -> Result<i32> {
         }
     };
 
-    let job = match repo.get_job_by_name(job_name).await? {
+    let job = match lookup_job(&repo, selector).await? {
         Some(j) => j,
         None => {
             let path = dirs.data.join(format!(
                 "logs/orphan-{}.log",
                 chrono::Utc::now().format("%Y%m%dT%H%M%S")
             ));
-            let _ = std::fs::write(&path, format!("Job not found: {job_name}\n"));
+            let _ = std::fs::write(&path, format!("Job not found: {}\n", selector.ident()));
             return Ok(EXIT_JOB_NOT_FOUND as i32);
         }
     };
@@ -226,6 +266,149 @@ async fn run(job_name: &str) -> Result<i32> {
     Ok(outcome.exit_code)
 }
 
+async fn lookup_job(
+    repo: &Repo,
+    selector: &JobSelector,
+) -> Result<Option<kronloop_core::job::Job>> {
+    use kronloop_core::errors::CoreError;
+    match selector {
+        JobSelector::Name(name) => Ok(repo.get_job_by_name(name).await?),
+        JobSelector::Id(id) => match repo.get_job(id).await {
+            Ok(j) => Ok(Some(j)),
+            Err(CoreError::JobNotFound(_)) => Ok(None),
+            Err(e) => Err(e.into()),
+        },
+    }
+}
+
+/// Handler behind `OnFailure=kronloop-failure@%p.service`: the job's unit died
+/// in a way systemd considers failed. If the runner already recorded the run
+/// (ordinary nonzero claude exit) this is a no-op; if it never started
+/// (203/EXEC and friends) we synthesize a failed run row and fire the job's
+/// post-run hook so the failure is visible in History and notifications.
+async fn record_failure(unit_prefix: &str) -> Result<i32> {
+    let dirs = Dirs::resolve().context("resolve data dir")?;
+    dirs.ensure().context("create data dirs")?;
+
+    let db_path = dirs.db_path();
+    let repo = match tokio::time::timeout(Duration::from_secs(5), Repo::open_file(&db_path)).await {
+        Ok(Ok(r)) => r,
+        _ => {
+            eprintln!("record-failure: DB unreachable: {}", db_path.display());
+            return Ok(EXIT_DB_UNAVAILABLE as i32);
+        }
+    };
+
+    let unit_base = unit_prefix.trim_end_matches(".service");
+    let Some(job_id) = job_id_from_unit(unit_base) else {
+        eprintln!("record-failure: cannot extract job id from unit `{unit_prefix}`");
+        return Ok(EXIT_JOB_NOT_FOUND as i32);
+    };
+    let job = match lookup_job(&repo, &JobSelector::Id(job_id.clone())).await? {
+        Some(j) => j,
+        None => {
+            eprintln!("record-failure: job `{job_id}` not found (deleted?)");
+            return Ok(EXIT_JOB_NOT_FOUND as i32);
+        }
+    };
+
+    let unit = format!("{unit_base}.service");
+    let status = query_unit_status(&unit);
+    record_failure_for_job(&repo, &dirs, &job, &unit, status).await?;
+    Ok(0)
+}
+
+/// Extract the job uuid from a unit prefix like
+/// `kronloop-metrics-daily-0190a8c2-…` — the uuid is the trailing 36 chars
+/// (job names may themselves contain hyphens).
+fn job_id_from_unit(unit_base: &str) -> Option<String> {
+    let base = unit_base.strip_suffix(".service").unwrap_or(unit_base);
+    if !base.starts_with("kronloop-") || base.len() < 36 {
+        return None;
+    }
+    let id = &base[base.len() - 36..];
+    uuid::Uuid::parse_str(id).ok()?;
+    Some(id.to_string())
+}
+
+/// Best-effort `systemctl --user show` query for the failed unit; `None` when
+/// systemctl is unavailable or errors (the failure is still recorded, with an
+/// unknown exit code).
+fn query_unit_status(unit: &str) -> Option<kronloop_scheduler::UnitStatus> {
+    let out = std::process::Command::new("systemctl")
+        .args([
+            "--user",
+            "show",
+            unit,
+            "--timestamp=unix",
+            "-p",
+            kronloop_scheduler::SHOW_PROPERTIES,
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(kronloop_scheduler::parse_systemd_show(
+        &String::from_utf8_lossy(&out.stdout),
+    ))
+}
+
+async fn record_failure_for_job(
+    repo: &Repo,
+    dirs: &Dirs,
+    job: &kronloop_core::job::Job,
+    unit: &str,
+    status: Option<kronloop_scheduler::UnitStatus>,
+) -> Result<Option<kronloop_core::run::Run>> {
+    let (exit_code, started_at_ms, exited_at_ms, result) = match &status {
+        Some(s) => (
+            s.exec_main_status.filter(|c| *c != 0).unwrap_or(-1),
+            s.started_at_ms,
+            s.exited_at_ms,
+            s.result.clone(),
+        ),
+        None => (-1, None, None, "unknown".to_string()),
+    };
+    let reason = format!(
+        "systemd reported failure for unit {unit}: Result={result} ExecMainStatus={exit_code}. \
+         The runner did not record this run, so it likely failed before starting \
+         (e.g. 203/EXEC from a missing/renamed kronloop-run binary)."
+    );
+
+    let inserted = repo
+        .backfill_exec_failure_run(
+            dirs,
+            &job.id,
+            exit_code,
+            started_at_ms,
+            exited_at_ms,
+            &reason,
+        )
+        .await?;
+
+    if let Some(run) = &inserted {
+        if let Some(hook_path) = job.post_run_hook.as_deref() {
+            let duration_sec = (run.duration_ms.unwrap_or(0).max(0) / 1000) as u64;
+            let hook_env: BTreeMap<String, String> = job
+                .env
+                .as_ref()
+                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                .unwrap_or_default();
+            hook::run(
+                std::path::Path::new(hook_path),
+                &job.name,
+                exit_code,
+                std::path::Path::new(&run.log_path),
+                duration_sec,
+                &hook_env,
+            )
+            .await;
+        }
+    }
+    Ok(inserted)
+}
+
 fn which_claude() -> Option<PathBuf> {
     which::which("claude").ok()
 }
@@ -322,6 +505,251 @@ mod timeout_tests {
         .unwrap();
         assert!(outcome.timed_out);
         assert_eq!(outcome.exit_code, 124);
+    }
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::{parse_cli, JobSelector, Mode};
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn positional_name_selects_run_by_name() {
+        assert_eq!(
+            parse_cli(&s(&["metrics-daily"])),
+            Some(Mode::Run(JobSelector::Name("metrics-daily".into())))
+        );
+    }
+
+    #[test]
+    fn job_id_flag_selects_run_by_id() {
+        assert_eq!(
+            parse_cli(&s(&["--job-id", "0190a8c2-aaaa-7bbb-8ccc-ddddeeeeffff"])),
+            Some(Mode::Run(JobSelector::Id(
+                "0190a8c2-aaaa-7bbb-8ccc-ddddeeeeffff".into()
+            )))
+        );
+    }
+
+    #[test]
+    fn record_failure_flag_parses() {
+        assert_eq!(
+            parse_cli(&s(&["--record-failure", "kronloop-x-abc"])),
+            Some(Mode::RecordFailure("kronloop-x-abc".into()))
+        );
+    }
+
+    #[test]
+    fn bad_usage_is_rejected() {
+        assert_eq!(parse_cli(&s(&[])), None);
+        assert_eq!(parse_cli(&s(&["--job-id"])), None);
+        assert_eq!(parse_cli(&s(&["--unknown", "x"])), None);
+        assert_eq!(parse_cli(&s(&["a", "b"])), None);
+        assert_eq!(parse_cli(&s(&["--job-id", "x", "y"])), None);
+    }
+
+    #[test]
+    fn job_id_from_unit_extracts_trailing_uuid() {
+        let id = "0190a8c2-aaaa-7bbb-8ccc-ddddeeeeffff";
+        assert_eq!(
+            super::job_id_from_unit(&format!("kronloop-metrics-daily-{id}")),
+            Some(id.to_string())
+        );
+        // Hyphenated job names must not confuse extraction.
+        assert_eq!(
+            super::job_id_from_unit(&format!("kronloop-a-b-c-d-{id}")),
+            Some(id.to_string())
+        );
+        // Tolerates a stray .service suffix.
+        assert_eq!(
+            super::job_id_from_unit(&format!("kronloop-x-{id}.service")),
+            Some(id.to_string())
+        );
+    }
+
+    #[test]
+    fn job_id_from_unit_rejects_garbage() {
+        assert_eq!(super::job_id_from_unit("kronloop-short"), None);
+        assert_eq!(super::job_id_from_unit("not-ours-whatever"), None);
+        assert_eq!(
+            super::job_id_from_unit("kronloop-job-this-is-not-a-uuid-but-is-36-chars-long!"),
+            None
+        );
+    }
+}
+
+#[cfg(test)]
+mod record_failure_tests {
+    use kronloop_core::db::Repo;
+    use kronloop_core::job::NewJob;
+    use kronloop_core::paths::Dirs;
+    use kronloop_core::run::RunFilters;
+    use kronloop_scheduler::UnitStatus;
+
+    fn test_dirs(tmp: &tempfile::TempDir) -> Dirs {
+        let d = tmp.path().to_path_buf();
+        Dirs {
+            data: d.clone(),
+            prompts: d.join("prompts"),
+            logs: d.join("logs"),
+            runs: d.join("runs"),
+            backups: d.join("backups"),
+        }
+    }
+
+    fn new_job(name: &str, post_run_hook: Option<String>) -> NewJob {
+        NewJob {
+            name: name.into(),
+            cron: "30 6 * * *".into(),
+            prompt_body: "body".into(),
+            enabled: true,
+            model: None,
+            cwd: None,
+            allowed_tools: None,
+            mcp: None,
+            env: None,
+            timeout_sec: Some(60),
+            dangerously_skip_permissions: false,
+            post_run_hook,
+            secret_keys: vec![],
+            run_once: false,
+        }
+    }
+
+    fn failed_status(exit: i32) -> Option<UnitStatus> {
+        Some(UnitStatus {
+            active_state: "failed".into(),
+            result: "exit-code".into(),
+            exec_main_status: Some(exit),
+            started_at_ms: Some(1_717_050_601_000),
+            exited_at_ms: Some(1_717_050_602_000),
+        })
+    }
+
+    #[tokio::test]
+    async fn record_failure_inserts_failed_run_row() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(&tmp);
+        dirs.ensure().unwrap();
+        let repo = Repo::open_in_memory().await.unwrap();
+        let job = repo
+            .create_job(&dirs, new_job("metrics-daily", None))
+            .await
+            .unwrap();
+
+        let run = super::record_failure_for_job(
+            &repo,
+            &dirs,
+            &job,
+            "kronloop-metrics-daily-x.service",
+            failed_status(203),
+        )
+        .await
+        .unwrap()
+        .expect("run row must be inserted");
+
+        assert_eq!(run.exit_code, Some(203));
+        assert_eq!(run.job_id, job.id);
+        let log = std::fs::read_to_string(&run.log_path).unwrap();
+        assert!(log.contains("203"), "log must carry the exit status: {log}");
+        assert!(log.contains("kronloop-metrics-daily-x.service"));
+    }
+
+    #[tokio::test]
+    async fn record_failure_is_idempotent_per_invocation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(&tmp);
+        dirs.ensure().unwrap();
+        let repo = Repo::open_in_memory().await.unwrap();
+        let job = repo
+            .create_job(&dirs, new_job("metrics-daily", None))
+            .await
+            .unwrap();
+
+        let first =
+            super::record_failure_for_job(&repo, &dirs, &job, "u.service", failed_status(203))
+                .await
+                .unwrap();
+        assert!(first.is_some());
+        let second =
+            super::record_failure_for_job(&repo, &dirs, &job, "u.service", failed_status(203))
+                .await
+                .unwrap();
+        assert!(second.is_none(), "same failure must not double-insert");
+
+        let runs = repo
+            .list_runs(RunFilters {
+                job_id: Some(job.id.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(runs.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn record_failure_fires_post_run_hook() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(&tmp);
+        dirs.ensure().unwrap();
+
+        let marker = tmp.path().join("hook-fired");
+        let hook = tmp.path().join("hook.sh");
+        std::fs::write(
+            &hook,
+            format!(
+                "#!/usr/bin/env bash\necho \"$1 $2\" > {}\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        let mut perm = std::fs::metadata(&hook).unwrap().permissions();
+        perm.set_mode(0o755);
+        std::fs::set_permissions(&hook, perm).unwrap();
+
+        let repo = Repo::open_in_memory().await.unwrap();
+        let job = repo
+            .create_job(
+                &dirs,
+                new_job("metrics-daily", Some(hook.to_string_lossy().into_owned())),
+            )
+            .await
+            .unwrap();
+
+        super::record_failure_for_job(&repo, &dirs, &job, "u.service", failed_status(203))
+            .await
+            .unwrap()
+            .expect("inserted");
+
+        let body = std::fs::read_to_string(&marker).expect("hook must have fired");
+        assert!(
+            body.contains("metrics-daily") && body.contains("203"),
+            "hook got job name + exit code: {body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn record_failure_without_status_uses_unknown_exit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(&tmp);
+        dirs.ensure().unwrap();
+        let repo = Repo::open_in_memory().await.unwrap();
+        let job = repo
+            .create_job(&dirs, new_job("metrics-daily", None))
+            .await
+            .unwrap();
+
+        let run = super::record_failure_for_job(&repo, &dirs, &job, "u.service", None)
+            .await
+            .unwrap()
+            .expect("inserted");
+        assert_eq!(run.exit_code, Some(-1));
     }
 }
 

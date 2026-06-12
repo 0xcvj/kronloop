@@ -27,6 +27,9 @@ pub enum Cmd {
         #[command(subcommand)]
         action: JobCmd,
     },
+    /// Repair drifted scheduler units (re-render with the current runner path)
+    /// and backfill run rows for exec-layer failures the runner never recorded.
+    Reconcile,
 }
 
 #[derive(Debug, Subcommand)]

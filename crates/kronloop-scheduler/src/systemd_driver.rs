@@ -1,8 +1,21 @@
-use crate::driver::{CommandRunner, InstalledEntry, SchedulerDriver};
+use crate::driver::{
+    CommandRunner, FailedUnitObservation, InstalledEntry, ReconcileError, ReconcileReport,
+    RepairedUnit, SchedulerDriver,
+};
 use crate::schedule_translate::{cron_to_oncalendar, slug_for};
 use anyhow::{bail, Context, Result};
 use kronloop_core::job::Job;
 use std::path::{Path, PathBuf};
+
+/// Shared template unit instantiated via `OnFailure=kronloop-failure@%p.service`
+/// in every generated job service. The instance (`%i`) is the failed unit's
+/// prefix name, from which `kronloop-run --record-failure` recovers the job id.
+pub const FAILURE_TEMPLATE_UNIT: &str = "kronloop-failure@.service";
+
+/// Properties requested from `systemctl --user show` during the reconcile
+/// failure scan and by `kronloop-run --record-failure`.
+pub const SHOW_PROPERTIES: &str =
+    "ActiveState,Result,ExecMainStatus,ExecMainStartTimestamp,ExecMainExitTimestamp";
 
 pub struct SystemdDriver<R: CommandRunner> {
     runner: R,
@@ -26,6 +39,41 @@ impl<R: CommandRunner> SystemdDriver<R> {
     fn timer_path(&self, job: &Job) -> PathBuf {
         self.unit_dir
             .join(format!("{}.timer", self.unit_basename(job)))
+    }
+
+    fn failure_template_path(&self) -> PathBuf {
+        self.unit_dir.join(FAILURE_TEMPLATE_UNIT)
+    }
+
+    /// Render and atomically write the `.service` + `.timer` pair for `job`
+    /// (plus the shared failure-handler template). Returns the unit basename.
+    fn write_units(&self, job: &Job, runner_path: &Path) -> Result<String> {
+        std::fs::create_dir_all(&self.unit_dir).context("create unit dir")?;
+
+        let oncalendar = cron_to_oncalendar(&job.cron)
+            .map_err(|e| anyhow::anyhow!("translate cron {:?}: {e}", job.cron))?;
+        let basename = self.unit_basename(job);
+
+        let svc = render_service(job, runner_path);
+        let tmr = render_timer(job, &oncalendar, &basename);
+
+        write_atomic(&self.service_path(job), &svc)?;
+        write_atomic(&self.timer_path(job), &tmr)?;
+        write_atomic(
+            &self.failure_template_path(),
+            &render_failure_handler_service(runner_path),
+        )?;
+        Ok(basename)
+    }
+
+    fn daemon_reload(&self) -> Result<()> {
+        let reload = self
+            .runner
+            .run("systemctl", &["--user", "daemon-reload"], None)?;
+        if reload.code != 0 {
+            bail!("systemctl --user daemon-reload failed: {}", reload.stderr);
+        }
+        Ok(())
     }
 }
 
@@ -58,24 +106,9 @@ fn write_atomic(path: &Path, contents: &str) -> Result<()> {
 
 impl<R: CommandRunner> SchedulerDriver for SystemdDriver<R> {
     fn install(&self, job: &Job, runner_path: &Path) -> Result<()> {
-        std::fs::create_dir_all(&self.unit_dir).context("create unit dir")?;
+        let basename = self.write_units(job, runner_path)?;
 
-        let oncalendar = cron_to_oncalendar(&job.cron)
-            .map_err(|e| anyhow::anyhow!("translate cron {:?}: {e}", job.cron))?;
-        let basename = self.unit_basename(job);
-
-        let svc = render_service(job, runner_path);
-        let tmr = render_timer(job, &oncalendar, &basename);
-
-        write_atomic(&self.service_path(job), &svc)?;
-        write_atomic(&self.timer_path(job), &tmr)?;
-
-        let reload = self
-            .runner
-            .run("systemctl", &["--user", "daemon-reload"], None)?;
-        if reload.code != 0 {
-            bail!("systemctl --user daemon-reload failed: {}", reload.stderr);
-        }
+        self.daemon_reload()?;
 
         let timer_unit = format!("{basename}.timer");
         let enable = self.runner.run(
@@ -180,6 +213,133 @@ impl<R: CommandRunner> SchedulerDriver for SystemdDriver<R> {
         }
         Ok(out)
     }
+
+    /// Drift repair + exec-failure scan.
+    ///
+    /// For every enabled, non-deleted job: render the expected `.service` and
+    /// `.timer` with the currently-resolved `runner_path`, byte-compare against
+    /// the on-disk units, and rewrite any that differ (or are missing). A single
+    /// `daemon-reload` runs at the end, followed by `enable --now` for each
+    /// repaired timer — so an up-to-date install causes zero systemd churn.
+    ///
+    /// Afterwards every active job's service is checked via `systemctl show`;
+    /// units systemd considers failed are reported back so the caller can
+    /// backfill a failed run row when the runner never got to record one
+    /// (e.g. `203/EXEC` after a binary rename).
+    fn reconcile(&self, jobs: &[Job], runner_path: &Path) -> Result<ReconcileReport> {
+        let mut report = ReconcileReport::default();
+        let active: Vec<&Job> = jobs
+            .iter()
+            .filter(|j| j.enabled && j.deleted_at.is_none())
+            .collect();
+        if active.is_empty() {
+            // Nothing schedulable: skip even the shared-template check so a
+            // reconcile on an empty install never touches the unit dir.
+            return Ok(report);
+        }
+
+        let mut repaired_timers: Vec<String> = Vec::new();
+        let mut wrote_any = false;
+
+        // Shared failure-handler template drifts too (it embeds runner_path).
+        let template = render_failure_handler_service(runner_path);
+        if read_to_string_or_empty(&self.failure_template_path()) != template {
+            std::fs::create_dir_all(&self.unit_dir).context("create unit dir")?;
+            write_atomic(&self.failure_template_path(), &template)?;
+            wrote_any = true;
+        }
+
+        for job in &active {
+            let oncalendar = match cron_to_oncalendar(&job.cron) {
+                Ok(o) => o,
+                Err(e) => {
+                    report.errors.push(ReconcileError {
+                        job_uuid: job.id.clone(),
+                        name: job.name.clone(),
+                        message: format!("translate cron {:?}: {e}", job.cron),
+                    });
+                    continue;
+                }
+            };
+            let basename = self.unit_basename(job);
+            let svc = render_service(job, runner_path);
+            let tmr = render_timer(job, &oncalendar, &basename);
+            let svc_path = self.service_path(job);
+            let tmr_path = self.timer_path(job);
+
+            let drifted = read_to_string_or_empty(&svc_path) != svc
+                || read_to_string_or_empty(&tmr_path) != tmr;
+            if !drifted {
+                continue;
+            }
+            std::fs::create_dir_all(&self.unit_dir).context("create unit dir")?;
+            write_atomic(&svc_path, &svc)?;
+            write_atomic(&tmr_path, &tmr)?;
+            report.repaired.push(RepairedUnit {
+                job_uuid: job.id.clone(),
+                name: job.name.clone(),
+            });
+            repaired_timers.push(format!("{basename}.timer"));
+            wrote_any = true;
+        }
+
+        if wrote_any {
+            self.daemon_reload()?;
+        }
+        for (timer, repaired) in repaired_timers.iter().zip(report.repaired.iter()) {
+            let enable =
+                self.runner
+                    .run("systemctl", &["--user", "enable", "--now", timer], None)?;
+            if enable.code != 0 {
+                report.errors.push(ReconcileError {
+                    job_uuid: repaired.job_uuid.clone(),
+                    name: repaired.name.clone(),
+                    message: format!(
+                        "systemctl --user enable --now {timer} failed: {}",
+                        enable.stderr
+                    ),
+                });
+            }
+        }
+
+        // Exec-failure scan: best-effort, never fails the reconcile.
+        for job in &active {
+            let unit = format!("{}.service", self.unit_basename(job));
+            let show = match self.runner.run(
+                "systemctl",
+                &[
+                    "--user",
+                    "show",
+                    &unit,
+                    "--timestamp=unix",
+                    "-p",
+                    SHOW_PROPERTIES,
+                ],
+                None,
+            ) {
+                Ok(out) if out.code == 0 => out,
+                _ => continue,
+            };
+            let status = parse_systemd_show(&show.stdout);
+            if status.active_state == "failed" {
+                report.failed_units.push(FailedUnitObservation {
+                    job_uuid: job.id.clone(),
+                    name: job.name.clone(),
+                    unit,
+                    result: status.result,
+                    exit_code: status.exec_main_status.filter(|c| *c != 0).unwrap_or(-1),
+                    started_at_ms: status.started_at_ms,
+                    exited_at_ms: status.exited_at_ms,
+                });
+            }
+        }
+
+        Ok(report)
+    }
+}
+
+fn read_to_string_or_empty(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
 }
 
 // Safe to interpolate `job.name` unquoted: schema::check_name in kronloop-core
@@ -189,10 +349,18 @@ pub(crate) fn render_service(job: &Job, runner_path: &Path) -> String {
     // (~/.config/systemd/user.conf or compiled-in fallback) does not include
     // ~/.local/bin or ~/.cargo/bin, so `claude` and similar user-installed
     // binaries are not found. %h expands to the user's home directory.
+    // OnFailure: when this service fails — including exec-layer failures like
+    // 203/EXEC where the runner never starts — systemd activates the shared
+    // kronloop-failure@ template with our own prefix name (%p) as the instance,
+    // which records a failed run row + notification via `kronloop-run
+    // --record-failure`. Residual gap: if kronloop-run itself is the missing
+    // binary, the handler can't start either; that case is caught by the
+    // reconcile-time failure scan instead.
     format!(
         "[Unit]\n\
          Description=Kronloop job: {name}\n\
          After=network-online.target\n\
+         OnFailure=kronloop-failure@%p.service\n\
          \n\
          [Service]\n\
          Type=oneshot\n\
@@ -203,6 +371,70 @@ pub(crate) fn render_service(job: &Job, runner_path: &Path) -> String {
         name = job.name,
         runner = runner_path.display(),
     )
+}
+
+/// Shared `kronloop-failure@.service` template. `%i` is the prefix name of the
+/// failed job unit (`kronloop-<slug>-<job-uuid>`), passed straight to
+/// `kronloop-run --record-failure`, which extracts the job uuid and inserts a
+/// failed run row if the runner never recorded one.
+pub(crate) fn render_failure_handler_service(runner_path: &Path) -> String {
+    format!(
+        "[Unit]\n\
+         Description=Kronloop failure recorder for %i\n\
+         \n\
+         [Service]\n\
+         Type=oneshot\n\
+         Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/snap/bin\n\
+         Environment=HOME=%h\n\
+         ExecStart={runner} --record-failure %i\n",
+        runner = runner_path.display(),
+    )
+}
+
+/// Subset of `systemctl show` properties relevant to failure detection.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnitStatus {
+    pub active_state: String,
+    pub result: String,
+    pub exec_main_status: Option<i32>,
+    pub started_at_ms: Option<i64>,
+    pub exited_at_ms: Option<i64>,
+}
+
+/// Parse `systemctl show <unit> --timestamp=unix -p <SHOW_PROPERTIES>` output.
+/// Unknown keys are ignored; unparseable timestamps become `None` (older
+/// systemd without `--timestamp=unix` prints formatted dates).
+pub fn parse_systemd_show(stdout: &str) -> UnitStatus {
+    let mut status = UnitStatus::default();
+    for line in stdout.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        match key.trim() {
+            "ActiveState" => status.active_state = value.trim().to_string(),
+            "Result" => status.result = value.trim().to_string(),
+            "ExecMainStatus" => status.exec_main_status = value.trim().parse().ok(),
+            "ExecMainStartTimestamp" => status.started_at_ms = parse_unix_timestamp_ms(value),
+            "ExecMainExitTimestamp" => status.exited_at_ms = parse_unix_timestamp_ms(value),
+            _ => {}
+        }
+    }
+    status
+}
+
+/// `--timestamp=unix` prints `@<seconds>`; tolerate a fractional part.
+fn parse_unix_timestamp_ms(value: &str) -> Option<i64> {
+    let value = value.trim().strip_prefix('@')?;
+    let mut parts = value.splitn(2, '.');
+    let secs: i64 = parts.next()?.parse().ok()?;
+    let frac_ms = parts
+        .next()
+        .map(|f| {
+            let ms: String = f.chars().chain(std::iter::repeat('0')).take(3).collect();
+            ms.parse::<i64>().unwrap_or(0)
+        })
+        .unwrap_or(0);
+    Some(secs * 1000 + frac_ms)
 }
 
 // Safe to interpolate `job.name` unquoted: schema::check_name in kronloop-core
@@ -299,6 +531,9 @@ mod tests {
     struct MockRunner {
         calls: Arc<Mutex<Vec<Vec<String>>>>,
         fail_on: Option<String>, // substring; if a call's joined argv contains it, return code 1
+        // (needle, stdout): first needle contained in the joined argv wins.
+        // Used to feed `systemctl show` output to the reconcile failure scan.
+        show_responses: Vec<(String, String)>,
     }
 
     impl CommandRunner for MockRunner {
@@ -316,8 +551,14 @@ mod tests {
                 Some(needle) if line.contains(needle) => 1,
                 _ => 0,
             };
+            let stdout = self
+                .show_responses
+                .iter()
+                .find(|(needle, _)| line.contains(needle))
+                .map(|(_, out)| out.clone())
+                .unwrap_or_default();
             Ok(crate::driver::CmdOutput {
-                stdout: String::new(),
+                stdout,
                 stderr: if code == 0 {
                     String::new()
                 } else {
@@ -336,6 +577,7 @@ mod tests {
             MockRunner {
                 calls: calls.clone(),
                 fail_on: None,
+                show_responses: vec![],
             },
             tmp.path().to_path_buf(),
         );
@@ -385,6 +627,7 @@ mod tests {
             MockRunner {
                 calls: Arc::new(Mutex::new(vec![])),
                 fail_on: Some("enable".into()),
+                show_responses: vec![],
             },
             tmp.path().to_path_buf(),
         );
@@ -415,6 +658,7 @@ mod tests {
             MockRunner {
                 calls: Arc::new(Mutex::new(vec![])),
                 fail_on: None,
+                show_responses: vec![],
             },
             tmp.path().to_path_buf(),
         );
@@ -435,6 +679,7 @@ mod tests {
             MockRunner {
                 calls: calls.clone(),
                 fail_on: None,
+                show_responses: vec![],
             },
             tmp.path().to_path_buf(),
         );
@@ -478,6 +723,7 @@ mod tests {
             MockRunner {
                 calls: Arc::new(Mutex::new(vec![])),
                 fail_on: Some("disable".into()), // disable failure is non-fatal
+                show_responses: vec![],
             },
             tmp.path().to_path_buf(),
         );
@@ -493,6 +739,7 @@ mod tests {
             MockRunner {
                 calls: calls.clone(),
                 fail_on: Some("disable".into()),
+                show_responses: vec![],
             },
             tmp.path().to_path_buf(),
         );
@@ -544,6 +791,7 @@ mod tests {
             MockRunner {
                 calls: Arc::new(Mutex::new(vec![])),
                 fail_on: None,
+                show_responses: vec![],
             },
             tmp.path().to_path_buf(),
         );
@@ -579,6 +827,7 @@ mod tests {
             MockRunner {
                 calls: Arc::new(Mutex::new(vec![])),
                 fail_on: None,
+                show_responses: vec![],
             },
             unit_dir,
         );
@@ -592,6 +841,7 @@ mod tests {
             MockRunner {
                 calls: Arc::new(Mutex::new(vec![])),
                 fail_on: Some("daemon-reload".into()),
+                show_responses: vec![],
             },
             tmp.path().to_path_buf(),
         );
@@ -618,6 +868,7 @@ mod tests {
             MockRunner {
                 calls: Arc::new(Mutex::new(vec![])),
                 fail_on: None,
+                show_responses: vec![],
             },
             tmp.path().to_path_buf(),
         );
@@ -632,5 +883,293 @@ mod tests {
             entries[0].cron, "*/15 * * * *",
             "cron string must round-trip verbatim"
         );
+    }
+
+    // ---- reconcile / exec-failure visibility ----
+
+    fn driver_with(
+        tmp: &tempfile::TempDir,
+        calls: Arc<Mutex<Vec<Vec<String>>>>,
+        show_responses: Vec<(String, String)>,
+    ) -> SystemdDriver<MockRunner> {
+        SystemdDriver::new(
+            MockRunner {
+                calls,
+                fail_on: None,
+                show_responses,
+            },
+            tmp.path().to_path_buf(),
+        )
+    }
+
+    fn count_calls(calls: &Arc<Mutex<Vec<Vec<String>>>>, needle: &str) -> usize {
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|argv| argv.iter().any(|a| a.contains(needle)))
+            .count()
+    }
+
+    #[test]
+    fn service_contains_onfailure_handler() {
+        let job = sample("abc-123", "metrics-daily", "30 6 * * *");
+        let s = render_service(&job, Path::new("/usr/bin/kronloop-run"));
+        assert!(
+            s.contains("OnFailure=kronloop-failure@%p.service"),
+            "service must wire the failure recorder: {s}"
+        );
+    }
+
+    #[test]
+    fn failure_template_invokes_record_failure_with_instance() {
+        let t = render_failure_handler_service(Path::new("/usr/bin/kronloop-run"));
+        assert!(
+            t.contains("ExecStart=/usr/bin/kronloop-run --record-failure %i"),
+            "template must pass the failed unit prefix to the recorder: {t}"
+        );
+        assert!(t.contains("Type=oneshot"));
+        assert!(t.contains("Environment=HOME=%h"));
+    }
+
+    #[test]
+    fn install_writes_failure_template() {
+        let tmp = tempfile::tempdir().unwrap();
+        let driver = driver_with(&tmp, Arc::new(Mutex::new(vec![])), vec![]);
+        let job = sample("abc-123", "metrics-daily", "30 6 * * *");
+        driver
+            .install(&job, Path::new("/usr/bin/kronloop-run"))
+            .unwrap();
+        let tpl = tmp.path().join(FAILURE_TEMPLATE_UNIT);
+        assert!(tpl.exists(), "failure template missing after install");
+        let body = std::fs::read_to_string(&tpl).unwrap();
+        assert!(body.contains("--record-failure %i"));
+    }
+
+    #[test]
+    fn reconcile_rewrites_unit_with_stale_runner_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let calls = Arc::new(Mutex::new(vec![]));
+        let driver = driver_with(&tmp, calls.clone(), vec![]);
+        let job = sample("abc-123", "metrics-daily", "30 6 * * *");
+
+        // The May-30 incident shape: units written against the old binary name.
+        driver
+            .install(&job, Path::new("/usr/bin/relay-run"))
+            .unwrap();
+        calls.lock().unwrap().clear();
+
+        let report = driver
+            .reconcile(
+                std::slice::from_ref(&job),
+                Path::new("/usr/bin/kronloop-run"),
+            )
+            .unwrap();
+
+        assert_eq!(report.repaired.len(), 1);
+        assert_eq!(report.repaired[0].job_uuid, "abc-123");
+        assert_eq!(report.repaired[0].name, "metrics-daily");
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+
+        let svc =
+            std::fs::read_to_string(tmp.path().join("kronloop-metrics-daily-abc-123.service"))
+                .unwrap();
+        assert!(
+            svc.contains("ExecStart=/usr/bin/kronloop-run metrics-daily"),
+            "service must point at the new runner: {svc}"
+        );
+        assert!(!svc.contains("relay-run"), "stale path must be gone: {svc}");
+
+        assert_eq!(count_calls(&calls, "daemon-reload"), 1, "single reload");
+        assert_eq!(
+            count_calls(&calls, "kronloop-metrics-daily-abc-123.timer"),
+            1,
+            "repaired timer must be re-enabled"
+        );
+    }
+
+    #[test]
+    fn reconcile_leaves_up_to_date_units_untouched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let calls = Arc::new(Mutex::new(vec![]));
+        let driver = driver_with(&tmp, calls.clone(), vec![]);
+        let job = sample("abc-123", "metrics-daily", "30 6 * * *");
+        let runner = Path::new("/usr/bin/kronloop-run");
+
+        driver.install(&job, runner).unwrap();
+        let before =
+            std::fs::read_to_string(tmp.path().join("kronloop-metrics-daily-abc-123.service"))
+                .unwrap();
+        calls.lock().unwrap().clear();
+
+        let report = driver
+            .reconcile(std::slice::from_ref(&job), runner)
+            .unwrap();
+
+        assert!(report.repaired.is_empty(), "no drift expected: {report:?}");
+        assert_eq!(
+            count_calls(&calls, "daemon-reload"),
+            0,
+            "no reload churn when nothing drifted: {:?}",
+            calls.lock().unwrap()
+        );
+        let after =
+            std::fs::read_to_string(tmp.path().join("kronloop-metrics-daily-abc-123.service"))
+                .unwrap();
+        assert_eq!(before, after, "content must be unchanged");
+    }
+
+    #[test]
+    fn reconcile_installs_missing_units() {
+        let tmp = tempfile::tempdir().unwrap();
+        let driver = driver_with(&tmp, Arc::new(Mutex::new(vec![])), vec![]);
+        let job = sample("abc-123", "metrics-daily", "30 6 * * *");
+
+        // No install: rows-without-units (DB restored from backup, etc.).
+        let report = driver
+            .reconcile(
+                std::slice::from_ref(&job),
+                Path::new("/usr/bin/kronloop-run"),
+            )
+            .unwrap();
+
+        assert_eq!(report.repaired.len(), 1);
+        assert!(tmp
+            .path()
+            .join("kronloop-metrics-daily-abc-123.service")
+            .exists());
+        assert!(tmp
+            .path()
+            .join("kronloop-metrics-daily-abc-123.timer")
+            .exists());
+        assert!(tmp.path().join(FAILURE_TEMPLATE_UNIT).exists());
+    }
+
+    #[test]
+    fn reconcile_skips_disabled_and_deleted_jobs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let calls = Arc::new(Mutex::new(vec![]));
+        let driver = driver_with(&tmp, calls.clone(), vec![]);
+
+        let mut disabled = sample("dis-111", "disabled-job", "0 * * * *");
+        disabled.enabled = false;
+        let mut deleted = sample("del-222", "deleted-job", "0 * * * *");
+        deleted.deleted_at = Some(123);
+
+        let report = driver
+            .reconcile(&[disabled, deleted], Path::new("/usr/bin/kronloop-run"))
+            .unwrap();
+
+        assert!(report.repaired.is_empty());
+        assert!(report.failed_units.is_empty());
+        assert!(
+            calls.lock().unwrap().is_empty(),
+            "no systemctl calls for inactive jobs"
+        );
+        // Empty active set: unit dir must not even gain the shared template.
+        assert!(!tmp.path().join(FAILURE_TEMPLATE_UNIT).exists());
+    }
+
+    #[test]
+    fn reconcile_reports_failed_units_with_exit_info() {
+        let tmp = tempfile::tempdir().unwrap();
+        let calls = Arc::new(Mutex::new(vec![]));
+        let show = "ActiveState=failed\n\
+                    Result=exit-code\n\
+                    ExecMainStatus=203\n\
+                    ExecMainStartTimestamp=@1717050601\n\
+                    ExecMainExitTimestamp=@1717050602\n";
+        let driver = driver_with(
+            &tmp,
+            calls.clone(),
+            vec![(
+                "show kronloop-metrics-daily-abc-123.service".into(),
+                show.into(),
+            )],
+        );
+        let job = sample("abc-123", "metrics-daily", "30 6 * * *");
+        let runner = Path::new("/usr/bin/kronloop-run");
+        driver.install(&job, runner).unwrap();
+
+        let report = driver
+            .reconcile(std::slice::from_ref(&job), runner)
+            .unwrap();
+
+        assert_eq!(report.failed_units.len(), 1);
+        let f = &report.failed_units[0];
+        assert_eq!(f.job_uuid, "abc-123");
+        assert_eq!(f.unit, "kronloop-metrics-daily-abc-123.service");
+        assert_eq!(f.result, "exit-code");
+        assert_eq!(f.exit_code, 203);
+        assert_eq!(f.started_at_ms, Some(1_717_050_601_000));
+        assert_eq!(f.exited_at_ms, Some(1_717_050_602_000));
+    }
+
+    #[test]
+    fn reconcile_ignores_units_that_are_not_failed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let show = "ActiveState=inactive\nResult=success\nExecMainStatus=0\n";
+        let driver = driver_with(
+            &tmp,
+            Arc::new(Mutex::new(vec![])),
+            vec![("show".into(), show.into())],
+        );
+        let job = sample("abc-123", "metrics-daily", "30 6 * * *");
+        let runner = Path::new("/usr/bin/kronloop-run");
+        driver.install(&job, runner).unwrap();
+
+        let report = driver
+            .reconcile(std::slice::from_ref(&job), runner)
+            .unwrap();
+        assert!(report.failed_units.is_empty(), "{report:?}");
+    }
+
+    #[test]
+    fn reconcile_collects_cron_errors_and_continues() {
+        let tmp = tempfile::tempdir().unwrap();
+        let driver = driver_with(&tmp, Arc::new(Mutex::new(vec![])), vec![]);
+        let bad = sample("bad-000", "weird", "0 9 * JAN *"); // untranslatable
+        let good = sample("ok-111", "metrics-daily", "30 6 * * *");
+
+        let report = driver
+            .reconcile(&[bad, good], Path::new("/usr/bin/kronloop-run"))
+            .unwrap();
+
+        assert_eq!(report.errors.len(), 1);
+        assert_eq!(report.errors[0].job_uuid, "bad-000");
+        assert_eq!(report.repaired.len(), 1, "good job still repaired");
+        assert_eq!(report.repaired[0].job_uuid, "ok-111");
+    }
+
+    #[test]
+    fn parse_systemd_show_parses_unix_timestamps_and_status() {
+        let st = parse_systemd_show(
+            "ActiveState=failed\n\
+             Result=exit-code\n\
+             ExecMainStatus=203\n\
+             ExecMainStartTimestamp=@1717050601\n\
+             ExecMainExitTimestamp=@1717050602.250\n",
+        );
+        assert_eq!(st.active_state, "failed");
+        assert_eq!(st.result, "exit-code");
+        assert_eq!(st.exec_main_status, Some(203));
+        assert_eq!(st.started_at_ms, Some(1_717_050_601_000));
+        assert_eq!(st.exited_at_ms, Some(1_717_050_602_250));
+    }
+
+    #[test]
+    fn parse_systemd_show_tolerates_formatted_or_empty_timestamps() {
+        // Older systemd without --timestamp=unix prints formatted dates;
+        // never-started units print nothing after `=`.
+        let st = parse_systemd_show(
+            "ActiveState=failed\n\
+             Result=exit-code\n\
+             ExecMainStatus=203\n\
+             ExecMainStartTimestamp=Thu 2026-06-11 06:30:01 EDT\n\
+             ExecMainExitTimestamp=\n",
+        );
+        assert_eq!(st.exec_main_status, Some(203));
+        assert_eq!(st.started_at_ms, None);
+        assert_eq!(st.exited_at_ms, None);
     }
 }

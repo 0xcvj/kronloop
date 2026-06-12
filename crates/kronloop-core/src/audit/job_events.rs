@@ -54,6 +54,41 @@ pub fn emit_job_run_manual(sink: &dyn AuditSink, job_id: &str, name: &str, ctx: 
     );
 }
 
+/// A reconcile pass found this job's scheduler unit drifted (stale runner
+/// path, missing file, …) and rewrote it.
+pub fn emit_job_reconcile_repair(
+    sink: &dyn AuditSink,
+    job_id: &str,
+    name: &str,
+    ctx: &AuditContext,
+) {
+    emit(
+        sink,
+        "job_reconcile_repair",
+        job_id,
+        ctx,
+        serde_json::json!({ "name": name }),
+    );
+}
+
+/// A reconcile pass found the job's unit in a failed state with no run row
+/// covering it and synthesized a failed run (exec-layer failure backfill).
+pub fn emit_run_backfill_exec_failure(
+    sink: &dyn AuditSink,
+    job_id: &str,
+    run_id: &str,
+    exit_code: i32,
+    ctx: &AuditContext,
+) {
+    emit(
+        sink,
+        "run_backfill_exec_failure",
+        job_id,
+        ctx,
+        serde_json::json!({ "run_id": run_id, "exit_code": exit_code }),
+    );
+}
+
 /// Build the `AuditEvent`, layer the cli_agent (when applicable), record it.
 /// Logs at warn level if the sink fails — never panics or propagates.
 fn emit(

@@ -10,12 +10,64 @@ pub struct InstalledEntry {
     pub cron: String,
 }
 
+/// A unit whose on-disk content no longer matched the freshly-rendered
+/// content (wrong runner path, stale template, missing file, …) and was
+/// rewritten during `reconcile`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepairedUnit {
+    pub job_uuid: String,
+    pub name: String,
+}
+
+/// A scheduler-level failure observed during `reconcile` for which the
+/// runner may never have started (e.g. systemd `203/EXEC`). The caller is
+/// responsible for backfilling a failed run row if none covers it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedUnitObservation {
+    pub job_uuid: String,
+    pub name: String,
+    /// Full scheduler unit name (e.g. `kronloop-metrics-daily-<uuid>.service`).
+    pub unit: String,
+    /// systemd `Result=` (e.g. `exit-code`, `signal`).
+    pub result: String,
+    /// Main-process exit status as reported by the scheduler; `-1` when unknown.
+    pub exit_code: i32,
+    /// Wall-clock timestamps of the failed invocation, when the scheduler
+    /// exposes them (`--timestamp=unix`); `None` when unparseable.
+    pub started_at_ms: Option<i64>,
+    pub exited_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReconcileError {
+    pub job_uuid: String,
+    pub name: String,
+    pub message: String,
+}
+
+/// Summary of a `reconcile` pass, for logging/audit by the caller.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReconcileReport {
+    pub repaired: Vec<RepairedUnit>,
+    pub failed_units: Vec<FailedUnitObservation>,
+    pub errors: Vec<ReconcileError>,
+}
+
 pub trait SchedulerDriver: Send + Sync {
     fn install(&self, job: &Job, runner_path: &Path) -> Result<()>;
     fn uninstall(&self, job_uuid: &str) -> Result<()>;
     fn list(&self) -> Result<Vec<InstalledEntry>>;
     fn is_installed(&self, job_uuid: &str) -> Result<bool> {
         Ok(self.list()?.iter().any(|e| e.job_uuid == job_uuid))
+    }
+    /// Re-render every enabled, non-deleted job's scheduler entry with the
+    /// currently-resolved `runner_path` and rewrite any whose on-disk content
+    /// drifted. Also scans for exec-layer failures the runner never recorded.
+    ///
+    /// Default is a no-op so drivers without drift semantics (cron, launchd,
+    /// Task Scheduler) keep compiling; the systemd driver overrides this.
+    fn reconcile(&self, _jobs: &[Job], _runner_path: &Path) -> Result<ReconcileReport> {
+        Ok(ReconcileReport::default())
     }
 }
 
