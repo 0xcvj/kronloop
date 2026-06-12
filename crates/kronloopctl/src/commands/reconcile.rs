@@ -114,6 +114,7 @@ pub async fn run(rt: &Runtime, json: bool) -> anyhow::Result<()> {
                 "repaired": report.repaired,
                 "backfilled_runs": backfilled,
                 "interrupted_runs": interrupted,
+                "untranslatable": report.untranslatable,
                 "errors": report.errors,
             }))?
         );
@@ -140,6 +141,13 @@ pub async fn run(rt: &Runtime, json: bool) -> anyhow::Result<()> {
             "closed interrupted run {} for {} (unit no longer active)",
             i["run_id"].as_str().unwrap_or("?"),
             i["job"].as_str().unwrap_or("?"),
+        );
+    }
+    for u in &report.untranslatable {
+        eprintln!(
+            "warning: {} ({}) is enabled but NOT scheduled — {}; fix the cron \
+             expression or the job will never fire",
+            u.name, u.job_uuid, u.message
         );
     }
     for e in &report.errors {

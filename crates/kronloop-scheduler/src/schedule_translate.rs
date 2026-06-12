@@ -87,7 +87,8 @@ fn parse_dow(s: &str) -> Result<&'static str, TranslateError> {
     }
 }
 
-/// Translate a single numeric field (with `*`, plain int, or `*/N` step).
+/// Translate a single numeric field (with `*`, plain int, `*/N` step,
+/// `A-B` range, or a comma-list of ints/ranges).
 /// Step values are not range-validated against the field cardinality;
 /// `*/35` for minutes is accepted and emits `0/35`.
 fn translate_field(
@@ -112,6 +113,40 @@ fn translate_field(
         }
         return Ok(format!("0/{n}"));
     }
+    if s.contains(',') {
+        let parts: Result<Vec<_>, _> = s
+            .split(',')
+            .map(|part| translate_element(part, field, min, max))
+            .collect();
+        return Ok(parts?.join(","));
+    }
+    translate_element(s, field, min, max)
+}
+
+/// One element of a (possibly comma-separated) numeric field: a plain int
+/// (`7` → `07`) or an inclusive range (`1-5` → systemd `01..05`).
+fn translate_element(
+    s: &str,
+    field: &'static str,
+    min: u32,
+    max: u32,
+) -> Result<String, TranslateError> {
+    if let Some((a, b)) = s.split_once('-') {
+        let start = parse_in_range(a, field, min, max)?;
+        let end = parse_in_range(b, field, min, max)?;
+        if start > end {
+            return Err(TranslateError::Unsupported {
+                field,
+                value: s.to_string(),
+            });
+        }
+        return Ok(format!("{start:02}..{end:02}"));
+    }
+    let n = parse_in_range(s, field, min, max)?;
+    Ok(format!("{n:02}"))
+}
+
+fn parse_in_range(s: &str, field: &'static str, min: u32, max: u32) -> Result<u32, TranslateError> {
     let n: u32 = s.parse().map_err(|_| TranslateError::Unsupported {
         field,
         value: s.to_string(),
@@ -122,7 +157,7 @@ fn translate_field(
             value: s.to_string(),
         });
     }
-    Ok(format!("{n:02}"))
+    Ok(n)
 }
 
 /// Lowercase, ASCII-only, dash-separated slug for use in systemd unit names.
@@ -247,6 +282,64 @@ mod tests {
         assert!(matches!(
             cron_to_oncalendar("0 25 * * *"),
             Err(TranslateError::Unsupported { field: "hour", .. })
+        ));
+    }
+
+    #[test]
+    fn quarterly_month_list() {
+        // The brain-review-quarterly incident cron: must match the
+        // hand-authored unit byte-for-byte so reconcile doesn't churn it.
+        assert_eq!(
+            cron_to_oncalendar("35 10 1 1,4,7,10 *").unwrap(),
+            "*-01,04,07,10-01 10:35:00"
+        );
+    }
+
+    #[test]
+    fn comma_separated_dom_list() {
+        assert_eq!(
+            cron_to_oncalendar("0 9 1,15 * *").unwrap(),
+            "*-*-01,15 09:00:00"
+        );
+    }
+
+    #[test]
+    fn numeric_month_range() {
+        assert_eq!(
+            cron_to_oncalendar("0 9 1 1-3 *").unwrap(),
+            "*-01..03-01 09:00:00"
+        );
+    }
+
+    #[test]
+    fn dom_list_with_range() {
+        assert_eq!(
+            cron_to_oncalendar("0 9 1-3,6 * *").unwrap(),
+            "*-*-01..03,06 09:00:00"
+        );
+    }
+
+    #[test]
+    fn rejects_out_of_range_month_in_list() {
+        assert!(matches!(
+            cron_to_oncalendar("0 9 * 1,13 *"),
+            Err(TranslateError::Unsupported { field: "month", .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_reversed_numeric_range() {
+        assert!(matches!(
+            cron_to_oncalendar("0 9 * 5-1 *"),
+            Err(TranslateError::Unsupported { field: "month", .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_named_value_in_list() {
+        assert!(matches!(
+            cron_to_oncalendar("0 9 * 1,FEB *"),
+            Err(TranslateError::Unsupported { field: "month", .. })
         ));
     }
 

@@ -1,6 +1,6 @@
 use crate::driver::{
     CommandRunner, FailedUnitObservation, InactiveUnitObservation, InstalledEntry, ReconcileError,
-    ReconcileReport, RepairedUnit, SchedulerDriver,
+    ReconcileReport, RepairedUnit, SchedulerDriver, UntranslatableJob,
 };
 use crate::schedule_translate::{cron_to_oncalendar, slug_for};
 use anyhow::{bail, Context, Result};
@@ -253,9 +253,13 @@ impl<R: CommandRunner> SchedulerDriver for SystemdDriver<R> {
             let oncalendar = match cron_to_oncalendar(&job.cron) {
                 Ok(o) => o,
                 Err(e) => {
-                    report.errors.push(ReconcileError {
+                    // No unit can be written for this job, so it will never
+                    // fire despite being enabled — report it loudly rather
+                    // than burying it among operational errors.
+                    report.untranslatable.push(UntranslatableJob {
                         job_uuid: job.id.clone(),
                         name: job.name.clone(),
+                        cron: job.cron.clone(),
                         message: format!("translate cron {:?}: {e}", job.cron),
                     });
                     continue;
@@ -1152,8 +1156,17 @@ mod tests {
             .reconcile(&[bad, good], Path::new("/usr/bin/kronloop-run"))
             .unwrap();
 
-        assert_eq!(report.errors.len(), 1);
-        assert_eq!(report.errors[0].job_uuid, "bad-000");
+        // Translate failures land in the dedicated `untranslatable` field —
+        // an enabled job that can't be scheduled must be loudly visible.
+        assert_eq!(report.untranslatable.len(), 1);
+        assert_eq!(report.untranslatable[0].job_uuid, "bad-000");
+        assert_eq!(report.untranslatable[0].cron, "0 9 * JAN *");
+        assert!(
+            report.untranslatable[0].message.contains("translate cron"),
+            "{:?}",
+            report.untranslatable[0].message
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
         assert_eq!(report.repaired.len(), 1, "good job still repaired");
         assert_eq!(report.repaired[0].job_uuid, "ok-111");
     }

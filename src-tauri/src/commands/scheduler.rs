@@ -61,6 +61,14 @@ pub async fn reconcile_all(state: &AppState) -> Result<u64, ApiError> {
             &ctx,
         );
     }
+    for u in &report.untranslatable {
+        tracing::warn!(
+            job = %u.name,
+            cron = %u.cron,
+            "reconcile: job is enabled but NOT scheduled — {}; fix the cron expression or the job will never fire",
+            u.message
+        );
+    }
     for e in &report.errors {
         tracing::warn!(job = %e.name, "reconcile: {}", e.message);
     }

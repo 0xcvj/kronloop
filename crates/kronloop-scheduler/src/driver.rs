@@ -61,6 +61,19 @@ pub struct ReconcileError {
     pub message: String,
 }
 
+/// An enabled job whose cron expression could not be translated to the
+/// scheduler's native schedule format. Per the "translation fails ⇒ no unit
+/// written" contract the job is NOT scheduled, so callers must surface this
+/// loudly — an enabled job that silently never fires is exactly the failure
+/// mode this field exists to prevent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UntranslatableJob {
+    pub job_uuid: String,
+    pub name: String,
+    pub cron: String,
+    pub message: String,
+}
+
 /// Summary of a `reconcile` pass, for logging/audit by the caller.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReconcileReport {
@@ -68,6 +81,9 @@ pub struct ReconcileReport {
     pub failed_units: Vec<FailedUnitObservation>,
     /// Units in a settled state: their open run rows are orphans to reap.
     pub inactive_units: Vec<InactiveUnitObservation>,
+    /// Enabled jobs whose cron failed to translate — they have NO scheduler
+    /// unit and will never fire until the cron is fixed.
+    pub untranslatable: Vec<UntranslatableJob>,
     pub errors: Vec<ReconcileError>,
 }
 

@@ -12,6 +12,7 @@ pub use cron_driver::CronDriver;
 pub use driver::{
     CmdOutput, CommandRunner, FailedUnitObservation, InactiveUnitObservation, InstalledEntry,
     RealCommandRunner, ReconcileError, ReconcileReport, RepairedUnit, SchedulerDriver,
+    UntranslatableJob,
 };
 pub use factory::default_driver;
 pub use launchd_driver::LaunchdDriver;
