@@ -10,8 +10,8 @@ pub mod task_scheduler_driver;
 
 pub use cron_driver::CronDriver;
 pub use driver::{
-    CmdOutput, CommandRunner, FailedUnitObservation, InstalledEntry, RealCommandRunner,
-    ReconcileError, ReconcileReport, RepairedUnit, SchedulerDriver,
+    CmdOutput, CommandRunner, FailedUnitObservation, InactiveUnitObservation, InstalledEntry,
+    RealCommandRunner, ReconcileError, ReconcileReport, RepairedUnit, SchedulerDriver,
 };
 pub use factory::default_driver;
 pub use launchd_driver::LaunchdDriver;

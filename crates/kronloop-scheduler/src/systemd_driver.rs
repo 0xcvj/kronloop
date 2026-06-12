@@ -1,6 +1,6 @@
 use crate::driver::{
-    CommandRunner, FailedUnitObservation, InstalledEntry, ReconcileError, ReconcileReport,
-    RepairedUnit, SchedulerDriver,
+    CommandRunner, FailedUnitObservation, InactiveUnitObservation, InstalledEntry, ReconcileError,
+    ReconcileReport, RepairedUnit, SchedulerDriver,
 };
 use crate::schedule_translate::{cron_to_oncalendar, slug_for};
 use anyhow::{bail, Context, Result};
@@ -321,6 +321,23 @@ impl<R: CommandRunner> SchedulerDriver for SystemdDriver<R> {
                 _ => continue,
             };
             let status = parse_systemd_show(&show.stdout);
+            // Orphan-run reaping (Fix 2b): a unit in a *settled* state cannot
+            // be running this job right now, so any `runs` row of this job
+            // still missing `ended_at` is an orphan the caller may close as
+            // interrupted (runner SIGKILLed by suspend/shutdown mid-run —
+            // common with Persistent=true catch-up fires). Unknown/empty
+            // ActiveState (systemctl hiccup) is deliberately NOT settled:
+            // never risk closing a genuinely in-flight run. Transitional
+            // states (activating/deactivating/reloading) are also skipped —
+            // the next reconcile pass will catch them once settled.
+            if matches!(status.active_state.as_str(), "inactive" | "failed") {
+                report.inactive_units.push(InactiveUnitObservation {
+                    job_uuid: job.id.clone(),
+                    name: job.name.clone(),
+                    unit: unit.clone(),
+                    active_state: status.active_state.clone(),
+                });
+            }
             if status.active_state == "failed" {
                 report.failed_units.push(FailedUnitObservation {
                     job_uuid: job.id.clone(),
@@ -1139,6 +1156,101 @@ mod tests {
         assert_eq!(report.errors[0].job_uuid, "bad-000");
         assert_eq!(report.repaired.len(), 1, "good job still repaired");
         assert_eq!(report.repaired[0].job_uuid, "ok-111");
+    }
+
+    // ---- orphaned-"running"-run reaping (Fix 2b) ----
+
+    #[test]
+    fn reconcile_reports_settled_units_for_orphan_reaping() {
+        let tmp = tempfile::tempdir().unwrap();
+        let show = "ActiveState=inactive\nResult=success\nExecMainStatus=0\n";
+        let driver = driver_with(
+            &tmp,
+            Arc::new(Mutex::new(vec![])),
+            vec![(
+                "show kronloop-metrics-daily-abc-123.service".into(),
+                show.into(),
+            )],
+        );
+        let job = sample("abc-123", "metrics-daily", "30 6 * * *");
+        let runner = Path::new("/usr/bin/kronloop-run");
+        driver.install(&job, runner).unwrap();
+
+        let report = driver
+            .reconcile(std::slice::from_ref(&job), runner)
+            .unwrap();
+
+        assert_eq!(report.inactive_units.len(), 1, "{report:?}");
+        let u = &report.inactive_units[0];
+        assert_eq!(u.job_uuid, "abc-123");
+        assert_eq!(u.name, "metrics-daily");
+        assert_eq!(u.unit, "kronloop-metrics-daily-abc-123.service");
+        assert_eq!(u.active_state, "inactive");
+    }
+
+    #[test]
+    fn reconcile_does_not_report_active_units_as_settled() {
+        let tmp = tempfile::tempdir().unwrap();
+        // A genuinely in-flight run (e.g. a long claude -p job): its open run
+        // row must be left alone, so the unit must NOT appear settled.
+        for state in ["active", "activating"] {
+            let show = format!("ActiveState={state}\nResult=success\n");
+            let driver = driver_with(
+                &tmp,
+                Arc::new(Mutex::new(vec![])),
+                vec![("show".into(), show)],
+            );
+            let job = sample("abc-123", "metrics-daily", "30 6 * * *");
+            let runner = Path::new("/usr/bin/kronloop-run");
+            driver.install(&job, runner).unwrap();
+
+            let report = driver
+                .reconcile(std::slice::from_ref(&job), runner)
+                .unwrap();
+            assert!(
+                report.inactive_units.is_empty(),
+                "state {state}: {report:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reconcile_treats_unknown_active_state_as_possibly_running() {
+        let tmp = tempfile::tempdir().unwrap();
+        // No show response → empty stdout → ActiveState unknown. Never risk
+        // closing a live run on a probe hiccup.
+        let driver = driver_with(&tmp, Arc::new(Mutex::new(vec![])), vec![]);
+        let job = sample("abc-123", "metrics-daily", "30 6 * * *");
+        let runner = Path::new("/usr/bin/kronloop-run");
+        driver.install(&job, runner).unwrap();
+
+        let report = driver
+            .reconcile(std::slice::from_ref(&job), runner)
+            .unwrap();
+        assert!(report.inactive_units.is_empty(), "{report:?}");
+    }
+
+    #[test]
+    fn reconcile_reports_failed_units_as_settled_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let show = "ActiveState=failed\nResult=exit-code\nExecMainStatus=203\n";
+        let driver = driver_with(
+            &tmp,
+            Arc::new(Mutex::new(vec![])),
+            vec![("show".into(), show.into())],
+        );
+        let job = sample("abc-123", "metrics-daily", "30 6 * * *");
+        let runner = Path::new("/usr/bin/kronloop-run");
+        driver.install(&job, runner).unwrap();
+
+        let report = driver
+            .reconcile(std::slice::from_ref(&job), runner)
+            .unwrap();
+        // A failed unit is both a backfill candidate and not-running, so any
+        // open run row it owns is an orphan.
+        assert_eq!(report.failed_units.len(), 1);
+        assert_eq!(report.inactive_units.len(), 1);
+        assert_eq!(report.inactive_units[0].active_state, "failed");
     }
 
     #[test]

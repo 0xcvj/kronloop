@@ -38,6 +38,22 @@ pub struct FailedUnitObservation {
     pub exited_at_ms: Option<i64>,
 }
 
+/// A unit observed in a *settled* (definitely not running) state during
+/// `reconcile`. Any `runs` row of this job still missing `ended_at` cannot be
+/// in flight — the runner was killed before recording completion (machine
+/// suspended/rebooted mid-run) — so the caller may close it as interrupted.
+/// Units whose state is active/activating, or unknown (probe failed), are
+/// deliberately never reported here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InactiveUnitObservation {
+    pub job_uuid: String,
+    pub name: String,
+    /// Full scheduler unit name (e.g. `kronloop-metrics-daily-<uuid>.service`).
+    pub unit: String,
+    /// The settled state observed (`inactive` or `failed`).
+    pub active_state: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReconcileError {
     pub job_uuid: String,
@@ -50,6 +66,8 @@ pub struct ReconcileError {
 pub struct ReconcileReport {
     pub repaired: Vec<RepairedUnit>,
     pub failed_units: Vec<FailedUnitObservation>,
+    /// Units in a settled state: their open run rows are orphans to reap.
+    pub inactive_units: Vec<InactiveUnitObservation>,
     pub errors: Vec<ReconcileError>,
 }
 

@@ -58,12 +58,62 @@ pub async fn run(rt: &Runtime, json: bool) -> anyhow::Result<()> {
         }
     }
 
+    // Reap orphaned "running" runs: an open run row (`ended_at IS NULL`) whose
+    // unit is in a settled state means kronloop-run was killed before writing
+    // its completion (machine suspended/rebooted mid-run, common with
+    // Persistent=true catch-up fires). Close it as interrupted so History
+    // stops showing the job as running forever. Runs whose unit is still
+    // active — or whose job is unknown — are left untouched.
+    let inactive: Vec<(String, String)> = report
+        .inactive_units
+        .iter()
+        .map(|u| {
+            (
+                u.job_uuid.clone(),
+                format!(
+                    "run interrupted: unit {} is {} but this run never recorded \
+                     completion (runner likely killed by suspend/shutdown mid-run); \
+                     closed by `kronloopctl reconcile`.",
+                    u.unit, u.active_state
+                ),
+            )
+        })
+        .collect();
+    let mut interrupted: Vec<serde_json::Value> = Vec::new();
+    match rt.repo.reap_interrupted_runs(&inactive).await {
+        Ok(closed) => {
+            for run in &closed {
+                let observed = report
+                    .inactive_units
+                    .iter()
+                    .find(|u| u.job_uuid == run.job_id);
+                let unit = observed.map(|u| u.unit.as_str()).unwrap_or("?");
+                job_events::emit_run_reap_interrupted(
+                    &*rt.audit_sink,
+                    &run.job_id,
+                    &run.id,
+                    unit,
+                    &rt.ctx,
+                );
+                interrupted.push(serde_json::json!({
+                    "job": observed.map(|u| u.name.as_str()).unwrap_or("?"),
+                    "run_id": run.id,
+                    "unit": unit,
+                }));
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "interrupted-run reap failed");
+        }
+    }
+
     if json {
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "repaired": report.repaired,
                 "backfilled_runs": backfilled,
+                "interrupted_runs": interrupted,
                 "errors": report.errors,
             }))?
         );
@@ -83,6 +133,13 @@ pub async fn run(rt: &Runtime, json: bool) -> anyhow::Result<()> {
             b["run_id"].as_str().unwrap_or("?"),
             b["job"].as_str().unwrap_or("?"),
             b["exit_code"]
+        );
+    }
+    for i in &interrupted {
+        println!(
+            "closed interrupted run {} for {} (unit no longer active)",
+            i["run_id"].as_str().unwrap_or("?"),
+            i["job"].as_str().unwrap_or("?"),
         );
     }
     for e in &report.errors {

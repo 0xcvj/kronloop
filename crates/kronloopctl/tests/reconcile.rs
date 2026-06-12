@@ -57,5 +57,10 @@ fn reconcile_skips_disabled_jobs_and_reports_json() {
         serde_json::from_slice(&out.get_output().stdout).expect("json output");
     assert_eq!(body["repaired"].as_array().unwrap().len(), 0);
     assert_eq!(body["backfilled_runs"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        body["interrupted_runs"].as_array().unwrap().len(),
+        0,
+        "orphan-run reap must be surfaced in --json output"
+    );
     assert_eq!(body["errors"].as_array().unwrap().len(), 0);
 }

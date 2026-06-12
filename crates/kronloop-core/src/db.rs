@@ -481,6 +481,59 @@ impl Repo {
         Ok(rows)
     }
 
+    /// Runs that started but never recorded completion (`ended_at IS NULL`),
+    /// oldest first.
+    pub async fn list_open_runs(&self) -> CoreResult<Vec<Run>> {
+        let rows: Vec<Run> = sqlx::query_as::<_, Run>(
+            "SELECT id, job_id, trigger, started_at, ended_at, exit_code, \
+             duration_ms, tokens_in, tokens_out, CAST(timed_out AS BOOLEAN) AS timed_out, \
+             log_path FROM runs WHERE ended_at IS NULL ORDER BY started_at ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
+    /// Close orphaned "running" runs as interrupted (reconcile Fix 2b).
+    ///
+    /// `inactive_jobs` is `(job_id, reason)` for every job whose scheduler
+    /// unit was observed in a settled (not running) state. Any run of those
+    /// jobs still missing `ended_at` cannot actually be in flight — the
+    /// runner was killed before writing its completion row (machine
+    /// suspended/rebooted mid-run) — so it is closed with `ended_at = now`
+    /// and the [`crate::run::INTERRUPTED_EXIT_CODE`] sentinel, and `reason`
+    /// is appended to its log. Runs of unlisted jobs (unit active, job gone,
+    /// probe failed) are left untouched. Idempotent: only `ended_at IS NULL`
+    /// rows are considered, so already-closed runs are never revisited.
+    pub async fn reap_interrupted_runs(
+        &self,
+        inactive_jobs: &[(String, String)],
+    ) -> CoreResult<Vec<Run>> {
+        if inactive_jobs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut closed = Vec::new();
+        for run in self.list_open_runs().await? {
+            let Some((_, reason)) = inactive_jobs.iter().find(|(id, _)| *id == run.job_id) else {
+                continue;
+            };
+            let now = chrono::Utc::now().timestamp_millis();
+            self.finish_run_at(
+                &run.id,
+                crate::run::INTERRUPTED_EXIT_CODE,
+                (now - run.started_at).max(0),
+                false,
+                None,
+                None,
+                now,
+            )
+            .await?;
+            append_log_line(&run.log_path, reason);
+            closed.push(self.get_run(&run.id).await?);
+        }
+        Ok(closed)
+    }
+
     pub async fn reap_orphan_runs(&self, older_than_ms: i64) -> CoreResult<u64> {
         let cutoff = chrono::Utc::now().timestamp_millis() - older_than_ms;
         let res = sqlx::query(
@@ -492,6 +545,27 @@ impl Repo {
         .execute(&self.pool)
         .await?;
         Ok(res.rows_affected())
+    }
+}
+
+/// Best-effort append to a run's log file (created if the runner died before
+/// opening it). Failures are logged, never propagated — closing the run row
+/// matters more than annotating the log.
+fn append_log_line(log_path: &str, line: &str) {
+    use std::io::Write;
+    let path = std::path::Path::new(log_path);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        Ok(mut f) => {
+            let _ = writeln!(f, "{line}");
+        }
+        Err(e) => tracing::warn!(log = %log_path, error = %e, "append to run log failed"),
     }
 }
 
@@ -671,6 +745,139 @@ mod tests {
             .await
             .unwrap();
         assert!(synthesized.is_none());
+    }
+
+    // ---- orphaned-"running"-run reaping (Fix 2b) ----
+
+    #[tokio::test]
+    async fn reap_interrupted_closes_open_run_with_interrupted_marker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(&tmp);
+        dirs.ensure().unwrap();
+        let repo = Repo::open_in_memory().await.unwrap();
+        let job = make_job(&repo, &dirs, "threads-classify").await;
+
+        // Runner SIGKILLed mid-run: row exists, completion never written.
+        let orphan = repo
+            .start_run(&dirs, &job.id, Trigger::Scheduled)
+            .await
+            .unwrap();
+        assert!(orphan.ended_at.is_none());
+
+        let before = chrono::Utc::now().timestamp_millis();
+        let closed = repo
+            .reap_interrupted_runs(&[(job.id.clone(), "interrupted by reconcile".into())])
+            .await
+            .unwrap();
+        let after = chrono::Utc::now().timestamp_millis();
+
+        assert_eq!(closed.len(), 1);
+        let run = &closed[0];
+        assert_eq!(run.id, orphan.id);
+        assert_eq!(run.exit_code, Some(crate::run::INTERRUPTED_EXIT_CODE));
+        let ended = run.ended_at.expect("must be closed");
+        assert!(ended >= before && ended <= after);
+        assert!(!run.timed_out);
+        let log = std::fs::read_to_string(&run.log_path).unwrap();
+        assert!(
+            log.contains("interrupted by reconcile"),
+            "log must explain the close: {log}"
+        );
+    }
+
+    #[tokio::test]
+    async fn reap_interrupted_leaves_runs_of_unlisted_jobs_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(&tmp);
+        dirs.ensure().unwrap();
+        let repo = Repo::open_in_memory().await.unwrap();
+        let idle = make_job(&repo, &dirs, "idle-job").await;
+        let busy = make_job(&repo, &dirs, "busy-job").await;
+
+        let orphan = repo
+            .start_run(&dirs, &idle.id, Trigger::Scheduled)
+            .await
+            .unwrap();
+        // busy-job's unit is still active: it must NOT be in the inactive
+        // list and its open run must stay open.
+        let in_flight = repo
+            .start_run(&dirs, &busy.id, Trigger::Scheduled)
+            .await
+            .unwrap();
+
+        let closed = repo
+            .reap_interrupted_runs(&[(idle.id.clone(), "interrupted".into())])
+            .await
+            .unwrap();
+
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].id, orphan.id);
+        let still_open = repo.get_run(&in_flight.id).await.unwrap();
+        assert!(still_open.ended_at.is_none(), "in-flight run was touched");
+        assert!(still_open.exit_code.is_none());
+    }
+
+    #[tokio::test]
+    async fn reap_interrupted_is_idempotent_and_skips_finished_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(&tmp);
+        dirs.ensure().unwrap();
+        let repo = Repo::open_in_memory().await.unwrap();
+        let job = make_job(&repo, &dirs, "comments-digest").await;
+
+        // A clean, completed run must never be revisited.
+        let ok = repo
+            .start_run(&dirs, &job.id, Trigger::Scheduled)
+            .await
+            .unwrap();
+        repo.finish_run(&ok.id, 0, 500, false, None, None)
+            .await
+            .unwrap();
+
+        let orphan = repo
+            .start_run(&dirs, &job.id, Trigger::Scheduled)
+            .await
+            .unwrap();
+
+        let inactive = vec![(job.id.clone(), "interrupted".into())];
+        let first = repo.reap_interrupted_runs(&inactive).await.unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].id, orphan.id);
+        let first_ended = first[0].ended_at.unwrap();
+
+        // Second reconcile pass: nothing left to close, nothing re-touched.
+        let second = repo.reap_interrupted_runs(&inactive).await.unwrap();
+        assert!(second.is_empty(), "second pass must close nothing");
+        let unchanged = repo.get_run(&orphan.id).await.unwrap();
+        assert_eq!(unchanged.ended_at, Some(first_ended));
+        assert_eq!(unchanged.exit_code, Some(crate::run::INTERRUPTED_EXIT_CODE));
+        let ok_after = repo.get_run(&ok.id).await.unwrap();
+        assert_eq!(ok_after.exit_code, Some(0), "clean run must keep exit 0");
+    }
+
+    #[tokio::test]
+    async fn list_open_runs_returns_only_unfinished_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(&tmp);
+        dirs.ensure().unwrap();
+        let repo = Repo::open_in_memory().await.unwrap();
+        let job = make_job(&repo, &dirs, "metrics-daily").await;
+
+        let done = repo
+            .start_run(&dirs, &job.id, Trigger::Scheduled)
+            .await
+            .unwrap();
+        repo.finish_run(&done.id, 0, 100, false, None, None)
+            .await
+            .unwrap();
+        let open = repo
+            .start_run(&dirs, &job.id, Trigger::Scheduled)
+            .await
+            .unwrap();
+
+        let open_runs = repo.list_open_runs().await.unwrap();
+        assert_eq!(open_runs.len(), 1);
+        assert_eq!(open_runs[0].id, open.id);
     }
 
     #[tokio::test]

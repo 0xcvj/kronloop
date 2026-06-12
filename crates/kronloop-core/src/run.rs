@@ -1,5 +1,11 @@
 use serde::{Deserialize, Serialize};
 
+/// Sentinel exit code for runs closed by the reconcile orphan reap: the
+/// runner was SIGKILLed (machine suspended/rebooted mid-run) before it could
+/// write its completion row, so the real exit status is unknowable. Distinct
+/// from a clean success — the UI renders it as a failed run, never `ok`.
+pub const INTERRUPTED_EXIT_CODE: i32 = -1;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[sqlx(type_name = "TEXT", rename_all = "lowercase")]
 pub enum Trigger {

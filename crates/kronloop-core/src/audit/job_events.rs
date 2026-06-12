@@ -89,6 +89,26 @@ pub fn emit_run_backfill_exec_failure(
     );
 }
 
+/// A reconcile pass found this run still open (`ended_at IS NULL`) while its
+/// scheduler unit was no longer active, and closed it as interrupted: the
+/// runner was killed before recording completion (e.g. machine suspended or
+/// rebooted mid-run).
+pub fn emit_run_reap_interrupted(
+    sink: &dyn AuditSink,
+    job_id: &str,
+    run_id: &str,
+    unit: &str,
+    ctx: &AuditContext,
+) {
+    emit(
+        sink,
+        "run_reap_interrupted",
+        job_id,
+        ctx,
+        serde_json::json!({ "run_id": run_id, "unit": unit }),
+    );
+}
+
 /// Build the `AuditEvent`, layer the cli_agent (when applicable), record it.
 /// Logs at warn level if the sink fails — never panics or propagates.
 fn emit(
