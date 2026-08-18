@@ -9,8 +9,16 @@ use tauri::Manager;
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "relay=info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                // Post-rename crate names. The pre-rename directive was
+                // "relay=info", which matched nothing after the crates were
+                // renamed to kronloop-* — RUST_LOG was the only way to see
+                // any info-level log, silently, since 2026-05-30. Covers
+                // this binary's own crate plus the two workspace crates it
+                // links directly (kronloop-run is a separate process and
+                // sets its own filter).
+                "kronloop=info,kronloop_core=info,kronloop_scheduler=info".into()
+            }),
         )
         .init();
 

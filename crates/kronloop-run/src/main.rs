@@ -425,9 +425,21 @@ fn inject_secrets(
                 env.insert(key_name.clone(), value);
             }
             Ok(None) => {
+                // A key in `secret_keys` is one the job owner explicitly asked
+                // to be sourced from the keyring. If it's missing there, any
+                // value already in `env` (e.g. from a `job.env` snapshot taken
+                // at creation/edit time) must not silently stand in for it —
+                // that's how a job kept running on a dead token for six weeks
+                // with no visible error. Remove it so absence is loud.
+                let had_stale_value = env.remove(key_name).is_some();
                 tracing::warn!(
-                    "secret `{}`: not present in keyring; job will run without it",
-                    key_name
+                    "secret `{}`: not present in keyring; job will run without it{}",
+                    key_name,
+                    if had_stale_value {
+                        " (removed a stale value that was shadowing this miss)"
+                    } else {
+                        ""
+                    }
                 );
             }
             Err(e) => {
@@ -809,6 +821,31 @@ mod tests {
         };
         super::inject_secrets(&mut env, &["GITHUB_TOKEN".into()], &backend, &ctx);
         assert!(!env.contains_key("GITHUB_TOKEN"));
+    }
+
+    #[test]
+    fn inject_secrets_removes_stale_value_on_keyring_miss() {
+        // Regression test: `env` can already hold a value for `key_name`
+        // before `inject_secrets` runs (e.g. from a `job.env` snapshot). A
+        // keyring miss used to leave that stale value in place, making a
+        // dead secret indistinguishable from a live one — this is exactly
+        // how jobs kept running on a six-week-old Threads token with zero
+        // errors. A miss must clear it, not shadow it.
+        use kronloop_core::audit::AuditContext;
+        use kronloop_core::secrets::InMemoryBackend;
+
+        let backend = InMemoryBackend::new(); // deliberately empty: a miss
+        let mut env = std::collections::BTreeMap::new();
+        env.insert("GITHUB_TOKEN".to_string(), "stale-frozen-value".to_string());
+        let ctx = AuditContext::JobRun {
+            job_id: "j1".into(),
+            run_id: "r1".into(),
+        };
+        super::inject_secrets(&mut env, &["GITHUB_TOKEN".into()], &backend, &ctx);
+        assert!(
+            !env.contains_key("GITHUB_TOKEN"),
+            "a keyring miss must not leave a pre-existing value in place"
+        );
     }
 
     #[test]

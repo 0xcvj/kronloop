@@ -77,6 +77,29 @@ pub struct ImportEnvFileArgs {
     pub path: String,
 }
 
+/// Parses a single `KEY=VALUE` (optionally `export KEY=VALUE`, shell-style)
+/// line from an env file. Returns `None` for blank/comment lines or lines
+/// with no `=`. Strips surrounding quotes from the value.
+///
+/// Shared by `import_env_file` and its tests so the two can never drift —
+/// a prior version duplicated this logic and only the test copy got fixed
+/// when the `export ` prefix bug was found, which is exactly how a keyring
+/// entry named `export THREADS_ACCESS_TOKEN` happened in the first place.
+fn parse_env_line(line: &str) -> Option<(String, String)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+    let (k, v) = trimmed.split_once('=')?;
+    let key = k.trim();
+    let key = key.strip_prefix("export ").map(str::trim).unwrap_or(key);
+    let value = v.trim().trim_matches(|c| c == '"' || c == '\'');
+    if key.is_empty() {
+        return None;
+    }
+    Some((key.to_string(), value.to_string()))
+}
+
 /// Reads a KEY=VALUE env file (skipping blanks and `#`-prefixed comments)
 /// and writes each entry to keyring + known_secret_keys. Source file is
 /// left untouched. Returns the number of secrets imported.
@@ -94,26 +117,16 @@ pub async fn import_env_file(
     };
     let mut count = 0u32;
     for line in contents.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let Some((k, v)) = trimmed.split_once('=') else {
+        let Some((key, value)) = parse_env_line(line) else {
             continue;
         };
-        let key = k.trim();
-        // Strip optional surrounding quotes from value.
-        let value = v.trim().trim_matches(|c| c == '"' || c == '\'');
-        if key.is_empty() {
-            continue;
-        }
         state
             .secrets
-            .set_with_context(key, value, &ctx)
+            .set_with_context(&key, &value, &ctx)
             .map_err(|e| ApiError::Internal {
                 message: e.to_string(),
             })?;
-        state.repo.record_known_secret_name(key).await?;
+        state.repo.record_known_secret_name(&key).await?;
         count += 1;
     }
     Ok(count)
@@ -121,25 +134,13 @@ pub async fn import_env_file(
 
 #[cfg(test)]
 mod tests {
-    // Pure parsing helper extracted so we can test without a Tauri State
-    // and without touching the keyring.
+    use super::parse_env_line;
+
+    // Exercises the same `parse_env_line` that `import_env_file` calls, so we
+    // test without a Tauri State and without touching the keyring, but can't
+    // drift from the real parsing behavior.
     fn parse_env_lines(contents: &str) -> Vec<(String, String)> {
-        contents
-            .lines()
-            .filter_map(|line| {
-                let trimmed = line.trim();
-                if trimmed.is_empty() || trimmed.starts_with('#') {
-                    return None;
-                }
-                let (k, v) = trimmed.split_once('=')?;
-                let key = k.trim().to_string();
-                let value = v.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
-                if key.is_empty() {
-                    return None;
-                }
-                Some((key, value))
-            })
-            .collect()
+        contents.lines().filter_map(parse_env_line).collect()
     }
 
     #[test]
@@ -161,6 +162,30 @@ mod tests {
         let parsed = parse_env_lines("DOUBLE=\"hello\"\nSINGLE='world'\n");
         assert_eq!(parsed[0].1, "hello");
         assert_eq!(parsed[1].1, "world");
+    }
+
+    #[test]
+    fn strips_leading_export_keyword() {
+        // Regression test: the importer used to keep `export ` as part of the
+        // key name (`export THREADS_ACCESS_TOKEN` instead of
+        // `THREADS_ACCESS_TOKEN`), so every keyring lookup by the clean name
+        // missed silently. See parse_env_line's doc comment.
+        let parsed = parse_env_lines("export THREADS_ACCESS_TOKEN=abc123\n");
+        assert_eq!(
+            parsed,
+            vec![("THREADS_ACCESS_TOKEN".to_string(), "abc123".to_string())]
+        );
+    }
+
+    #[test]
+    fn export_prefix_is_case_sensitive_and_requires_a_space() {
+        // "exported_at" contains "export" but not "export " — must not be
+        // mistaken for the shell keyword and mangled.
+        let parsed = parse_env_lines("exported_at=2026-01-01\n");
+        assert_eq!(
+            parsed,
+            vec![("exported_at".to_string(), "2026-01-01".to_string())]
+        );
     }
 
     #[test]
