@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod invocation;
+pub mod memory;
 mod repo;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, sqlx::FromRow)]

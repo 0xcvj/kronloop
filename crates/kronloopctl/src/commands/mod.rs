@@ -12,6 +12,7 @@ pub mod kronbot_create;
 pub mod kronbot_delete;
 pub mod kronbot_job_update;
 pub mod kronbot_list;
+pub mod kronbot_memory;
 pub mod kronbot_show;
 
 use crate::cli::{Cli, Cmd, JobCmd, KronbotCmd};
@@ -21,6 +22,7 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
     let json = cli.json;
     match cli.command {
         Cmd::Kronbot { cmd } => match cmd {
+            KronbotCmd::Memory(args) => kronbot_memory::run(&rt, args, json).await,
             KronbotCmd::List => kronbot_list::run(&rt, json).await,
             KronbotCmd::Show { slug } => kronbot_show::run(&rt, &slug, json).await,
             KronbotCmd::Create(args) => kronbot_create::run(&rt, args, json).await,

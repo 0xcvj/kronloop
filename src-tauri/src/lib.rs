@@ -57,6 +57,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::audit::list_audit_events,
+            commands::kronbots::get_memory,
+            commands::kronbots::save_memory,
+            commands::kronbots::list_memory_revisions,
+            commands::kronbots::revert_memory,
+            commands::kronbots::list_run_memory_revisions,
             commands::kronbots::list_kronbots,
             commands::kronbots::get_kronbot,
             commands::kronbots::create_kronbot,

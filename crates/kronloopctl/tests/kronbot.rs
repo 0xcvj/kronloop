@@ -89,3 +89,60 @@ fn job_update_kronbot_none_clears() {
         .assert()
         .code(2);
 }
+
+#[test]
+fn memory_revisions_and_revert() {
+    let td = tempfile::tempdir().unwrap();
+    let bot = ctl(&td, &["kronbot", "create", "--name", "Writer"]);
+    let root = td.path();
+    let dirs = kronloop_core::paths::Dirs {
+        data: root.into(),
+        prompts: root.join("prompts"),
+        logs: root.join("logs"),
+        runs: root.join("runs"),
+        backups: root.join("backups"),
+        kronbots: root.join("kronbots"),
+    };
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let revision = rt.block_on(async {
+        let repo = kronloop_core::db::Repo::open_file(&dirs.db_path())
+            .await
+            .unwrap();
+        repo.write_memory_manual(&dirs, bot["id"].as_str().unwrap(), "short posts\n")
+            .await
+            .unwrap()
+            .unwrap()
+    });
+    Command::cargo_bin("kronloopctl")
+        .unwrap()
+        .env("KRONLOOP_DATA_DIR", td.path())
+        .args(["kronbot", "memory", "writer"])
+        .assert()
+        .success()
+        .stdout("short posts\n");
+    let revs = ctl(&td, &["kronbot", "memory", "writer", "--revisions"]);
+    assert_eq!(revs[0]["id"], revision.id);
+    assert_eq!(revs[0]["source"], "manual");
+    ctl(&td, &["kronbot", "create", "--name", "Other"]);
+    Command::cargo_bin("kronloopctl")
+        .unwrap()
+        .env("KRONLOOP_DATA_DIR", td.path())
+        .args(["kronbot", "memory", "other", "--revert", &revision.id])
+        .assert()
+        .failure();
+    ctl(
+        &td,
+        &["kronbot", "memory", "writer", "--revert", &revision.id],
+    );
+    Command::cargo_bin("kronloopctl")
+        .unwrap()
+        .env("KRONLOOP_DATA_DIR", td.path())
+        .args(["kronbot", "memory", "writer"])
+        .assert()
+        .success()
+        .stdout("");
+    assert_eq!(
+        ctl(&td, &["kronbot", "memory", "writer", "--revisions"])[0]["source"],
+        "revert"
+    );
+}

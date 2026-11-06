@@ -238,6 +238,12 @@ async fn run(selector: &JobSelector) -> Result<i32> {
         inject_secrets(&mut env, &invocation.secret_keys, &backend, &ctx);
     }
 
+    let memory_before = kronbot
+        .as_ref()
+        .filter(|bot| bot.memory_enabled)
+        .map(|bot| kronloop_core::kronbot::memory::snapshot(&dirs, &bot.id))
+        .transpose()?;
+
     let outcome = spawn::spawn_and_stream(spawn::SpawnSpec {
         program: claude,
         args: invocation.args,
@@ -257,6 +263,48 @@ async fn run(selector: &JobSelector) -> Result<i32> {
         None,
     )
     .await?;
+
+    if let (Some(bot), Some(before)) = (kronbot.as_ref(), memory_before.as_ref()) {
+        use kronloop_core::audit::{AuditSink, SqliteAuditSink};
+        use kronloop_core::kronbot::memory::{self, RevisionSource};
+        // Memory bookkeeping must not replace Claude's exit status after finish_run.
+        let memory_result: Result<()> = async {
+            let revisions = repo
+                .commit_memory_changes(&dirs, bot, before, RevisionSource::Run, Some(&run_row.id))
+                .await?;
+            let content =
+                std::fs::read_to_string(dirs.kronbot_memory_dir(&bot.id).join("MEMORY.md"))?;
+            let sink = SqliteAuditSink::new(repo.pool.clone());
+            for event in
+                memory::run_audit_events(&bot.id, &job.id, &run_row.id, &revisions, &content)
+            {
+                sink.record(event)?;
+            }
+            memory::prepend_history(
+                &dirs,
+                &bot.id,
+                &format!(
+                    "{} · {} · exit {} · {}s",
+                    chrono::Utc::now().to_rfc3339(),
+                    job.name,
+                    outcome.exit_code,
+                    outcome.duration_ms.max(0) / 1000
+                ),
+            )?;
+            Ok(())
+        }
+        .await;
+        if let Err(error) = memory_result {
+            if let Ok(mut writer) = log_writer::TimestampingWriter::open(&log_path).await {
+                let _ = writer
+                    .write_line(
+                        format!("Kronbot memory bookkeeping failed: {error}").as_bytes(),
+                        log_writer::Stream::Stderr,
+                    )
+                    .await;
+            }
+        }
+    }
 
     if let Some(hook_path) = job.post_run_hook.as_deref() {
         let duration_sec = (outcome.duration_ms / 1000).max(0) as u64;
