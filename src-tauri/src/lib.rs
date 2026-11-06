@@ -57,11 +57,16 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::audit::list_audit_events,
+            commands::kronbots::list_kronbots,
+            commands::kronbots::get_kronbot,
+            commands::kronbots::create_kronbot,
+            commands::kronbots::update_kronbot,
+            commands::kronbots::delete_kronbot,
             commands::jobs::list_jobs,
             commands::jobs::get_job,
             commands::jobs::get_prompt,
             commands::jobs::create_job,
-            commands::jobs::update_job,
+            commands::kronbots::update_job,
             commands::jobs::delete_job,
             commands::runs::list_runs,
             commands::runs::run_now,

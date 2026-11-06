@@ -5,6 +5,8 @@ import gsap from "gsap";
 import { StatusBar } from "@/components/StatusBar";
 import { useRunEventsInvalidation } from "@/lib/useRunEvents";
 import { useJobsChangedListener } from "@/lib/useJobsChanged";
+import Kronbots from "./routes/Kronbots";
+import KronbotDetail from "./routes/KronbotDetail";
 import Home from "./routes/Home";
 import Editor from "./routes/Editor";
 import History from "./routes/History";
@@ -41,6 +43,7 @@ export default function App() {
           </Link>
           <NavItem to="/">Home</NavItem>
           <NavItem to="/editor/new">New job</NavItem>
+          <NavItem to="/kronbots">Kronbots</NavItem>
           <NavItem to="/history">History</NavItem>
           <NavItem to="/settings">Settings</NavItem>
         </aside>
@@ -48,6 +51,9 @@ export default function App() {
           <Routes>
             <Route path="/" element={<Home />} />
             <Route path="/editor/:id" element={<Editor />} />
+            <Route path="/kronbots" element={<Kronbots />} />
+            <Route path="/kronbots/new" element={<Kronbots />} />
+            <Route path="/kronbots/:id" element={<KronbotDetail />} />
             <Route path="/history" element={<History />} />
             <Route path="/runs/:id" element={<RunDetail />} />
             <Route path="/settings" element={<Settings />} />

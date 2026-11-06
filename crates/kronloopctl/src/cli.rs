@@ -22,6 +22,11 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
+    /// Kronbot identity management.
+    Kronbot {
+        #[command(subcommand)]
+        cmd: KronbotCmd,
+    },
     /// Job management.
     Job {
         #[command(subcommand)]
@@ -82,6 +87,9 @@ pub struct JobGet {
 
 #[derive(Debug, clap::Args)]
 pub struct JobUpdate {
+    /// Kronbot slug, or `none` to clear the assignment.
+    #[arg(long)]
+    pub kronbot: Option<String>,
     pub ident: String,
     #[arg(long)]
     pub name: Option<String>,
@@ -112,4 +120,24 @@ pub struct JobToggle {
 #[derive(Debug, clap::Args)]
 pub struct JobRunNow {
     pub ident: String,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum KronbotCmd {
+    List,
+    Show { slug: String },
+    Create(KronbotCreate),
+    Delete { slug: String },
+}
+
+#[derive(Debug, clap::Args)]
+pub struct KronbotCreate {
+    #[arg(long)]
+    pub name: String,
+    #[arg(long, default_value = "")]
+    pub role: String,
+    #[arg(long)]
+    pub instructions_file: Option<PathBuf>,
+    #[arg(long)]
+    pub model: Option<String>,
 }

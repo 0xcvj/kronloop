@@ -1,11 +1,13 @@
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useEffect, useState, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
-import { useCreateJob, useJob, usePrompt, useUpdateJob, useDeleteJob, useSecretNames } from "@/lib/queries";
+import { useCreateJob, useJob, usePrompt, useUpdateJob, useDeleteJob, useSecretNames, useKronbots } from "@/lib/queries";
+import { ipc } from "@/lib/ipc";
+import { useQueryClient } from "@tanstack/react-query";
 import type { NewJob } from "@/types/relay";
 import { SchedulePicker } from "@/components/SchedulePicker";
 
@@ -30,6 +32,14 @@ const defaultForm: NewJob = {
 export default function Editor() {
   const { id } = useParams();
   const isNew = id === "new";
+  const [searchParams] = useSearchParams();
+  const { data: kronbots = [] } = useKronbots();
+  const [kronbotId, setKronbotId] = useState(searchParams.get("kronbot") ?? "");
+  const selectedKronbot = kronbots.find(bot => bot.id === kronbotId);
+  const [createdId, setCreatedId] = useState<string>();
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string>();
+  const qc = useQueryClient();
   const navigate = useNavigate();
   const { data: job } = useJob(isNew ? undefined : id);
   const { data: savedPrompt } = usePrompt(isNew ? undefined : id);
@@ -56,6 +66,7 @@ export default function Editor() {
 
   useEffect(() => {
     if (!job) return;
+    setKronbotId(job.kronbot_id ?? "");
     setForm({
       name: job.name,
       cron: job.cron,
@@ -83,22 +94,32 @@ export default function Editor() {
   const remove = useDeleteJob();
 
   async function onSave() {
-    if (isNew) {
-      await create.mutateAsync(form);
-    } else {
-      await update.mutateAsync({
-        name: form.name, cron: form.cron,
-        ...(form.prompt_body ? { prompt_body: form.prompt_body } : {}),
-        enabled: form.enabled, model: form.model, cwd: form.cwd,
-        allowed_tools: form.allowed_tools, mcp: form.mcp, env: form.env,
-        timeout_sec: form.timeout_sec ?? undefined,
-        dangerously_skip_permissions: form.dangerously_skip_permissions,
-        post_run_hook: form.post_run_hook,
-        secret_keys: form.secret_keys,
-      });
-    }
-    sessionStorage.removeItem(DRAFT_KEY);
-    navigate("/");
+    setSaving(true); setSaveError(undefined);
+    try {
+      if (isNew) {
+        // Retain the created id if assignment fails, so retry never creates a duplicate.
+        const newId = createdId ?? (await create.mutateAsync(form)).id;
+        setCreatedId(newId);
+        await ipc.updateJob(newId, { ...form, timeout_sec: form.timeout_sec ?? undefined, kronbot_id: kronbotId || null });
+      } else {
+        await update.mutateAsync({
+          name: form.name, cron: form.cron,
+          ...(form.prompt_body ? { prompt_body: form.prompt_body } : {}),
+          enabled: form.enabled, model: form.model, cwd: form.cwd,
+          allowed_tools: form.allowed_tools, mcp: form.mcp, env: form.env,
+          timeout_sec: form.timeout_sec ?? undefined,
+          dangerously_skip_permissions: form.dangerously_skip_permissions,
+          post_run_hook: form.post_run_hook,
+          secret_keys: form.secret_keys,
+          kronbot_id: kronbotId || null,
+        });
+      }
+      sessionStorage.removeItem(DRAFT_KEY);
+      await qc.invalidateQueries({ queryKey: ["jobs"] });
+      navigate("/");
+    } catch (error) {
+      setSaveError(error && typeof error === "object" && "message" in error ? String(error.message) : String(error));
+    } finally { setSaving(false); }
   }
 
   function onCancel() {
@@ -117,6 +138,18 @@ export default function Editor() {
         <Input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
       </div>
 
+      <div className="space-y-2">
+        <Label htmlFor="job-kronbot">Kronbot</Label>
+        <select id="job-kronbot" className="w-full rounded-md border bg-background px-3 py-2 text-sm" value={kronbotId} onChange={e => setKronbotId(e.target.value)}>
+          <option value="">None</option>
+          {kronbotId && !selectedKronbot && <option value={kronbotId}>Unavailable Kronbot (runs as a plain job)</option>}
+          {kronbots.map(bot => <option key={bot.id} value={bot.id}>{bot.name}</option>)}
+        </select>
+      </div>
+      <div className="grid grid-cols-2 gap-4">
+        <div className="space-y-2"><Label htmlFor="job-model">Model</Label><Input id="job-model" value={form.model ?? ""} placeholder={selectedKronbot?.default_model ?? "Claude Code default"} onChange={e => setForm({ ...form, model: e.target.value || null })} /></div>
+        <div className="space-y-2"><Label htmlFor="job-tools">Tools (comma separated)</Label><Input id="job-tools" value={form.allowed_tools?.join(", ") ?? ""} placeholder={selectedKronbot?.default_tools?.join(", ") ?? "Claude Code default"} onChange={e => setForm({ ...form, allowed_tools: e.target.value ? e.target.value.split(",").map(tool => tool.trim()) : null })} /></div>
+      </div>
       <div className="space-y-2">
         <Label>Schedule</Label>
         <SchedulePicker value={form.cron} onChange={handleCronChange} />
@@ -172,8 +205,9 @@ export default function Editor() {
         onChange={(secret_keys) => setForm({ ...form, secret_keys })}
       />
 
+      {saveError && <p role="alert" className="text-destructive">{saveError}</p>}
       <div className="flex gap-2">
-        <Button onClick={onSave}>Save</Button>
+        <Button onClick={onSave} disabled={saving}>{saving ? "Saving…" : "Save"}</Button>
         <Button variant="outline" onClick={onCancel}>Cancel</Button>
         {!isNew && (
           <Button variant="destructive" className="ml-auto"
