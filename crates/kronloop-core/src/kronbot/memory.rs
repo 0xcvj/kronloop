@@ -63,19 +63,47 @@ fn neutralize(path: &Path) -> CoreResult<()> {
     Ok(())
 }
 
-/// Write via a temp file and rename, after neutralizing both paths, so the
-/// write can never land on a symlink target.
+/// Write via a fresh temp file and rename. The temp file has a random name and
+/// is opened with create_new (O_EXCL) plus O_NOFOLLOW, so it can't be a planted
+/// symlink, and rename() replaces the directory entry itself, never a link target.
+/// That leaves no check-then-use gap even if the bot touches the dir concurrently.
 fn safe_write(path: &Path, content: &str) -> CoreResult<()> {
-    neutralize(path)?;
+    use std::io::Write as _;
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let tmp = path.with_file_name(format!(".{name}.kronloop-tmp"));
-    neutralize(&tmp)?;
-    std::fs::write(&tmp, content)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    let tmp = path.with_file_name(format!(".{name}.{}.kronloop-tmp", uuid::Uuid::new_v4()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let result = (|| -> std::io::Result<()> {
+        let mut file = opts.open(&tmp)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(result?)
+}
+
+/// Open for reading without following a final symlink (O_NOFOLLOW on unix).
+/// A symlink yields ELOOP: the link is removed and the file treated as absent.
+fn open_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    opts.open(path)
 }
 
 /// Current MEMORY.md content ("" when absent). Use this instead of reading the file directly.
@@ -89,10 +117,22 @@ pub fn read_history(dirs: &Dirs, kronbot_id: &str) -> CoreResult<String> {
 }
 
 fn read_optional(path: &Path) -> CoreResult<Option<String>> {
-    neutralize(path)?;
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
+    use std::io::Read as _;
+    match open_nofollow(path) {
+        Ok(mut file) => {
+            if !file.metadata()?.is_file() {
+                return Err(std::io::Error::other(format!("{} is not a regular file", path.display())).into());
+            }
+            let mut text = String::new();
+            file.read_to_string(&mut text)?;
+            Ok(Some(text))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        #[cfg(unix)]
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
+            neutralize(path)?;
+            Ok(None)
+        }
         Err(e) => Err(e.into()),
     }
 }
