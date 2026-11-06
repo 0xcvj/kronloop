@@ -111,3 +111,12 @@ export function useImportEnvFile() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["secret-names"] }),
   });
 }
+
+export function useHealth() {
+  return useQuery({
+    queryKey: ["health"],
+    queryFn: ipc.healthCheck,
+    refetchInterval: 60_000,
+    refetchOnWindowFocus: true,
+  });
+}

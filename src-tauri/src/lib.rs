@@ -72,6 +72,7 @@ pub fn run() {
             commands::scheduler::list_installed,
             commands::scheduler::repair_entries,
             commands::system::detect_claude_binary,
+            commands::system::health_check,
             commands::system::pick_directory,
             commands::system::prepare_for_uninstall,
             commands::secrets::list_secret_names,

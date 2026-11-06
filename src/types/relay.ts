@@ -84,3 +84,19 @@ export type ApiError =
   | { kind: "not_found"; message: string }
   | { kind: "conflict"; message: string }
   | { kind: "internal"; message: string };
+
+export type HealthLevel = "ok" | "warn" | "error";
+export interface HealthSegment {
+  level: HealthLevel;
+  label: string;
+  detail: string | null;
+}
+export interface HealthReport {
+  claude: HealthSegment;
+  keyring: HealthSegment;
+  scheduler: HealthSegment;
+  runner: HealthSegment;
+  next_fire_ms: number | null;
+  version: string;
+  kronbot_ready: boolean;
+}

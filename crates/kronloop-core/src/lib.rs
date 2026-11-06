@@ -1,6 +1,7 @@
 //! Core domain types and persistence for Relay.
 
 pub mod errors;
+pub mod health;
 
 pub use errors::{CoreError, CoreResult};
 
@@ -11,6 +12,7 @@ pub mod job;
 pub mod job_install;
 pub mod paths;
 pub mod run;
+pub mod runner_path;
 pub mod schema;
 pub mod secrets;
 
