@@ -23,6 +23,7 @@ fn sample(id: &str, name: &str) -> Job {
         dangerously_skip_permissions: false,
         post_run_hook: None,
         secret_keys: vec![],
+        kronbot_id: None,
         deleted_at: None,
         created_at: 0,
         updated_at: 0,
