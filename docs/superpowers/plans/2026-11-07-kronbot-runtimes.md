@@ -15,6 +15,13 @@ Kronloop never calls model APIs itself.
 
 **Spec:** `docs/superpowers/specs/2026-11-07-kronbot-runtimes-design.md` (read §3–§5 in full).
 
+**Designs (approved by Jace 2026-11-07):** `/home/jace/dev/relay-kronbot/design/runtimes/`. This is git-ignored, so use the absolute path even from a worktree.
+- `png/01…08 *.png`: the screens to match. Each has a `png/Label_*.png` explaining it.
+- `build.py`: exact copy, labels and colours.
+- `UX-RULES.md`: the UX rules; every UI change follows them.
+
+The UI tasks implement these screens with the app's **existing** Tailwind/shadcn tokens: **no palette, font, radius or shadow changes**.
+
 ## Global Constraints
 
 - **Agent CLIs only.** No model-API client code, no agent loop.
@@ -192,6 +199,11 @@ Kronloop never calls model APIs itself.
   - `README.md` (CLI section + one "Runtimes" paragraph).
 
 **Interfaces:**
+- **Match designs 01–07.** "Runs on" is a three-option segmented control: the selected option is ink with light text; accent is never used for selected. Other details:
+  - On the Kronbot form, "Runs on" sits under the *Advanced* disclosure (design 06), with the neutral info callout.
+  - Home rows and Kronbot cards show an outlined, uncoloured runtime badge (designs 04/05). Home shows it only when the runtime isn't Claude; Kronbot cards always show it.
+  - RunDetail gets a "Runs on" key/value (design 07).
+  - Status bar segments follow design 08: a worst-state icon, a dot + label per runtime, and the fix in muted text.
 - **`RuntimeFields({value, onChange})`:**
   - a "Runs on" select (Claude Code / Codex / Gemini);
   - when Codex: "Profile (optional)" text plus a "Local model" select (None / Ollama / LM Studio).
@@ -210,6 +222,45 @@ Kronloop never calls model APIs itself.
 - [ ] **Step 4:** `cargo test --workspace --offline && pnpm vitest run && pnpm tsc --noEmit && cargo clippy --workspace --offline --all-targets -- -D warnings` → PASS.
 - [ ] **Step 5:** Leave uncommitted with the message `feat: runtime selection in UI and kronloopctl`.
 
+### Task 6: Live UI: every button updates the screen in place
+
+Jace (2026-11-07): "make sure the buttons animations are live instead of having to leave the screen and return." Today several views only catch up on a timer, or when you navigate away and back. Examples:
+- `useRunNow` invalidates `jobs`/`job(id)`, but not `runs`, `heatmap` or `health`;
+- the status bar refreshes every 60 s;
+- RunDetail polls every 1 s.
+
+**Files:**
+- Modify: `src/lib/queries.ts`, `src/lib/useRunEvents.ts`, `src/lib/useJobsChanged.ts`, and the routes/components whose buttons trigger mutations: `Home.tsx`, `Editor.tsx`, `Kronbots.tsx`, `KronbotDetail.tsx`, `RunDetail.tsx`, `Settings.tsx`, `SecretsPanel.tsx`, `StatusBar.tsx`.
+- Create: `src/lib/invalidate.ts`, `src/lib/live.test.tsx`.
+
+**Interfaces:**
+- **`invalidateAfter(qc, kind)`** in `invalidate.ts` is the single place that knows what each action changes. `kind` is one of `job-saved`, `job-toggled`, `job-deleted`, `run-started`, `run-finished`, `kronbot-saved`, `kronbot-deleted`, `memory-changed`, `secret-changed`.
+  - **Every case invalidates `["health"]`**, so the status bar updates at once.
+  - **Run cases** also invalidate `["runs"]` and `["heatmap"]`.
+  - **Job and Kronbot cases** also invalidate `qk.jobs` (Kronbot keys are nested under it).
+  - **Memory** invalidates `["jobs","memory",…]`, `["jobs","memory-revisions",…]` and `["jobs","run-memory",…]`.
+- **Every mutation's `onSuccess` calls `invalidateAfter`.** No ad-hoc `invalidateQueries` remains in routes.
+- **The existing Tauri events** (`useRunEventsInvalidation`, `useJobsChangedListener`) call `invalidateAfter("run-started" | "run-finished" | "job-saved")`, so a run started by the scheduler or the CLI also shows up live.
+
+**Behaviour, which the UX rules require:**
+- **Pressed buttons:** a pressed button shows its pending state immediately: disabled + a small spinner + a present-tense label ("Saving…", "Running…", "Deleting…"). It returns to normal on success or error, and an error shows a message that names the problem and the fix.
+- **Run now:** the row shows "Running…" with an animated dot the moment it's clicked, and flips to the finished state when the run ends, without a page change.
+- **Switches and toggles** (enable/disable, memory on/off) flip optimistically and roll back with an error toast on failure.
+- **Motion:** 120–220 ms fades or 8–12 px slides (the existing `--duration-fast`/`--duration-base`). No bounce. Under `prefers-reduced-motion: reduce`, no animation, but the state still changes instantly.
+
+- [ ] **Step 1: Failing vitest tests** in `live.test.tsx`, each rendering the real route with a mocked `ipc` inside **one** mounted tree (no remount, no navigation):
+  - `run now shows running then finished in place`.
+  - `saving a job refreshes the status bar without navigation`: `healthCheck` is called again after save.
+  - `toggling a job flips immediately and rolls back on error`.
+  - `creating a kronbot adds its card in place`.
+  - `memory revert updates the memory tab in place`.
+  - `buttons show pending label while mutation runs`.
+  - `reduced motion disables animation classes`.
+- [ ] **Step 2:** `pnpm vitest run src/lib/live.test.tsx` → FAIL.
+- [ ] **Step 3:** Implement `invalidate.ts`, route every mutation through it, and add the pending/optimistic states.
+- [ ] **Step 4:** `pnpm vitest run && pnpm tsc --noEmit` → PASS.
+- [ ] **Step 5:** Leave uncommitted with the message `feat(ui): live updates after every action, pending states, reduced motion`.
+
 ---
 
 ## Execution: lanes
@@ -218,7 +269,7 @@ Kronloop never calls model APIs itself.
 |---|---|---|
 | **R1: core** | 1, 2 | base (`feat/kronbot` tip) |
 | **R2: runner + health** | 3, 4 | R1 merged |
-| **R3: surfaces** | 5 | R1 merged (parallel with R2) |
+| **R3: surfaces** | 5, 6 | R1 merged (parallel with R2) |
 
 ### Rules every implementer follows
 
@@ -238,6 +289,7 @@ Kronloop never calls model APIs itself.
 ## Done when
 
 - [ ] All checks pass (cargo, vitest, tsc, clippy `-D warnings`).
+- [ ] Manual: click every button (Save, Run now, toggle, delete, revert, Create Kronbot); the screen updates without leaving it.
 - [ ] Manual, in the isolated preview (`~/.cache/kronbot-preview/run-preview.sh`):
   1. A Codex job with `--local-provider ollama` and model `qwen3:4b` runs with Ollama running.
   2. A Gemini job runs.
