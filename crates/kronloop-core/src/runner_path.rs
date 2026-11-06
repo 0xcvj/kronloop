@@ -27,8 +27,12 @@ pub fn locate_runner(exe: &Path, dev_target: Option<&Path>) -> RunnerLocation {
 }
 
 pub fn locate_runner_default() -> std::io::Result<RunnerLocation> {
+    // The cargo target fallback is for `cargo run` / `tauri dev` only. Release
+    // builds resolve the exe sibling alone, so a binary planted at the build
+    // machine's target path can never be installed into scheduler entries.
     let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug");
-    Ok(locate_runner(&std::env::current_exe()?, Some(&dev)))
+    let dev_target = if cfg!(debug_assertions) { Some(dev.as_path()) } else { None };
+    Ok(locate_runner(&std::env::current_exe()?, dev_target))
 }
 
 #[cfg(test)]
