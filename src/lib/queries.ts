@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ipc } from "./ipc";
-import type { JobPatch, NewJob, RunFilters } from "@/types/relay";
+import type { KronbotPatch, NewKronbot, JobPatch, NewJob, RunFilters } from "@/types/relay";
 
 export const qk = {
   jobs: ["jobs"] as const,
@@ -119,4 +119,25 @@ export function useHealth() {
     refetchInterval: 60_000,
     refetchOnWindowFocus: true,
   });
+}
+
+// Keep Kronbot queries under jobs so the existing jobs_changed listener refreshes
+// both CLI edits and Tauri edits without a second event subscription.
+export function useKronbots() {
+  return useQuery({ queryKey: [...qk.jobs, "kronbots"], queryFn: ipc.listKronbots });
+}
+export function useKronbot(id: string | undefined) {
+  return useQuery({ queryKey: [...qk.jobs, "kronbot", id], queryFn: () => ipc.getKronbot(id!), enabled: !!id });
+}
+export function useCreateKronbot() {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: (newBot: NewKronbot) => ipc.createKronbot(newBot), onSuccess: () => qc.invalidateQueries({ queryKey: qk.jobs }) });
+}
+export function useUpdateKronbot(id: string) {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: (patch: KronbotPatch) => ipc.updateKronbot(id, patch), onSuccess: () => qc.invalidateQueries({ queryKey: qk.jobs }) });
+}
+export function useDeleteKronbot() {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: ipc.deleteKronbot, onSuccess: () => qc.invalidateQueries({ queryKey: qk.jobs }) });
 }

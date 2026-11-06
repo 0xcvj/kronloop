@@ -1,4 +1,5 @@
 export interface Job {
+  kronbot_id: string | null;
   id: string;
   name: string;
   cron: string;
@@ -35,6 +36,7 @@ export interface NewJob {
 }
 
 export interface JobPatch {
+  kronbot_id?: string | null;
   name?: string;
   cron?: string;
   prompt_body?: string;
@@ -100,3 +102,24 @@ export interface HealthReport {
   version: string;
   kronbot_ready: boolean;
 }
+
+export interface Kronbot {
+  id: string;
+  name: string;
+  slug: string;
+  role: string;
+  instructions: string;
+  working_style: string;
+  avatar_color: string;
+  default_model: string | null;
+  default_tools: string[] | null;
+  default_secret_keys: string[];
+  default_cwd: string | null;
+  memory_enabled: boolean;
+  memory_char_limit: number;
+  deleted_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+export type NewKronbot = Pick<Kronbot, "name" | "role" | "instructions" | "working_style" | "default_model" | "default_tools" | "default_secret_keys" | "default_cwd" | "memory_enabled" | "memory_char_limit">;
+export type KronbotPatch = Partial<NewKronbot & Pick<Kronbot, "avatar_color">>;

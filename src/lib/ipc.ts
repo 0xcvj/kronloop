@@ -1,9 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  HealthReport, Job, NewJob, JobPatch, Run, RunFilters, HeatmapDay, InstalledEntry,
+  Kronbot, NewKronbot, KronbotPatch, HealthReport, Job, NewJob, JobPatch, Run, RunFilters, HeatmapDay, InstalledEntry,
 } from "@/types/relay";
 
 export const ipc = {
+  listKronbots: () => invoke<Kronbot[]>("list_kronbots"),
+  getKronbot: (id: string) => invoke<Kronbot>("get_kronbot", { id }),
+  createKronbot: (newKronbot: NewKronbot) => invoke<Kronbot>("create_kronbot", { new: newKronbot }),
+  updateKronbot: (id: string, patch: KronbotPatch) => invoke<Kronbot>("update_kronbot", { id, patch }),
+  deleteKronbot: (id: string) => invoke<void>("delete_kronbot", { id }),
   healthCheck: () => invoke<HealthReport>("health_check"),
   listJobs: () => invoke<Job[]>("list_jobs"),
   getJob: (id: string) => invoke<Job>("get_job", { id }),

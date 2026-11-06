@@ -1,12 +1,15 @@
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { useJobs, useRunNow, useUpdateJob, useDeleteJob } from "@/lib/queries";
+import { useJobs, useRunNow, useUpdateJob, useDeleteJob, useKronbots } from "@/lib/queries";
 import { Link } from "react-router-dom";
 import { useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Loader2Icon } from "lucide-react";
 import { NextFire } from "@/components/NextFire";
 import { EmptyState } from "@/components/EmptyState";
+
+import { KronbotAvatar } from "@/components/KronbotAvatar";
+import type { Kronbot } from "@/types/relay";
 
 type Filter = "all" | "enabled" | "disabled";
 const FILTER_STORAGE_KEY = "kronloop.home.filter";
@@ -19,6 +22,7 @@ function readStoredFilter(): Filter {
 
 export default function Home() {
   const { data: jobs = [], isLoading } = useJobs();
+  const { data: kronbots = [] } = useKronbots();
   const runNow = useRunNow();
   const [running, setRunning] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState<Filter>(readStoredFilter);
@@ -89,6 +93,7 @@ export default function Home() {
               {visible.map(j => (
                 <JobRow
                   key={j.id}
+                  kronbot={kronbots.find(bot => bot.id === j.kronbot_id)}
                   id={j.id}
                   name={j.name}
                   cron={j.cron}
@@ -119,11 +124,12 @@ function FilterPill({ label, count, active, onClick }: { label: string; count: n
   );
 }
 
-function JobRow({ id, name, cron, enabled, isRunning, onRunNow }: { id: string; name: string; cron: string; enabled: boolean; isRunning: boolean; onRunNow: () => void }) {
+function JobRow({ kronbot, id, name, cron, enabled, isRunning, onRunNow }: { kronbot?: Kronbot; id: string; name: string; cron: string; enabled: boolean; isRunning: boolean; onRunNow: () => void }) {
   const update = useUpdateJob(id);
   const remove = useDeleteJob();
   return (
     <li className="flex items-center gap-4 border rounded-md p-4">
+      {kronbot && <Link to={`/kronbots/${kronbot.id}`}><KronbotAvatar name={kronbot.name} color={kronbot.avatar_color} size={32} /></Link>}
       <span className={`h-2 w-2 rounded-full ${enabled ? "bg-green-500" : "bg-muted-foreground"}`} />
       <div className="flex-1 min-w-0">
         <Link to={`/editor/${id}`} className="font-medium hover:underline">{name}</Link>

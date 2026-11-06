@@ -1,0 +1,185 @@
+use super::jobs::ApiError;
+use crate::state::AppState;
+use kronloop_core::{
+    kronbot::{Kronbot, KronbotPatch, NewKronbot},
+    CoreError,
+};
+use tauri::Emitter;
+
+fn api_error(error: CoreError) -> ApiError {
+    match error {
+        CoreError::Db(sqlx::Error::RowNotFound) => ApiError::NotFound {
+            message: "Kronbot not found".into(),
+        },
+        other => other.into(),
+    }
+}
+
+#[tauri::command]
+pub async fn list_kronbots(state: tauri::State<'_, AppState>) -> Result<Vec<Kronbot>, ApiError> {
+    state.repo.list_kronbots().await.map_err(api_error)
+}
+
+#[tauri::command]
+pub async fn get_kronbot(
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<Kronbot, ApiError> {
+    state.repo.get_kronbot(&id).await.map_err(api_error)
+}
+
+#[tauri::command]
+pub async fn create_kronbot(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    new: NewKronbot,
+) -> Result<Kronbot, ApiError> {
+    let bot = state
+        .repo
+        .create_kronbot(&state.dirs, new)
+        .await
+        .map_err(api_error)?;
+    let _ = app.emit("jobs_changed", ());
+    Ok(bot)
+}
+
+// serde's Option<Option<T>> loses explicit JSON null. Decode the patch and
+// restore the clear operation at the transport boundary, leaving core types alone.
+fn decode_patch<T: serde::de::DeserializeOwned>(value: &serde_json::Value) -> Result<T, ApiError> {
+    serde_json::from_value(value.clone()).map_err(|e| ApiError::Validation {
+        field: "patch".into(),
+        message: e.to_string(),
+    })
+}
+fn kronbot_patch(value: serde_json::Value) -> Result<KronbotPatch, ApiError> {
+    let mut patch: KronbotPatch = decode_patch(&value)?;
+    if value
+        .get("default_model")
+        .is_some_and(serde_json::Value::is_null)
+    {
+        patch.default_model = Some(None);
+    }
+    if value
+        .get("default_tools")
+        .is_some_and(serde_json::Value::is_null)
+    {
+        patch.default_tools = Some(None);
+    }
+    if value
+        .get("default_cwd")
+        .is_some_and(serde_json::Value::is_null)
+    {
+        patch.default_cwd = Some(None);
+    }
+    Ok(patch)
+}
+
+#[tauri::command]
+pub async fn update_kronbot(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    id: String,
+    patch: serde_json::Value,
+) -> Result<Kronbot, ApiError> {
+    let bot = state
+        .repo
+        .update_kronbot(&state.dirs, &id, kronbot_patch(patch)?)
+        .await
+        .map_err(api_error)?;
+    let _ = app.emit("jobs_changed", ());
+    Ok(bot)
+}
+
+#[tauri::command]
+pub async fn delete_kronbot(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<(), ApiError> {
+    state
+        .repo
+        .soft_delete_kronbot(&id)
+        .await
+        .map_err(api_error)?;
+    let _ = app.emit("jobs_changed", ());
+    Ok(())
+}
+
+fn job_patch(value: serde_json::Value) -> Result<kronloop_core::job::JobPatch, ApiError> {
+    let mut patch: kronloop_core::job::JobPatch = decode_patch(&value)?;
+    if value
+        .get("kronbot_id")
+        .is_some_and(serde_json::Value::is_null)
+    {
+        patch.kronbot_id = Some(None);
+    }
+    if value.get("model").is_some_and(serde_json::Value::is_null) {
+        patch.model = Some(None);
+    }
+    if value
+        .get("allowed_tools")
+        .is_some_and(serde_json::Value::is_null)
+    {
+        patch.allowed_tools = Some(None);
+    }
+    Ok(patch)
+}
+
+// Retain the existing job command's scheduling and auditing behavior.
+#[tauri::command]
+pub async fn update_job_with_kronbot(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    patch: serde_json::Value,
+) -> Result<kronloop_core::job::Job, ApiError> {
+    super::jobs::update_job(state, id, job_patch(patch)?).await
+}
+
+// Preserve the public IPC name while giving Tauri's exported macro a unique name.
+pub use __cmd__update_job_with_kronbot as __cmd__update_job;
+pub use update_job_with_kronbot as update_job;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kronbot_row_not_found_is_api_not_found() {
+        assert!(matches!(
+            api_error(CoreError::Db(sqlx::Error::RowNotFound)),
+            ApiError::NotFound { .. }
+        ));
+    }
+
+    #[test]
+    fn job_assignment_json_null_clears_omitted_preserves() {
+        assert_eq!(job_patch(serde_json::json!({})).unwrap().kronbot_id, None);
+        assert_eq!(
+            job_patch(serde_json::json!({"kronbot_id": null}))
+                .unwrap()
+                .kronbot_id,
+            Some(None)
+        );
+        assert_eq!(
+            job_patch(serde_json::json!({"kronbot_id": "b1"}))
+                .unwrap()
+                .kronbot_id,
+            Some(Some("b1".into()))
+        );
+    }
+
+    #[test]
+    fn profile_json_null_clears_defaults() {
+        let patch = kronbot_patch(
+            serde_json::json!({"default_model": null, "default_tools": null, "default_cwd": null}),
+        )
+        .unwrap();
+        assert_eq!(patch.default_model, Some(None));
+        assert_eq!(patch.default_tools, Some(None));
+        assert_eq!(patch.default_cwd, Some(None));
+        assert_eq!(
+            kronbot_patch(serde_json::json!({})).unwrap().default_model,
+            None
+        );
+    }
+}
