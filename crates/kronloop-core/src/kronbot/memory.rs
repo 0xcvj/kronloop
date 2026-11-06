@@ -93,15 +93,22 @@ fn safe_write(path: &Path, content: &str) -> CoreResult<()> {
     Ok(result?)
 }
 
-/// Open for reading without following a final symlink (O_NOFOLLOW on unix).
-/// A symlink yields ELOOP: the link is removed and the file treated as absent.
+/// Open for reading without following a final symlink and without blocking.
+/// Unix: O_NOFOLLOW (a symlink yields ELOOP) | O_NONBLOCK (a planted FIFO can't
+/// hang the open; it doesn't affect regular-file reads). The caller then rejects
+/// any handle that isn't a regular file via fstat. Elsewhere there's no
+/// O_NOFOLLOW, so neutralize() (remove links, reject non-files) runs first.
 fn open_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        opts.custom_flags(libc::O_NOFOLLOW);
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(not(unix))]
+    {
+        neutralize(path).map_err(|e| std::io::Error::other(e.to_string()))?;
     }
     opts.open(path)
 }
@@ -608,5 +615,18 @@ mod tests {
         assert!(!std::fs::symlink_metadata(&mem).unwrap().file_type().is_symlink());
         assert!(!std::fs::symlink_metadata(&hist).unwrap().file_type().is_symlink());
         assert_eq!(read_memory(&d, &b.id).unwrap(), "safe\n");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn planted_fifo_does_not_hang_or_read() {
+        let (_tmp, d, _repo, b) = setup().await;
+        let mem = d.kronbot_memory_dir(&b.id).join("MEMORY.md");
+        let _ = std::fs::remove_file(&mem);
+        let c = std::ffi::CString::new(mem.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let res = tokio::time::timeout(std::time::Duration::from_secs(2), async { snapshot(&d, &b.id) }).await;
+        let inner = res.expect("snapshot must not block on a FIFO");
+        assert!(inner.is_err(), "a FIFO must be rejected as not a regular file");
     }
 }
