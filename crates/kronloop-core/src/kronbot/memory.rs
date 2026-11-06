@@ -41,7 +41,55 @@ pub struct Revision {
     pub created_at: i64,
 }
 
+/// Memory files live in a directory the bot can write to during a run, so a
+/// prompt-injected run could swap MEMORY.md for a symlink to e.g. ~/.bashrc.
+/// Never follow one: a symlink is removed (the link, not its target) and the
+/// file is treated as absent; any other non-regular file is an error.
+fn neutralize(path: &Path) -> CoreResult<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            tracing::warn!("removing symlink planted at {}", path.display());
+            std::fs::remove_file(path)?;
+        }
+        Ok(meta) if !meta.is_file() => {
+            return Err(std::io::Error::other(format!(
+                "{} is not a regular file",
+                path.display()
+            ))
+            .into());
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Write via a temp file and rename, after neutralizing both paths, so the
+/// write can never land on a symlink target.
+fn safe_write(path: &Path, content: &str) -> CoreResult<()> {
+    neutralize(path)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.kronloop-tmp"));
+    neutralize(&tmp)?;
+    std::fs::write(&tmp, content)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Current MEMORY.md content ("" when absent). Use this instead of reading the file directly.
+pub fn read_memory(dirs: &Dirs, kronbot_id: &str) -> CoreResult<String> {
+    Ok(read_optional(&dirs.kronbot_memory_dir(kronbot_id).join("MEMORY.md"))?.unwrap_or_default())
+}
+
+/// Current HISTORY.md content ("" when absent). Use this instead of reading the file directly.
+pub fn read_history(dirs: &Dirs, kronbot_id: &str) -> CoreResult<String> {
+    Ok(read_optional(&dirs.kronbot_memory_dir(kronbot_id).join("HISTORY.md"))?.unwrap_or_default())
+}
+
 fn read_optional(path: &Path) -> CoreResult<Option<String>> {
+    neutralize(path)?;
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -154,11 +202,15 @@ impl Repo {
     pub async fn revert_memory(&self, dirs: &Dirs, revision_id: &str) -> CoreResult<Revision> {
         let revision = self.get_memory_revision(revision_id).await?;
         let bot = self.get_kronbot(&revision.kronbot_id).await?;
-        let content = std::fs::read_to_string(&revision.snapshot_path)?;
+        let snapshot_path = Path::new(&revision.snapshot_path);
+        if !snapshot_path.starts_with(dirs.kronbot_snapshots_dir(&bot.id)) {
+            return Err(std::io::Error::other("revision snapshot is outside the Kronbot's snapshot dir").into());
+        }
+        let content = read_optional(snapshot_path)?.unwrap_or_default();
         let path = dirs.kronbot_memory_dir(&bot.id).join("MEMORY.md");
         let before = read_optional(&path)?;
         dirs.ensure_kronbot(&bot.id)?;
-        std::fs::write(&path, &content)?;
+        safe_write(&path, &content)?;
         // A confirmed revert is recorded even if the file already equals the target.
         match self
             .record_memory_revision(
@@ -188,7 +240,7 @@ impl Repo {
         let bot = self.get_kronbot(kronbot_id).await?;
         let before = snapshot(dirs, &bot.id)?;
         let path = dirs.kronbot_memory_dir(&bot.id).join("MEMORY.md");
-        std::fs::write(&path, content)?;
+        safe_write(&path, content)?;
         match self
             .commit_memory_changes(dirs, &bot, &before, RevisionSource::Manual, None)
             .await
@@ -207,9 +259,12 @@ impl Repo {
 
 fn restore(path: &Path, content: Option<&str>) -> CoreResult<()> {
     if let Some(content) = content {
-        std::fs::write(path, content)?;
-    } else if path.exists() {
-        std::fs::remove_file(path)?;
+        safe_write(path, content)?;
+    } else {
+        neutralize(path)?;
+        if path.exists() {
+            std::fs::remove_file(path)?;
+        }
     }
     Ok(())
 }
@@ -217,9 +272,9 @@ fn restore(path: &Path, content: Option<&str>) -> CoreResult<()> {
 pub fn prepend_history(dirs: &Dirs, kronbot_id: &str, line: &str) -> CoreResult<()> {
     dirs.ensure_kronbot(kronbot_id)?;
     let path = dirs.kronbot_memory_dir(kronbot_id).join("HISTORY.md");
-    let old = std::fs::read_to_string(&path)?;
+    let old = read_optional(&path)?.unwrap_or_default();
     let lines: Vec<_> = line.lines().chain(old.lines()).take(30).collect();
-    std::fs::write(path, format!("{}\n", lines.join("\n")))?;
+    safe_write(&path, &format!("{}\n", lines.join("\n")))?;
     Ok(())
 }
 
@@ -487,5 +542,31 @@ mod tests {
         ] {
             assert!(!looks_like_secret(s), "{s}");
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlinked_memory_is_never_followed() {
+        let (tmp, d, repo, b) = setup().await;
+        let outside = tmp.path().join("outside-secret.txt");
+        std::fs::write(&outside, "do-not-touch\n").unwrap();
+        let mem = d.kronbot_memory_dir(&b.id).join("MEMORY.md");
+        let hist = d.kronbot_memory_dir(&b.id).join("HISTORY.md");
+        for p in [&mem, &hist] {
+            let _ = std::fs::remove_file(p);
+            std::os::unix::fs::symlink(&outside, p).unwrap();
+        }
+        // Snapshot must not read through the link.
+        let snap = snapshot(&d, &b.id).unwrap();
+        assert_eq!(snap.files.get("MEMORY.md").unwrap().as_deref().unwrap_or(""), "");
+        // Writes must replace the link, never write to its target.
+        std::fs::remove_file(&mem).unwrap();
+        std::os::unix::fs::symlink(&outside, &mem).unwrap();
+        repo.write_memory_manual(&d, &b.id, "safe\n").await.unwrap();
+        prepend_history(&d, &b.id, "line").unwrap();
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "do-not-touch\n");
+        assert!(!std::fs::symlink_metadata(&mem).unwrap().file_type().is_symlink());
+        assert!(!std::fs::symlink_metadata(&hist).unwrap().file_type().is_symlink());
+        assert_eq!(read_memory(&d, &b.id).unwrap(), "safe\n");
     }
 }

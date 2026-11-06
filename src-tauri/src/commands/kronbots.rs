@@ -198,13 +198,10 @@ pub async fn get_memory(
 ) -> Result<MemoryContent, ApiError> {
     let bot = state.repo.get_kronbot(&id).await.map_err(api_error)?;
     state.dirs.ensure_kronbot(&bot.id).map_err(api_error)?;
-    let dir = state.dirs.kronbot_memory_dir(&bot.id);
     Ok(MemoryContent {
-        memory: std::fs::read_to_string(dir.join("MEMORY.md"))
-            .map_err(CoreError::from)
+        memory: kronloop_core::kronbot::memory::read_memory(&state.dirs, &bot.id)
             .map_err(api_error)?,
-        history: std::fs::read_to_string(dir.join("HISTORY.md"))
-            .map_err(CoreError::from)
+        history: kronloop_core::kronbot::memory::read_history(&state.dirs, &bot.id)
             .map_err(api_error)?,
         char_limit: bot.memory_char_limit,
     })

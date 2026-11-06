@@ -273,7 +273,7 @@ async fn run(selector: &JobSelector) -> Result<i32> {
                 .commit_memory_changes(&dirs, bot, before, RevisionSource::Run, Some(&run_row.id))
                 .await?;
             let content =
-                std::fs::read_to_string(dirs.kronbot_memory_dir(&bot.id).join("MEMORY.md"))?;
+                memory::read_memory(&dirs, &bot.id)?;
             let sink = SqliteAuditSink::new(repo.pool.clone());
             for event in
                 memory::run_audit_events(&bot.id, &job.id, &run_row.id, &revisions, &content)

@@ -36,7 +36,7 @@ pub async fn run(rt: &Runtime, args: KronbotMemory, json: bool) -> anyhow::Resul
         rt.dirs.ensure_kronbot(&bot.id)?;
         print!(
             "{}",
-            std::fs::read_to_string(rt.dirs.kronbot_memory_dir(&bot.id).join("MEMORY.md"))?
+            kronloop_core::kronbot::memory::read_memory(&rt.dirs, &bot.id)?
         );
     }
     Ok(())
