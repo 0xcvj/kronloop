@@ -183,18 +183,31 @@ async fn run(selector: &JobSelector) -> Result<i32> {
     };
 
     let prompt = std::fs::read_to_string(&prompt_path).context("read prompt")?;
-    let mut args: Vec<String> = vec!["-p".into(), prompt];
-    if let Some(m) = &job.model {
-        args.push("--model".into());
-        args.push(m.clone());
-    }
-    if let Some(tools) = &job.allowed_tools {
-        args.push("--allowed-tools".into());
-        args.push(tools.join(","));
-    }
-    if job.dangerously_skip_permissions {
-        args.push("--dangerously-skip-permissions".into());
-    }
+    let kronbot = if let Some(id) = &job.kronbot_id {
+        match repo.get_kronbot(id).await {
+            Ok(bot) => Some(bot),
+            Err(error) if kronloop_core::kronbot::invocation::is_kronbot_not_found(&error) => {
+                let mut writer = log_writer::TimestampingWriter::open(&log_path).await?;
+                writer
+                    .write_line(
+                        format!("kronbot {id} not found; running as a plain job").as_bytes(),
+                        log_writer::Stream::Stderr,
+                    )
+                    .await?;
+                None
+            }
+            Err(error) => return Err(error.into()),
+        }
+    } else {
+        None
+    };
+    let memory_dir = kronbot.as_ref().map(|bot| dirs.kronbot_memory_dir(&bot.id));
+    let invocation = kronloop_core::kronbot::invocation::build_claude_args(
+        &job,
+        prompt,
+        kronbot.as_ref(),
+        memory_dir.as_deref(),
+    );
 
     let mut env: BTreeMap<String, String> = std::env::vars().collect();
     if let Some(extra) = &job.env {
@@ -203,7 +216,7 @@ async fn run(selector: &JobSelector) -> Result<i32> {
         }
     }
 
-    if !job.secret_keys.is_empty() {
+    if !invocation.secret_keys.is_empty() {
         use kronloop_core::audit::{AuditSink, AuditingBackend, SqliteAuditSink};
         use std::sync::Arc;
 
@@ -222,13 +235,13 @@ async fn run(selector: &JobSelector) -> Result<i32> {
             job_id: job.id.clone(),
             run_id: run_row.id.clone(),
         };
-        inject_secrets(&mut env, &job.secret_keys, &backend, &ctx);
+        inject_secrets(&mut env, &invocation.secret_keys, &backend, &ctx);
     }
 
     let outcome = spawn::spawn_and_stream(spawn::SpawnSpec {
         program: claude,
-        args,
-        cwd: job.cwd.as_ref().map(PathBuf::from),
+        args: invocation.args,
+        cwd: invocation.cwd.as_ref().map(PathBuf::from),
         env,
         log_path: log_path.clone(),
         timeout: Duration::from_secs(job.timeout_sec as u64),

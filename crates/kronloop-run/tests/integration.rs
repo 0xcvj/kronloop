@@ -318,3 +318,67 @@ fn post_run_hook_timeout_does_not_fail_run() {
         "hook should be killed by HOOK_TIMEOUT+grace, not run to completion. Elapsed: {elapsed:?}"
     );
 }
+
+#[cfg(unix)]
+fn run_kronbot_job(deleted: bool) {
+    let tmp = tempfile::tempdir().unwrap();
+    bootstrap(tmp.path(), "bot-job", "* * * * *", "task", 60, None, None);
+    // Let the runner migrate the bootstrap DB before attaching a Kronbot.
+    let path = make_test_path(tmp.path());
+    assert!(Command::new(bin())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
+        .env("PATH", &path)
+        .arg("bot-job")
+        .status()
+        .unwrap()
+        .success());
+    let conn = rusqlite::Connection::open(tmp.path().join("kronloop.db")).unwrap();
+    conn.execute("INSERT INTO kronbots(id,name,slug,avatar_color,created_at,updated_at,deleted_at) VALUES('bot','Writer','writer','#CC3300',0,0,?1)", [if deleted {Some(1)} else {None}]).unwrap();
+    conn.execute("UPDATE jobs SET kronbot_id='bot'", [])
+        .unwrap();
+    let sink = tmp.path().join("argv");
+    let out = Command::new(bin())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
+        .env("PATH", &path)
+        .env("FAKE_CLAUDE_ARGV_SINK", &sink)
+        .arg("bot-job")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let bytes = std::fs::read(sink).unwrap();
+    let args: Vec<_> = bytes
+        .split(|b| *b == 0)
+        .filter(|b| !b.is_empty())
+        .map(|b| String::from_utf8(b.to_vec()).unwrap())
+        .collect();
+    if deleted {
+        assert!(!args.contains(&"--agent".into()));
+        let logs = std::fs::read_dir(tmp.path().join("logs"))
+            .unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect::<String>();
+        assert_eq!(
+            logs.matches("kronbot bot not found; running as a plain job")
+                .count(),
+            1
+        );
+    } else {
+        assert!(args.windows(2).any(|a| a == ["--agent", "writer"]));
+        assert!(args.contains(&"--add-dir".into()));
+    }
+}
+#[test]
+#[cfg(unix)]
+fn kronbot_job_passes_agent_flags() {
+    run_kronbot_job(false);
+}
+#[test]
+#[cfg(unix)]
+fn deleted_kronbot_runs_as_plain_job() {
+    run_kronbot_job(true);
+}
