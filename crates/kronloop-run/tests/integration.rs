@@ -382,3 +382,102 @@ fn kronbot_job_passes_agent_flags() {
 fn deleted_kronbot_runs_as_plain_job() {
     run_kronbot_job(true);
 }
+
+#[cfg(unix)]
+fn memory_audit_run(content: &str, suspect: bool) {
+    let tmp = tempfile::tempdir().unwrap();
+    bootstrap(
+        tmp.path(),
+        "memory-job",
+        "* * * * *",
+        "remember",
+        60,
+        None,
+        None,
+    );
+    let path = make_test_path(tmp.path());
+    assert!(Command::new(bin())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
+        .env("PATH", &path)
+        .arg("memory-job")
+        .status()
+        .unwrap()
+        .success());
+    let conn = rusqlite::Connection::open(tmp.path().join("kronloop.db")).unwrap();
+    conn.execute("INSERT INTO kronbots(id,name,slug,avatar_color,created_at,updated_at) VALUES('bot','Writer','writer','#CC3300',0,0)", []).unwrap();
+    conn.execute("UPDATE jobs SET kronbot_id='bot'", [])
+        .unwrap();
+    let memory = tmp.path().join("kronbots/bot/memory/MEMORY.md");
+    let out = Command::new(bin())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
+        .env("PATH", &path)
+        .env("FAKE_CLAUDE_WRITE_FILE", &memory)
+        .env("FAKE_CLAUDE_WRITE_CONTENT", content)
+        .arg("memory-job")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let (id, run_id, source, diff): (String, String, String, String) = conn
+        .query_row(
+            "SELECT id,run_id,source,diff FROM kronbot_memory_revisions",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(source, "run");
+    assert!(diff.contains(content.lines().next().unwrap()));
+    let detail: String = conn
+        .query_row(
+            "SELECT detail FROM audit_log WHERE action='kronbot_memory_changed'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let detail: serde_json::Value = serde_json::from_str(&detail).unwrap();
+    assert_eq!(detail["revision_id"], id);
+    assert_eq!(detail["run_id"], run_id);
+    assert_eq!(detail["kronbot_id"], "bot");
+    assert_eq!(detail["over_budget"], false);
+    let count: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM audit_log WHERE action='kronbot_memory_secret_suspect'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, i64::from(suspect));
+    if suspect {
+        let detail: String = conn
+            .query_row(
+                "SELECT detail FROM audit_log WHERE action='kronbot_memory_secret_suspect'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!detail.contains("ghp_"));
+        let detail: serde_json::Value = serde_json::from_str(&detail).unwrap();
+        assert_eq!(detail["line_numbers"], serde_json::json!([2]));
+        assert_eq!(detail["revision_id"], id);
+    }
+    assert_eq!(std::fs::read_to_string(memory).unwrap(), content);
+    let history =
+        std::fs::read_to_string(tmp.path().join("kronbots/bot/memory/HISTORY.md")).unwrap();
+    assert!(history.contains(" · memory-job · exit 0 · "));
+}
+#[test]
+#[cfg(unix)]
+fn run_with_memory_change_audits_event() {
+    memory_audit_run("prefers short posts\n", false);
+}
+#[test]
+#[cfg(unix)]
+fn token_shaped_memory_line_audits_warning() {
+    memory_audit_run(
+        "preferences\nghp_abcdefghijklmnopqrstuvwxyz0123456789\n",
+        true,
+    );
+}

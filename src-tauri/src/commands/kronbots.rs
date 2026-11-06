@@ -183,3 +183,85 @@ mod tests {
         );
     }
 }
+
+#[derive(serde::Serialize)]
+pub struct MemoryContent {
+    memory: String,
+    history: String,
+    char_limit: i64,
+}
+
+#[tauri::command]
+pub async fn get_memory(
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<MemoryContent, ApiError> {
+    let bot = state.repo.get_kronbot(&id).await.map_err(api_error)?;
+    state.dirs.ensure_kronbot(&bot.id).map_err(api_error)?;
+    let dir = state.dirs.kronbot_memory_dir(&bot.id);
+    Ok(MemoryContent {
+        memory: std::fs::read_to_string(dir.join("MEMORY.md"))
+            .map_err(CoreError::from)
+            .map_err(api_error)?,
+        history: std::fs::read_to_string(dir.join("HISTORY.md"))
+            .map_err(CoreError::from)
+            .map_err(api_error)?,
+        char_limit: bot.memory_char_limit,
+    })
+}
+
+#[tauri::command]
+pub async fn save_memory(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    id: String,
+    content: String,
+) -> Result<Option<kronloop_core::kronbot::memory::Revision>, ApiError> {
+    let revision = state
+        .repo
+        .write_memory_manual(&state.dirs, &id, &content)
+        .await
+        .map_err(api_error)?;
+    let _ = app.emit("jobs_changed", ());
+    Ok(revision)
+}
+
+#[tauri::command]
+pub async fn list_memory_revisions(
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<Vec<kronloop_core::kronbot::memory::Revision>, ApiError> {
+    let bot = state.repo.get_kronbot(&id).await.map_err(api_error)?;
+    state
+        .repo
+        .list_memory_revisions(&bot.id, 1000)
+        .await
+        .map_err(api_error)
+}
+
+#[tauri::command]
+pub async fn revert_memory(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    revision_id: String,
+) -> Result<kronloop_core::kronbot::memory::Revision, ApiError> {
+    let revision = state
+        .repo
+        .revert_memory(&state.dirs, &revision_id)
+        .await
+        .map_err(api_error)?;
+    let _ = app.emit("jobs_changed", ());
+    Ok(revision)
+}
+
+#[tauri::command]
+pub async fn list_run_memory_revisions(
+    state: tauri::State<'_, AppState>,
+    run_id: String,
+) -> Result<Vec<kronloop_core::kronbot::memory::Revision>, ApiError> {
+    state
+        .repo
+        .list_run_memory_revisions(&run_id)
+        .await
+        .map_err(api_error)
+}

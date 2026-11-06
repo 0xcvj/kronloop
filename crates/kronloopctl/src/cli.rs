@@ -124,6 +124,7 @@ pub struct JobRunNow {
 
 #[derive(Debug, Subcommand)]
 pub enum KronbotCmd {
+    Memory(KronbotMemory),
     List,
     Show { slug: String },
     Create(KronbotCreate),
@@ -140,4 +141,13 @@ pub struct KronbotCreate {
     pub instructions_file: Option<PathBuf>,
     #[arg(long)]
     pub model: Option<String>,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct KronbotMemory {
+    pub slug: String,
+    #[arg(long, conflicts_with = "revert")]
+    pub revisions: bool,
+    #[arg(long)]
+    pub revert: Option<String>,
 }

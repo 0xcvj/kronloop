@@ -13,5 +13,8 @@ if [[ -n "${FAKE_CLAUDE_ARGV_SINK:-}" ]]; then
 fi
 if [[ -n "${FAKE_CLAUDE_STDOUT:-}" ]]; then printf '%s\n' "$FAKE_CLAUDE_STDOUT"; fi
 if [[ -n "${FAKE_CLAUDE_STDERR:-}" ]]; then printf '%s\n' "$FAKE_CLAUDE_STDERR" 1>&2; fi
+if [[ -n "${FAKE_CLAUDE_WRITE_FILE:-}" ]]; then
+  printf '%s' "${FAKE_CLAUDE_WRITE_CONTENT:-}" > "$FAKE_CLAUDE_WRITE_FILE"
+fi
 sleep "${FAKE_CLAUDE_SLEEP:-0}"
 exit "${FAKE_CLAUDE_EXIT:-0}"

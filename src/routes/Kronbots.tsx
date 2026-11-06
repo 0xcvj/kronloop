@@ -1,6 +1,7 @@
+import { memoryApi, relativeTime } from "@/components/MemoryDiff";
 import { useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueries, useQueryClient } from "@tanstack/react-query";
 import { KronbotAvatar } from "@/components/KronbotAvatar";
 import { SecretsPanel } from "@/components/SecretsPanel";
 import { Button } from "@/components/ui/button";
@@ -28,6 +29,9 @@ export default function Kronbots() {
 }
 
 function KronbotCard({ bot, jobs }: { bot: Kronbot; jobs: Job[] }) {
+  const { data: revisions = [] } = useQuery({ queryKey: ["jobs", "memory-revisions", bot.id], queryFn: () => memoryApi.listMemoryRevisions(bot.id), refetchInterval: 10_000 });
+  const { data: memory } = useQuery({ queryKey: ["jobs", "memory", bot.id], queryFn: () => memoryApi.getMemory(bot.id), refetchInterval: 10_000 });
+  const latest = revisions[0];
   // Fetch each job's latest run so a busy unrelated job cannot hide this bot's status.
   const results = useQueries({ queries: jobs.map(job => {
     const filters: RunFilters = { job_id: job.id, since: null, until: null, only_failed: false, limit: 1, offset: 0 };
@@ -38,6 +42,7 @@ function KronbotCard({ bot, jobs }: { bot: Kronbot; jobs: Job[] }) {
   return <Link to={`/kronbots/${bot.id}`} className="block rounded-md border p-5 space-y-5 hover:border-primary transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
     <div className="flex items-center gap-3"><KronbotAvatar name={bot.name} color={bot.avatar_color} size={48} /><div className="min-w-0"><h2 className="font-serif text-xl truncate">{bot.name}</h2><p className="text-sm text-muted-foreground line-clamp-2">{bot.role || "No role yet"}</p></div></div>
     <div className="border-t pt-3 flex justify-between gap-2 text-xs text-muted-foreground"><span>{jobs.length} {jobs.length === 1 ? "job" : "jobs"}</span><span>Last run: {status}</span></div>
+    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground"><span>{latest ? `memory updated ${relativeTime(latest.created_at)}` : "No memory updates yet"}</span>{memory && Array.from(memory.memory).length > memory.char_limit && <span className="rounded border border-destructive/30 px-2 py-0.5 text-destructive">over budget</span>}</div>
   </Link>;
 }
 
