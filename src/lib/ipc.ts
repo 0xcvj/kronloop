@@ -1,9 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  Job, NewJob, JobPatch, Run, RunFilters, HeatmapDay, InstalledEntry,
+  HealthReport, Job, NewJob, JobPatch, Run, RunFilters, HeatmapDay, InstalledEntry,
 } from "@/types/relay";
 
 export const ipc = {
+  healthCheck: () => invoke<HealthReport>("health_check"),
   listJobs: () => invoke<Job[]>("list_jobs"),
   getJob: (id: string) => invoke<Job>("get_job", { id }),
   getPrompt: (id: string) => invoke<string>("get_prompt", { id }),

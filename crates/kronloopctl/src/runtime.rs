@@ -52,7 +52,12 @@ impl Runtime {
         let audit_sink: Arc<dyn AuditSink> = Arc::new(SqliteAuditSink::new(repo.pool.clone()));
         let ctx = AuditContext::Cli { agent };
         let kronloopctl_path = std::env::current_exe()?;
-        let runner_path = resolve_runner_path()?;
+        let runner_path = match kronloop_core::runner_path::locate_runner_default()? {
+            kronloop_core::runner_path::RunnerLocation::Found(path) => path,
+            kronloop_core::runner_path::RunnerLocation::Missing { .. } => anyhow::bail!(
+                "cannot locate kronloop-run binary; install it next to kronloopctl or build the workspace"
+            ),
+        };
         Ok(Self {
             repo,
             dirs,
@@ -63,25 +68,4 @@ impl Runtime {
             runner_path,
         })
     }
-}
-
-fn resolve_runner_path() -> anyhow::Result<PathBuf> {
-    // Sibling to our binary first (production install).
-    if let Ok(here) = std::env::current_exe() {
-        if let Some(parent) = here.parent() {
-            let candidate = parent.join("kronloop-run");
-            if candidate.exists() {
-                return Ok(candidate);
-            }
-        }
-    }
-    // Cargo workspace fallback for `cargo run` / dev builds.
-    let workspace_target = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/debug/kronloop-run");
-    if workspace_target.exists() {
-        return Ok(workspace_target);
-    }
-    anyhow::bail!(
-        "cannot locate kronloop-run binary; install it next to kronloopctl or build the workspace"
-    )
 }

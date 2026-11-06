@@ -2,7 +2,7 @@ import { Link, NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { useRef } from "react";
 import { useGSAP } from "@gsap/react";
 import gsap from "gsap";
-import { useClaudeBinary } from "@/lib/queries";
+import { StatusBar } from "@/components/StatusBar";
 import { useRunEventsInvalidation } from "@/lib/useRunEvents";
 import { useJobsChangedListener } from "@/lib/useJobsChanged";
 import Home from "./routes/Home";
@@ -16,7 +16,6 @@ import kronloopWordmark from "./assets/kronloop-wordmark.png";
 export default function App() {
   const { pathname } = useLocation();
   const mainRef = useRef<HTMLDivElement>(null);
-  const { data: claudePath } = useClaudeBinary();
   useRunEventsInvalidation();
   useJobsChangedListener();
 
@@ -30,11 +29,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col">
-      {claudePath === null && (
-        <div className="bg-destructive/10 border-b border-destructive/30 px-6 py-3 text-sm">
-          Claude Code isn't on your PATH. Jobs can be saved but won't run until it's installed.
-        </div>
-      )}
       <div className="flex-1 grid grid-cols-[240px_1fr]">
         <aside className="border-r bg-muted/30 p-6 flex flex-col gap-1">
           <Link to="/" className="mb-8 -mx-2 inline-block">
@@ -61,6 +55,7 @@ export default function App() {
           </Routes>
         </main>
       </div>
+      <StatusBar />
     </div>
   );
 }

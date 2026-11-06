@@ -40,7 +40,16 @@ impl AppState {
         dirs.ensure()?;
         let repo = Repo::open_file(&dirs.db_path()).await?;
         let scheduler = kronloop_scheduler::default_driver()?;
-        let runner_path = resolve_runner_path()?;
+        let runner_path = match kronloop_core::runner_path::locate_runner_default()? {
+            kronloop_core::runner_path::RunnerLocation::Found(path) => path,
+            kronloop_core::runner_path::RunnerLocation::Missing { expected } => {
+                tracing::warn!(
+                    "kronloop-run sidecar not found at {}; scheduled runs will fail until it is built/bundled",
+                    expected.display()
+                );
+                expected
+            }
+        };
 
         let raw_sink: Arc<dyn AuditSink> = Arc::new(SqliteAuditSink::new(repo.pool.clone()));
         let audit_sink: Arc<dyn AuditSink> = Arc::new(
@@ -80,58 +89,5 @@ impl AppState {
             audit_sink,
             session_id: Uuid::new_v4(),
         })
-    }
-}
-
-/// Locate the `kronloop-run` sidecar as placed by Tauri's externalBin
-/// (next to the main executable); falls back to the cargo build output
-/// for `cargo run` / `tauri dev`.
-pub(crate) fn resolve_runner_path() -> anyhow::Result<PathBuf> {
-    let name = if cfg!(windows) {
-        "kronloop-run.exe"
-    } else {
-        "kronloop-run"
-    };
-
-    let exe = std::env::current_exe()?;
-    let parent = exe
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("current_exe has no parent"))?;
-    let candidate = parent.join(name);
-    if candidate.exists() {
-        return Ok(candidate);
-    }
-
-    // Last-chance fallback: return the `current_exe` sibling path anyway so
-    // the app boots; install attempts will surface a clear error when cron/
-    // launchd/schtasks rejects the missing file. This matches the historical
-    // behavior and avoids panicking at startup during `cargo run` scenarios
-    // where the sibling binary has not yet been built.
-    tracing::warn!(
-        "kronloop-run sidecar not found at {}; scheduled runs will fail until it is built/bundled",
-        candidate.display()
-    );
-    Ok(candidate)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::resolve_runner_path;
-
-    #[test]
-    fn resolve_runner_path_returns_exe_sibling_in_dev() {
-        // In the cargo-test harness, `current_exe()` points at a test binary
-        // inside `target/debug/deps/`. The resolver returns the sibling path
-        // regardless of whether the file exists (last-chance fallback), so we
-        // assert the path shape.
-        let name = if cfg!(windows) {
-            "kronloop-run.exe"
-        } else {
-            "kronloop-run"
-        };
-
-        let resolved = resolve_runner_path().expect("resolve_runner_path");
-        assert!(resolved.is_absolute());
-        assert_eq!(resolved.file_name().and_then(|s| s.to_str()), Some(name));
     }
 }
