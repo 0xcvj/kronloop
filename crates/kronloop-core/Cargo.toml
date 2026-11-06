@@ -19,6 +19,8 @@ sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+sha2 = "0.10"
+similar = "2"
 uuid.workspace = true
 
 [dev-dependencies]
