@@ -22,6 +22,7 @@ pub struct Job {
     #[sqlx(json)]
     pub secret_keys: Vec<String>,
     pub run_once: bool,
+    pub kronbot_id: Option<String>,
     pub deleted_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
@@ -64,4 +65,5 @@ pub struct JobPatch {
     pub post_run_hook: Option<Option<String>>,
     pub secret_keys: Option<Vec<String>>,
     pub run_once: Option<bool>,
+    pub kronbot_id: Option<Option<String>>,
 }

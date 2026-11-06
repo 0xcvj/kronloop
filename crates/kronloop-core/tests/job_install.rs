@@ -22,6 +22,7 @@ async fn install_failure_rolls_back_db_row() {
         logs: td.path().join("logs"),
         runs: td.path().join("runs"),
         backups: td.path().join("backups"),
+        kronbots: td.path().join("kronbots"),
     };
     dirs.ensure().unwrap();
     let repo = Repo::open_file(&dirs.db_path()).await.unwrap();

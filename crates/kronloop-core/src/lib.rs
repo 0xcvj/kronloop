@@ -9,6 +9,7 @@ pub mod cron;
 pub mod db;
 pub mod job;
 pub mod job_install;
+pub mod kronbot;
 pub mod paths;
 pub mod run;
 pub mod schema;
@@ -36,6 +37,7 @@ mod tests {
             post_run_hook: None,
             secret_keys: vec![],
             run_once: false,
+            kronbot_id: None,
             deleted_at: None,
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_000_000,
@@ -71,7 +73,7 @@ mod tests {
     async fn repo_opens_and_migrates_in_memory() {
         let repo = db::Repo::open_in_memory().await.unwrap();
         let v = repo.settings_get("schema_version").await.unwrap();
-        assert_eq!(v.as_deref(), Some("7"));
+        assert_eq!(v.as_deref(), Some("8"));
     }
 
     #[test]
@@ -706,5 +708,64 @@ mod tests {
         repo.forget_known_secret_name("NEVER_EXISTED")
             .await
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use crate::db::Repo;
+    #[tokio::test]
+    async fn migration_0008_tables_exist() {
+        let r = Repo::open_in_memory().await.unwrap();
+        for name in ["kronbots", "kronbot_memory_revisions"] {
+            let n: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?",
+            )
+            .bind(name)
+            .fetch_one(&r.pool)
+            .await
+            .unwrap();
+            assert_eq!(n, 1);
+        }
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pragma_table_info('jobs') WHERE name='kronbot_id'",
+        )
+        .fetch_one(&r.pool)
+        .await
+        .unwrap();
+        assert_eq!(n, 1);
+    }
+    #[tokio::test]
+    async fn migration_0008_on_v051_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("old.db");
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(&path)
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        let mut old = sqlx::migrate!("./migrations");
+        old.migrations = old
+            .migrations
+            .iter()
+            .filter(|m| m.version <= 7)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into();
+        old.run(&pool).await.unwrap();
+        sqlx::query("INSERT INTO jobs(id,name,cron,prompt_path,created_at,updated_at) VALUES('old','old','* * * * *','old.md',1,1)")
+            .execute(&pool).await.unwrap();
+        pool.close().await;
+        let r = Repo::open_file(&path).await.unwrap();
+        let row: (String, Option<String>) =
+            sqlx::query_as("SELECT name,kronbot_id FROM jobs WHERE id='old'")
+                .fetch_one(&r.pool)
+                .await
+                .unwrap();
+        assert_eq!(row, ("old".into(), None));
     }
 }

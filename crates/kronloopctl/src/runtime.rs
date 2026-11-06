@@ -42,6 +42,7 @@ impl Runtime {
                 logs: d.join("logs"),
                 runs: d.join("runs"),
                 backups: d.join("backups"),
+                kronbots: d.join("kronbots"),
             },
             None => Dirs::resolve()?,
         };

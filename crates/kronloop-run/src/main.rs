@@ -609,6 +609,7 @@ mod record_failure_tests {
             logs: d.join("logs"),
             runs: d.join("runs"),
             backups: d.join("backups"),
+            kronbots: d.join("kronbots"),
         }
     }
 

@@ -8,6 +8,7 @@ pub struct Dirs {
     pub logs: PathBuf,
     pub runs: PathBuf,
     pub backups: PathBuf,
+    pub kronbots: PathBuf,
 }
 
 impl Dirs {
@@ -23,12 +24,14 @@ impl Dirs {
         let logs = data.join("logs");
         let runs = data.join("runs");
         let backups = data.join("backups");
+        let kronbots = data.join("kronbots");
         Ok(Self {
             data,
             prompts,
             logs,
             runs,
             backups,
+            kronbots,
         })
     }
 
@@ -39,8 +42,39 @@ impl Dirs {
             &self.logs,
             &self.runs,
             &self.backups,
+            &self.kronbots,
         ] {
             std::fs::create_dir_all(d)?;
+        }
+        Ok(())
+    }
+
+    pub fn kronbot_dir(&self, id: &str) -> PathBuf {
+        self.kronbots.join(id)
+    }
+    pub fn kronbot_memory_dir(&self, id: &str) -> PathBuf {
+        self.kronbot_dir(id).join("memory")
+    }
+    pub fn kronbot_snapshots_dir(&self, id: &str) -> PathBuf {
+        self.kronbot_dir(id).join("memory-snapshots")
+    }
+    pub fn kronbot_agent_path(&self, id: &str) -> PathBuf {
+        self.kronbot_dir(id).join("agent.md")
+    }
+
+    pub fn ensure_kronbot(&self, id: &str) -> CoreResult<()> {
+        std::fs::create_dir_all(self.kronbot_memory_dir(id))?;
+        std::fs::create_dir_all(self.kronbot_snapshots_dir(id))?;
+        for name in ["MEMORY.md", "HISTORY.md"] {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(self.kronbot_memory_dir(id).join(name))
+            {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.into()),
+            }
         }
         Ok(())
     }
@@ -79,5 +113,56 @@ pub fn expand_home(p: &Path) -> CoreResult<PathBuf> {
         Ok(home.join(stripped))
     } else {
         Ok(p.to_path_buf())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn dirs(root: &Path) -> Dirs {
+        Dirs {
+            data: root.into(),
+            prompts: root.join("prompts"),
+            logs: root.join("logs"),
+            runs: root.join("runs"),
+            backups: root.join("backups"),
+            kronbots: root.join("kronbots"),
+        }
+    }
+    #[test]
+    fn paths_under_data_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = dirs(tmp.path());
+        d.ensure().unwrap();
+        assert!(d.kronbots.is_dir());
+        assert_eq!(d.kronbot_dir("id"), tmp.path().join("kronbots/id"));
+        assert_eq!(
+            d.kronbot_agent_path("id"),
+            tmp.path().join("kronbots/id/agent.md")
+        );
+        assert_eq!(
+            d.kronbot_memory_dir("id"),
+            tmp.path().join("kronbots/id/memory")
+        );
+        assert_eq!(
+            d.kronbot_snapshots_dir("id"),
+            tmp.path().join("kronbots/id/memory-snapshots")
+        );
+    }
+    #[test]
+    fn ensure_kronbot_creates_memory_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = dirs(tmp.path());
+        d.ensure_kronbot("id").unwrap();
+        let m = d.kronbot_memory_dir("id");
+        assert_eq!(std::fs::read_to_string(m.join("MEMORY.md")).unwrap(), "");
+        assert_eq!(std::fs::read_to_string(m.join("HISTORY.md")).unwrap(), "");
+        std::fs::write(m.join("MEMORY.md"), "keep").unwrap();
+        d.ensure_kronbot("id").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(m.join("MEMORY.md")).unwrap(),
+            "keep"
+        );
+        assert!(d.kronbot_snapshots_dir("id").is_dir());
     }
 }

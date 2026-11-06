@@ -24,6 +24,7 @@ async fn hook_script_quotes_paths_with_spaces() {
         logs: data.join("logs"),
         runs: data.join("runs"),
         backups: data.join("backups"),
+        kronbots: data.join("kronbots"),
     };
     dirs.ensure().unwrap();
     let repo = Repo::open_file(&dirs.db_path()).await.unwrap();
