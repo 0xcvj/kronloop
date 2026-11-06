@@ -124,11 +124,41 @@ pub struct JobRunNow {
 
 #[derive(Debug, Subcommand)]
 pub enum KronbotCmd {
+    /// Print a Kronbot's memory, or list/revert/replace it, or show its run history.
     Memory(KronbotMemory),
+    /// List live Kronbots.
     List,
+    /// Show one Kronbot by slug or id.
     Show { slug: String },
+    /// Create a Kronbot.
     Create(KronbotCreate),
+    /// Change a Kronbot's profile or defaults. Only the flags you pass change.
+    Update(KronbotUpdate),
+    /// Soft-delete a Kronbot. Jobs pointing at it fall back to plain-job behavior.
     Delete { slug: String },
+}
+
+/// Settings shared by `create` and `update`. For `update`, `none` clears a value.
+#[derive(Debug, clap::Args)]
+pub struct KronbotSettings {
+    /// Markdown file with the working style (`-` reads stdin).
+    #[arg(long)]
+    pub working_style_file: Option<PathBuf>,
+    /// Default allowed tools, comma-separated (e.g. `Read,Bash`), or `none`.
+    #[arg(long)]
+    pub tools: Option<String>,
+    /// Default secret names from the keyring, comma-separated, or `none`. Names only, never values.
+    #[arg(long)]
+    pub secrets: Option<String>,
+    /// Working directory for chats (jobs keep their own cwd), or `none`.
+    #[arg(long)]
+    pub cwd: Option<String>,
+    /// Long-term memory on or off.
+    #[arg(long, value_parser = ["on", "off"])]
+    pub memory: Option<String>,
+    /// MEMORY.md character budget (500–20000).
+    #[arg(long)]
+    pub memory_limit: Option<i64>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -137,17 +167,46 @@ pub struct KronbotCreate {
     pub name: String,
     #[arg(long, default_value = "")]
     pub role: String,
+    /// Markdown file with the instructions (`-` reads stdin).
     #[arg(long)]
     pub instructions_file: Option<PathBuf>,
     #[arg(long)]
     pub model: Option<String>,
+    #[command(flatten)]
+    pub settings: KronbotSettings,
 }
 
 #[derive(Debug, clap::Args)]
+pub struct KronbotUpdate {
+    pub slug: String,
+    #[arg(long)]
+    pub name: Option<String>,
+    #[arg(long)]
+    pub role: Option<String>,
+    /// Markdown file with the instructions (`-` reads stdin).
+    #[arg(long)]
+    pub instructions_file: Option<PathBuf>,
+    /// Default model, or `none`.
+    #[arg(long)]
+    pub model: Option<String>,
+    #[command(flatten)]
+    pub settings: KronbotSettings,
+}
+
+#[derive(Debug, clap::Args)]
+#[command(group(clap::ArgGroup::new("memory_action").args(["revisions", "revert", "set_file", "history"]).multiple(false)))]
 pub struct KronbotMemory {
     pub slug: String,
-    #[arg(long, conflicts_with = "revert")]
+    /// List memory revisions (newest first).
+    #[arg(long)]
     pub revisions: bool,
+    /// Restore MEMORY.md to the "before" of this revision (records a `revert` revision).
     #[arg(long)]
     pub revert: Option<String>,
+    /// Replace MEMORY.md with this file (`-` reads stdin); records a `manual` revision.
+    #[arg(long)]
+    pub set_file: Option<PathBuf>,
+    /// Print HISTORY.md (one line per run, newest first).
+    #[arg(long)]
+    pub history: bool,
 }

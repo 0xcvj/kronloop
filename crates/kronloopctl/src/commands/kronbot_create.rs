@@ -1,10 +1,19 @@
+use super::kronbot_settings::{list, memory_flag, read_text};
 use crate::{cli::KronbotCreate, runtime::Runtime};
 use kronloop_core::kronbot::NewKronbot;
 
 pub async fn run(rt: &Runtime, args: KronbotCreate, json: bool) -> anyhow::Result<()> {
     let instructions = args
         .instructions_file
-        .map(std::fs::read_to_string)
+        .as_deref()
+        .map(read_text)
+        .transpose()?
+        .unwrap_or_default();
+    let st = &args.settings;
+    let working_style = st
+        .working_style_file
+        .as_deref()
+        .map(read_text)
         .transpose()?
         .unwrap_or_default();
     let b = rt
@@ -15,13 +24,13 @@ pub async fn run(rt: &Runtime, args: KronbotCreate, json: bool) -> anyhow::Resul
                 name: args.name,
                 role: args.role,
                 instructions,
-                working_style: String::new(),
+                working_style,
                 default_model: args.model,
-                default_tools: None,
-                default_secret_keys: vec![],
-                default_cwd: None,
-                memory_enabled: None,
-                memory_char_limit: None,
+                default_tools: list(&st.tools).flatten(),
+                default_secret_keys: list(&st.secrets).flatten().unwrap_or_default(),
+                default_cwd: st.cwd.clone().filter(|c| c != "none"),
+                memory_enabled: memory_flag(st),
+                memory_char_limit: st.memory_limit,
             },
         )
         .await?;

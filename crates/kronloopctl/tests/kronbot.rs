@@ -146,3 +146,122 @@ fn memory_revisions_and_revert() {
         "revert"
     );
 }
+
+#[test]
+fn create_with_settings_then_update_and_clear() {
+    let td = tempfile::tempdir().unwrap();
+    let style = td.path().join("style.md");
+    std::fs::write(&style, "Short sentences.").unwrap();
+    let bot = ctl(
+        &td,
+        &[
+            "kronbot",
+            "create",
+            "--name",
+            "Inbox Triage",
+            "--working-style-file",
+            style.to_str().unwrap(),
+            "--tools",
+            "Read, Bash",
+            "--secrets",
+            "GITHUB_TOKEN,NTFY_TOPIC",
+            "--cwd",
+            "/tmp",
+            "--memory",
+            "off",
+            "--memory-limit",
+            "2000",
+        ],
+    );
+    assert_eq!(bot["working_style"], "Short sentences.");
+    assert_eq!(bot["default_tools"], serde_json::json!(["Read", "Bash"]));
+    assert_eq!(
+        bot["default_secret_keys"],
+        serde_json::json!(["GITHUB_TOKEN", "NTFY_TOPIC"])
+    );
+    assert_eq!(bot["default_cwd"], "/tmp");
+    assert_eq!(bot["memory_enabled"], false);
+    assert_eq!(bot["memory_char_limit"], 2000);
+
+    let up = ctl(
+        &td,
+        &[
+            "kronbot",
+            "update",
+            "inbox-triage",
+            "--role",
+            "Sorter",
+            "--model",
+            "haiku",
+            "--tools",
+            "none",
+            "--secrets",
+            "none",
+            "--cwd",
+            "none",
+            "--memory",
+            "on",
+        ],
+    );
+    assert_eq!(up["role"], "Sorter");
+    assert_eq!(up["default_model"], "haiku");
+    assert_eq!(up["default_tools"], Value::Null);
+    assert_eq!(up["default_secret_keys"], serde_json::json!([]));
+    assert_eq!(up["default_cwd"], Value::Null);
+    assert_eq!(up["memory_enabled"], true);
+    // Untouched fields are preserved.
+    assert_eq!(up["working_style"], "Short sentences.");
+    assert_eq!(up["memory_char_limit"], 2000);
+    // Clearing the model.
+    assert_eq!(
+        ctl(
+            &td,
+            &["kronbot", "update", "inbox-triage", "--model", "none"]
+        )["default_model"],
+        Value::Null
+    );
+}
+
+#[test]
+fn memory_set_file_records_manual_revision_and_history_prints() {
+    let td = tempfile::tempdir().unwrap();
+    ctl(&td, &["kronbot", "create", "--name", "Writer"]);
+    let mem = td.path().join("mem.md");
+    std::fs::write(&mem, "- prefers short posts\n").unwrap();
+    let rev = ctl(
+        &td,
+        &[
+            "kronbot",
+            "memory",
+            "writer",
+            "--set-file",
+            mem.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(rev["source"], "manual");
+    let revs = ctl(&td, &["kronbot", "memory", "writer", "--revisions"]);
+    assert_eq!(revs.as_array().unwrap().len(), 1);
+    let out = Command::cargo_bin("kronloopctl")
+        .unwrap()
+        .env("KRONLOOP_DATA_DIR", td.path())
+        .args(["kronbot", "memory", "writer"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(String::from_utf8(out).unwrap(), "- prefers short posts\n");
+    Command::cargo_bin("kronloopctl")
+        .unwrap()
+        .env("KRONLOOP_DATA_DIR", td.path())
+        .args(["kronbot", "memory", "writer", "--history"])
+        .assert()
+        .success();
+    // Actions are mutually exclusive.
+    Command::cargo_bin("kronloopctl")
+        .unwrap()
+        .env("KRONLOOP_DATA_DIR", td.path())
+        .args(["kronbot", "memory", "writer", "--history", "--revisions"])
+        .assert()
+        .failure();
+}

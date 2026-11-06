@@ -52,11 +52,9 @@ fn neutralize(path: &Path) -> CoreResult<()> {
             std::fs::remove_file(path)?;
         }
         Ok(meta) if !meta.is_file() => {
-            return Err(std::io::Error::other(format!(
-                "{} is not a regular file",
-                path.display()
-            ))
-            .into());
+            return Err(
+                std::io::Error::other(format!("{} is not a regular file", path.display())).into(),
+            );
         }
         _ => {}
     }
@@ -128,7 +126,11 @@ fn read_optional(path: &Path) -> CoreResult<Option<String>> {
     match open_nofollow(path) {
         Ok(mut file) => {
             if !file.metadata()?.is_file() {
-                return Err(std::io::Error::other(format!("{} is not a regular file", path.display())).into());
+                return Err(std::io::Error::other(format!(
+                    "{} is not a regular file",
+                    path.display()
+                ))
+                .into());
             }
             let mut text = String::new();
             file.read_to_string(&mut text)?;
@@ -251,7 +253,10 @@ impl Repo {
         let bot = self.get_kronbot(&revision.kronbot_id).await?;
         let snapshot_path = Path::new(&revision.snapshot_path);
         if !snapshot_path.starts_with(dirs.kronbot_snapshots_dir(&bot.id)) {
-            return Err(std::io::Error::other("revision snapshot is outside the Kronbot's snapshot dir").into());
+            return Err(std::io::Error::other(
+                "revision snapshot is outside the Kronbot's snapshot dir",
+            )
+            .into());
         }
         let content = read_optional(snapshot_path)?.unwrap_or_default();
         let path = dirs.kronbot_memory_dir(&bot.id).join("MEMORY.md");
@@ -605,15 +610,28 @@ mod tests {
         }
         // Snapshot must not read through the link.
         let snap = snapshot(&d, &b.id).unwrap();
-        assert_eq!(snap.files.get("MEMORY.md").unwrap().as_deref().unwrap_or(""), "");
+        assert_eq!(
+            snap.files
+                .get("MEMORY.md")
+                .unwrap()
+                .as_deref()
+                .unwrap_or(""),
+            ""
+        );
         // Writes must replace the link, never write to its target.
         std::fs::remove_file(&mem).unwrap();
         std::os::unix::fs::symlink(&outside, &mem).unwrap();
         repo.write_memory_manual(&d, &b.id, "safe\n").await.unwrap();
         prepend_history(&d, &b.id, "line").unwrap();
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "do-not-touch\n");
-        assert!(!std::fs::symlink_metadata(&mem).unwrap().file_type().is_symlink());
-        assert!(!std::fs::symlink_metadata(&hist).unwrap().file_type().is_symlink());
+        assert!(!std::fs::symlink_metadata(&mem)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(!std::fs::symlink_metadata(&hist)
+            .unwrap()
+            .file_type()
+            .is_symlink());
         assert_eq!(read_memory(&d, &b.id).unwrap(), "safe\n");
     }
 
@@ -625,8 +643,14 @@ mod tests {
         let _ = std::fs::remove_file(&mem);
         let c = std::ffi::CString::new(mem.to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-        let res = tokio::time::timeout(std::time::Duration::from_secs(2), async { snapshot(&d, &b.id) }).await;
+        let res = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            snapshot(&d, &b.id)
+        })
+        .await;
         let inner = res.expect("snapshot must not block on a FIFO");
-        assert!(inner.is_err(), "a FIFO must be rejected as not a regular file");
+        assert!(
+            inner.is_err(),
+            "a FIFO must be rejected as not a regular file"
+        );
     }
 }

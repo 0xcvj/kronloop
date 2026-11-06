@@ -32,6 +32,22 @@ pub async fn run(rt: &Runtime, args: KronbotMemory, json: bool) -> anyhow::Resul
                 );
             }
         }
+    } else if let Some(path) = args.set_file {
+        let content = super::kronbot_settings::read_text(&path)?;
+        let revision = rt
+            .repo
+            .write_memory_manual(&rt.dirs, &bot.id, &content)
+            .await?;
+        match (json, revision) {
+            (true, r) => println!("{}", serde_json::to_string(&r)?),
+            (false, Some(r)) => println!("Memory replaced; manual revision {}", r.id),
+            (false, None) => println!("Memory unchanged; no revision recorded"),
+        }
+    } else if args.history {
+        print!(
+            "{}",
+            kronloop_core::kronbot::memory::read_history(&rt.dirs, &bot.id)?
+        );
     } else {
         rt.dirs.ensure_kronbot(&bot.id)?;
         print!(

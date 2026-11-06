@@ -150,10 +150,9 @@ fn find_claude() -> Option<PathBuf> {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                return p
-                    .metadata()
+                p.metadata()
                     .map(|m| m.permissions().mode() & 0o111 != 0)
-                    .unwrap_or(false);
+                    .unwrap_or(false)
             }
             #[cfg(not(unix))]
             {

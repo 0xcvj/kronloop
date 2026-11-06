@@ -60,11 +60,11 @@ Everything the GUI does to a job, you can do headlessly with `kronloopctl`. It t
 
 This makes Kronloop scriptable: another agent, a Makefile, or a one-off shell command can create, inspect, and tear down scheduled runs.
 
-Build it from source (ships in the workspace):
+Since v0.6.1 it ships in the app package next to the runner (`/usr/bin/kronloopctl` on Linux), so installing Kronloop puts it on your PATH. It must sit beside `kronloop-run`, because it uses that runner when it installs scheduler units. To build it from source:
 
 ```bash
 cargo build --release -p kronloopctl
-# binary at target/release/kronloopctl
+# binary at target/release/kronloopctl; put it in the same dir as kronloop-run
 ```
 
 ### Commands
@@ -80,6 +80,23 @@ kronloopctl job enable    <id|name>
 kronloopctl job disable   <id|name>
 kronloopctl job run-now   <id|name>
 kronloopctl job delete    <id|name> [-y|--yes]
+kronloopctl job update    <id|name> --kronbot <slug|none>    # assign a job to a Kronbot, or clear it
+
+kronloopctl kronbot list
+kronloopctl kronbot show    <slug|id>
+kronloopctl kronbot create  --name <NAME> [--role <ROLE>] [--instructions-file <PATH|->]
+                            [--model <MODEL>] [--working-style-file <PATH|->]
+                            [--tools <A,B>] [--secrets <NAME,NAME>] [--cwd <DIR>]
+                            [--memory on|off] [--memory-limit <N>]
+kronloopctl kronbot update  <slug> [--name] [--role] [--instructions-file] [--working-style-file]
+                            [--model <M|none>] [--tools <A,B|none>] [--secrets <A,B|none>]
+                            [--cwd <DIR|none>] [--memory on|off] [--memory-limit <N>]
+kronloopctl kronbot delete  <slug>
+kronloopctl kronbot memory  <slug>                       # print MEMORY.md
+kronloopctl kronbot memory  <slug> --revisions           # list memory revisions, newest first
+kronloopctl kronbot memory  <slug> --revert <REV_ID>     # restore MEMORY.md to before that revision
+kronloopctl kronbot memory  <slug> --set-file <PATH|->   # replace MEMORY.md (manual revision)
+kronloopctl kronbot memory  <slug> --history             # print HISTORY.md (one line per run)
 ```
 
 Global flags (any subcommand):
@@ -113,6 +130,27 @@ kronloopctl job add \
 
 kronloopctl job get one-shot-2026-06-08 --json | jq .enabled   # false after it has fired
 ```
+
+### Example — a Kronbot that owns a job
+
+```bash
+cat > /tmp/writer.md <<'EOF'
+You write short Threads posts about building tools. Plain words, no hype.
+EOF
+
+kronloopctl kronbot create --name "Threads Writer" --role "Drafts daily posts" \
+  --instructions-file /tmp/writer.md --model sonnet --tools Read,Write
+kronloopctl job update daily-threads --kronbot threads-writer   # job now runs as the bot, with its memory
+kronloopctl job run-now daily-threads
+kronloopctl kronbot memory threads-writer --revisions           # see what it learned
+```
+
+Kronbot notes:
+
+- In `update`, only the flags you pass change; `none` clears a model, tool list, secret list or cwd.
+- `--secrets` takes keyring secret **names**, never values. A bot's secrets are added to each of its jobs' own secrets.
+- Job settings win over the bot's defaults (model, tools); `--cwd` on a bot is for chats, jobs keep their own cwd.
+- Kronbot create/update/delete and memory edits are not yet written to the audit log (scheduled runs that change memory are).
 
 > **Secrets:** `job add` does not yet expose the per-job secret allow-list — a CLI-created job starts with no keyring secrets attached. To grant a job keyring-backed secrets, open it in the GUI Editor and tick them under the allow-list. (Secrets your prompt's downstream command reads from the ambient shell environment are unaffected.)
 
