@@ -60,44 +60,40 @@ const isWindows = target.includes('windows');
 const exe = isWindows ? '.exe' : '';
 const profile = release ? 'release' : 'debug';
 
-console.log(
-  `[stage-sidecar] building kronloop-run (${profile}) for ${target}`,
-);
-
-const cargoArgs = ['build', '-p', 'kronloop-run', '--target', target];
-if (release) cargoArgs.push('--release');
-run('cargo', cargoArgs, { cwd: repoRoot });
-
-const srcBin = join(
-  repoRoot,
-  'target',
-  target,
-  profile,
-  `kronloop-run${exe}`,
-);
-if (!existsSync(srcBin)) {
-  console.error(`[stage-sidecar] expected binary missing: ${srcBin}`);
-  process.exit(1);
-}
+// Every binary bundled next to the app. kronloopctl must sit beside
+// kronloop-run: it resolves the runner as its own sibling (release builds
+// have no other fallback), so both ship in the same bin dir.
+const SIDECARS = ['kronloop-run', 'kronloopctl'];
 
 const destDir = join(repoRoot, 'src-tauri', 'binaries');
-// Tauri's naming: `<name>-<triple>[.exe]` — extension goes AFTER the triple.
-const destName = `kronloop-run-${target}${exe}`;
+mkdirSync(destDir, { recursive: true });
 
-// Remove stale sidecars from other target triples so the bundler only picks
-// up the current target's binary. Without this, a developer who builds for
-// multiple triples locally would ship every staged sidecar in the bundle.
-if (existsSync(destDir)) {
+for (const name of SIDECARS) {
+  console.log(`[stage-sidecar] building ${name} (${profile}) for ${target}`);
+  const cargoArgs = ['build', '-p', name, '--target', target];
+  if (release) cargoArgs.push('--release');
+  run('cargo', cargoArgs, { cwd: repoRoot });
+
+  const srcBin = join(repoRoot, 'target', target, profile, `${name}${exe}`);
+  if (!existsSync(srcBin)) {
+    console.error(`[stage-sidecar] expected binary missing: ${srcBin}`);
+    process.exit(1);
+  }
+
+  // Tauri's naming: `<name>-<triple>[.exe]` — extension goes AFTER the triple.
+  const destName = `${name}-${target}${exe}`;
+
+  // Remove stale sidecars from other target triples so the bundler only picks
+  // up the current target's binary. Without this, a developer who builds for
+  // multiple triples locally would ship every staged sidecar in the bundle.
   for (const f of readdirSync(destDir)) {
-    if (f.startsWith('kronloop-run-') && f !== destName) {
+    if (f.startsWith(`${name}-`) && f !== destName) {
       unlinkSync(join(destDir, f));
       console.log(`[stage-sidecar] removed stale sidecar ${f}`);
     }
   }
+
+  const destBin = join(destDir, destName);
+  copyFileSync(srcBin, destBin);
+  console.log(`[stage-sidecar] staged ${srcBin} -> ${destBin}`);
 }
-
-mkdirSync(destDir, { recursive: true });
-
-const destBin = join(destDir, destName);
-copyFileSync(srcBin, destBin);
-console.log(`[stage-sidecar] staged ${srcBin} -> ${destBin}`);
