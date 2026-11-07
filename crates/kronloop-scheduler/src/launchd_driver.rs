@@ -202,6 +202,7 @@ mod tests {
             prompt_path: "/p".into(),
             enabled: true,
             run_once: false,
+            runtime: None,
             model: None,
             cwd: None,
             allowed_tools: None,

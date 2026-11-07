@@ -14,6 +14,7 @@ pub mod kronbot;
 pub mod paths;
 pub mod run;
 pub mod runner_path;
+pub mod runtime;
 pub mod schema;
 pub mod secrets;
 
@@ -29,6 +30,7 @@ mod tests {
             cron: "0 9 * * *".into(),
             prompt_path: "~/.relay/prompts/x.md".into(),
             enabled: true,
+            runtime: None,
             model: Some("claude-sonnet-4-6".into()),
             cwd: None,
             allowed_tools: Some(vec!["Bash".into(), "Read".into()]),
@@ -75,7 +77,7 @@ mod tests {
     async fn repo_opens_and_migrates_in_memory() {
         let repo = db::Repo::open_in_memory().await.unwrap();
         let v = repo.settings_get("schema_version").await.unwrap();
-        assert_eq!(v.as_deref(), Some("8"));
+        assert_eq!(v.as_deref(), Some("9"));
     }
 
     #[test]

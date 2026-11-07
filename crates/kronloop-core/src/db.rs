@@ -152,7 +152,7 @@ impl Repo {
              CAST(dangerously_skip_permissions AS BOOLEAN) AS dangerously_skip_permissions, \
              post_run_hook, secret_keys, \
              CAST(run_once AS BOOLEAN) AS run_once, \
-             kronbot_id, deleted_at, created_at, updated_at FROM jobs WHERE id = ?1 AND deleted_at IS NULL",
+             runtime, kronbot_id, deleted_at, created_at, updated_at FROM jobs WHERE id = ?1 AND deleted_at IS NULL",
         )
         .bind(id)
         .fetch_optional(&self.pool)
@@ -171,7 +171,7 @@ impl Repo {
              CAST(dangerously_skip_permissions AS BOOLEAN) AS dangerously_skip_permissions, \
              post_run_hook, secret_keys, \
              CAST(run_once AS BOOLEAN) AS run_once, \
-             kronbot_id, deleted_at, created_at, updated_at \
+             runtime, kronbot_id, deleted_at, created_at, updated_at \
              FROM jobs WHERE name = ?1 AND deleted_at IS NULL",
         )
         .bind(name)
@@ -187,14 +187,14 @@ impl Repo {
              CAST(dangerously_skip_permissions AS BOOLEAN) AS dangerously_skip_permissions, \
              post_run_hook, secret_keys, \
              CAST(run_once AS BOOLEAN) AS run_once, \
-             kronbot_id, deleted_at, created_at, updated_at FROM jobs ORDER BY created_at DESC"
+             runtime, kronbot_id, deleted_at, created_at, updated_at FROM jobs ORDER BY created_at DESC"
         } else {
             "SELECT id, name, cron, prompt_path, CAST(enabled AS BOOLEAN) AS enabled, \
              model, cwd, allowed_tools, mcp, env, timeout_sec, \
              CAST(dangerously_skip_permissions AS BOOLEAN) AS dangerously_skip_permissions, \
              post_run_hook, secret_keys, \
              CAST(run_once AS BOOLEAN) AS run_once, \
-             kronbot_id, deleted_at, created_at, updated_at FROM jobs WHERE deleted_at IS NULL ORDER BY created_at DESC"
+             runtime, kronbot_id, deleted_at, created_at, updated_at FROM jobs WHERE deleted_at IS NULL ORDER BY created_at DESC"
         };
         let rows: Vec<Job> = sqlx::query_as::<_, Job>(sql).fetch_all(&self.pool).await?;
         Ok(rows)
@@ -208,6 +208,7 @@ impl Repo {
         let name = patch.name.unwrap_or(current.name.clone());
         let cron = patch.cron.unwrap_or(current.cron.clone());
         let enabled = patch.enabled.unwrap_or(current.enabled);
+        let runtime = patch.runtime.unwrap_or(current.runtime.clone());
         let model = patch.model.unwrap_or(current.model.clone());
         let cwd = patch.cwd.unwrap_or(current.cwd.clone());
         let allowed_tools = patch.allowed_tools.unwrap_or(current.allowed_tools.clone());
@@ -231,7 +232,7 @@ impl Repo {
             "UPDATE jobs SET name=?1, cron=?2, enabled=?3, model=?4, cwd=?5, \
              allowed_tools=?6, mcp=?7, env=?8, timeout_sec=?9, \
              dangerously_skip_permissions=?10, post_run_hook=?11, secret_keys=?12, \
-             run_once=?13, updated_at=?14, kronbot_id=?16 WHERE id=?15",
+             run_once=?13, updated_at=?14, kronbot_id=?16, runtime=?17 WHERE id=?15",
         )
         .bind(&name)
         .bind(&cron)
@@ -253,6 +254,7 @@ impl Repo {
         .bind(now)
         .bind(id)
         .bind(kronbot_id.as_deref())
+        .bind(runtime.as_ref().map(|v| serde_json::to_string(v).unwrap()))
         .execute(&mut *tx)
         .await?;
         if let Some(body) = patch.prompt_body {
@@ -575,6 +577,83 @@ fn append_log_line(log_path: &str, line: &str) {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn migration_0009_columns_exist() {
+        let r = Repo::open_in_memory().await.unwrap();
+        for (table, column) in [("jobs", "runtime"), ("kronbots", "default_runtime")] {
+            let rows: Vec<(String,)> = sqlx::query_as(&format!(
+                "SELECT name FROM pragma_table_info('{table}') WHERE name='{column}'"
+            ))
+            .fetch_all(&r.pool)
+            .await
+            .unwrap();
+            assert_eq!(rows, vec![(column.to_owned(),)]);
+        }
+        assert_eq!(
+            r.settings_get("schema_version").await.unwrap().as_deref(),
+            Some("9")
+        );
+    }
+    #[tokio::test]
+    async fn job_runtime_patch_roundtrip() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = test_dirs(&tmp);
+        let j = make_job(&r, &d, "runtime").await;
+        assert_eq!(j.runtime, None);
+        let runtime = crate::runtime::RuntimeSpec {
+            kind: crate::runtime::RuntimeKind::Codex,
+            codex_profile: Some("qwen".into()),
+            local_provider: Some(crate::runtime::LocalProvider::Ollama),
+        };
+        for (patch, expected) in [
+            (Some(Some(runtime.clone())), Some(runtime.clone())),
+            (None, Some(runtime)),
+            (Some(None), None),
+            (None, None),
+        ] {
+            let j = r
+                .update_job(
+                    &d,
+                    &j.id,
+                    JobPatch {
+                        runtime: patch,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(j.runtime, expected);
+            assert_eq!(r.get_job_by_name("runtime").await.unwrap(), Some(j.clone()));
+            assert_eq!(r.list_jobs(false).await.unwrap(), vec![j.clone()]);
+            assert_eq!(r.list_jobs(true).await.unwrap(), vec![j]);
+        }
+    }
+    #[tokio::test]
+    async fn model_starting_with_dash_rejected() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = test_dirs(&tmp);
+        let j = make_job(&r, &d, "model").await;
+        let mut new: NewJob = serde_json::from_value(serde_json::json!({"name":"new-model", "cron":"* * * * *", "prompt_body":"hi", "enabled":true})).unwrap();
+        for model in ["--dangerously-bypass-approvals-and-sandbox", "gpt 5"] {
+            new.model = Some(model.into());
+            assert!(
+                matches!(r.create_job(&d, new.clone()).await, Err(CoreError::Validation {field,..}) if field == "model")
+            );
+            assert!(
+                matches!(r.update_job(&d, &j.id, JobPatch {model: Some(Some(model.into())), ..Default::default()}).await, Err(CoreError::Validation {field,..}) if field == "model")
+            );
+        }
+        let bad = crate::runtime::RuntimeSpec {
+            kind: crate::runtime::RuntimeKind::Gemini,
+            codex_profile: Some("bad".into()),
+            local_provider: None,
+        };
+        assert!(
+            matches!(r.update_job(&d, &j.id, JobPatch {runtime: Some(Some(bad)), ..Default::default()}).await, Err(CoreError::Validation {field,..}) if field == "runtime")
+        );
+    }
     #[tokio::test]
     async fn audit_log_table_exists_after_migration() {
         let repo = Repo::open_in_memory().await.unwrap();

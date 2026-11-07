@@ -50,6 +50,9 @@ fn check_allowed_tools(tools: &[String]) -> CoreResult<()> {
 }
 
 pub fn validate_new(nj: &NewJob) -> CoreResult<()> {
+    if let Some(model) = &nj.model {
+        crate::runtime::validate_model("model", model)?;
+    }
     check_name(&nj.name)?;
     check_prompt_body(&nj.prompt_body)?;
     cron::validate_expression(&nj.cron).map_err(|e| err("cron", e.to_string()))?;
@@ -63,6 +66,12 @@ pub fn validate_new(nj: &NewJob) -> CoreResult<()> {
 }
 
 pub fn validate_patch(patch: &JobPatch, current: &Job) -> CoreResult<()> {
+    if let Some(Some(runtime)) = &patch.runtime {
+        crate::runtime::validate_runtime(runtime)?;
+    }
+    if let Some(Some(model)) = &patch.model {
+        crate::runtime::validate_model("model", model)?;
+    }
     if let Some(ref name) = patch.name {
         if name != &current.name {
             check_name(name)?;

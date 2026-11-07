@@ -202,7 +202,7 @@ async fn run(selector: &JobSelector) -> Result<i32> {
         None
     };
     let memory_dir = kronbot.as_ref().map(|bot| dirs.kronbot_memory_dir(&bot.id));
-    let invocation = kronloop_core::kronbot::invocation::build_claude_args(
+    let invocation = kronloop_core::kronbot::invocation::build_invocation(
         &job,
         prompt,
         kronbot.as_ref(),

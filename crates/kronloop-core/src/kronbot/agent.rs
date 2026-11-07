@@ -60,6 +60,7 @@ mod tests {
             instructions: "Be clear.".into(),
             working_style: "Be brief.".into(),
             avatar_color: "#CC3300".into(),
+            default_runtime: None,
             default_model: Some("haiku".into()),
             default_tools: Some(vec!["Read".into(), "Bash".into()]),
             default_secret_keys: vec![],
