@@ -156,32 +156,6 @@ async fn run(selector: &JobSelector) -> Result<i32> {
     let run_row = repo.start_run(&dirs, &job.id, trigger).await?;
     let log_path = PathBuf::from(&run_row.log_path);
 
-    let claude = match which_claude() {
-        Some(p) => p,
-        None => {
-            let mut w = log_writer::TimestampingWriter::open(&log_path)
-                .await
-                .map_err(|_| anyhow::anyhow!("log open failed"))?;
-            let path_env = std::env::var("PATH").unwrap_or_default();
-            let _ = w
-                .write_line(
-                    format!("`claude` not found. PATH={path_env}\n").as_bytes(),
-                    log_writer::Stream::Stderr,
-                )
-                .await;
-            repo.finish_run(
-                &run_row.id,
-                EXIT_CLAUDE_NOT_FOUND as i32,
-                0,
-                false,
-                None,
-                None,
-            )
-            .await?;
-            return Ok(EXIT_CLAUDE_NOT_FOUND as i32);
-        }
-    };
-
     let prompt = std::fs::read_to_string(&prompt_path).context("read prompt")?;
     let kronbot = if let Some(id) = &job.kronbot_id {
         match repo.get_kronbot(id).await {
@@ -208,6 +182,46 @@ async fn run(selector: &JobSelector) -> Result<i32> {
         kronbot.as_ref(),
         memory_dir.as_deref(),
     );
+
+    if invocation.ignored_tools {
+        let mut writer = log_writer::TimestampingWriter::open(&log_path).await?;
+        writer
+            .write_line(
+                format!(
+                    "runtime {}: allowed tools are ignored (Claude Code only)",
+                    invocation.runtime.binary()
+                )
+                .as_bytes(),
+                log_writer::Stream::Stderr,
+            )
+            .await?;
+    }
+
+    let program = match which_program(invocation.program) {
+        Some(p) => p,
+        None => {
+            let mut w = log_writer::TimestampingWriter::open(&log_path)
+                .await
+                .map_err(|_| anyhow::anyhow!("log open failed"))?;
+            let path_env = std::env::var("PATH").unwrap_or_default();
+            let _ = w
+                .write_line(
+                    format!("`{}` not found. PATH={path_env}\n", invocation.program).as_bytes(),
+                    log_writer::Stream::Stderr,
+                )
+                .await;
+            repo.finish_run(
+                &run_row.id,
+                EXIT_CLAUDE_NOT_FOUND as i32,
+                0,
+                false,
+                None,
+                None,
+            )
+            .await?;
+            return Ok(EXIT_CLAUDE_NOT_FOUND as i32);
+        }
+    };
 
     let mut env: BTreeMap<String, String> = std::env::vars().collect();
     if let Some(extra) = &job.env {
@@ -245,7 +259,7 @@ async fn run(selector: &JobSelector) -> Result<i32> {
         .transpose()?;
 
     let outcome = spawn::spawn_and_stream(spawn::SpawnSpec {
-        program: claude,
+        program,
         args: invocation.args,
         cwd: invocation.cwd.as_ref().map(PathBuf::from),
         env,
@@ -272,8 +286,7 @@ async fn run(selector: &JobSelector) -> Result<i32> {
             let revisions = repo
                 .commit_memory_changes(&dirs, bot, before, RevisionSource::Run, Some(&run_row.id))
                 .await?;
-            let content =
-                memory::read_memory(&dirs, &bot.id)?;
+            let content = memory::read_memory(&dirs, &bot.id)?;
             let sink = SqliteAuditSink::new(repo.pool.clone());
             for event in
                 memory::run_audit_events(&bot.id, &job.id, &run_row.id, &revisions, &content)
@@ -470,8 +483,8 @@ async fn record_failure_for_job(
     Ok(inserted)
 }
 
-fn which_claude() -> Option<PathBuf> {
-    which::which("claude").ok()
+fn which_program(name: &str) -> Option<PathBuf> {
+    which::which(name).ok()
 }
 
 fn inject_secrets(

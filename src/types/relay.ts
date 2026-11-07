@@ -93,7 +93,12 @@ export interface HealthSegment {
   label: string;
   detail: string | null;
 }
+export interface RuntimeHealth {
+  kind: "claude" | "codex" | "gemini";
+  segment: HealthSegment;
+}
 export interface HealthReport {
+  runtimes: RuntimeHealth[];
   claude: HealthSegment;
   keyring: HealthSegment;
   scheduler: HealthSegment;
