@@ -12,7 +12,10 @@
 //
 // Flags:
 //   --release       Build with --release (default: debug, for `tauri dev`)
-//   --target=<t>    Target triple to build for (default: host triple)
+//   --target=<t>    Target triple to build for (default: host triple).
+//                   `universal-apple-darwin` builds aarch64 + x86_64 and merges
+//                   each sidecar with `lipo` (macOS only), as Tauri's universal
+//                   bundle expects `<name>-universal-apple-darwin`.
 //
 // Environment variables:
 //   TAURI_ENV_TARGET_TRIPLE   If set (as Tauri sets it for hooks), used as the
@@ -68,20 +71,26 @@ const SIDECARS = ['kronloop-run', 'kronloopctl'];
 const destDir = join(repoRoot, 'src-tauri', 'binaries');
 mkdirSync(destDir, { recursive: true });
 
-for (const name of SIDECARS) {
-  console.log(`[stage-sidecar] building ${name} (${profile}) for ${target}`);
-  const cargoArgs = ['build', '-p', name, '--target', target];
+const UNIVERSAL = 'universal-apple-darwin';
+const MAC_ARCHES = ['aarch64-apple-darwin', 'x86_64-apple-darwin'];
+
+function buildOne(name, triple) {
+  console.log(`[stage-sidecar] building ${name} (${profile}) for ${triple}`);
+  const cargoArgs = ['build', '-p', name, '--target', triple];
   if (release) cargoArgs.push('--release');
   run('cargo', cargoArgs, { cwd: repoRoot });
-
-  const srcBin = join(repoRoot, 'target', target, profile, `${name}${exe}`);
-  if (!existsSync(srcBin)) {
-    console.error(`[stage-sidecar] expected binary missing: ${srcBin}`);
+  const bin = join(repoRoot, 'target', triple, profile, `${name}${exe}`);
+  if (!existsSync(bin)) {
+    console.error(`[stage-sidecar] expected binary missing: ${bin}`);
     process.exit(1);
   }
+  return bin;
+}
 
+for (const name of SIDECARS) {
   // Tauri's naming: `<name>-<triple>[.exe]` — extension goes AFTER the triple.
   const destName = `${name}-${target}${exe}`;
+  const destBin = join(destDir, destName);
 
   // Remove stale sidecars from other target triples so the bundler only picks
   // up the current target's binary. Without this, a developer who builds for
@@ -93,7 +102,13 @@ for (const name of SIDECARS) {
     }
   }
 
-  const destBin = join(destDir, destName);
-  copyFileSync(srcBin, destBin);
-  console.log(`[stage-sidecar] staged ${srcBin} -> ${destBin}`);
+  if (target === UNIVERSAL) {
+    const parts = MAC_ARCHES.map((t) => buildOne(name, t));
+    run('lipo', ['-create', '-output', destBin, ...parts]);
+    console.log(`[stage-sidecar] lipo ${parts.join(' + ')} -> ${destBin}`);
+  } else {
+    const srcBin = buildOne(name, target);
+    copyFileSync(srcBin, destBin);
+    console.log(`[stage-sidecar] staged ${srcBin} -> ${destBin}`);
+  }
 }

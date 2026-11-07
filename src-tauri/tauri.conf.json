@@ -29,8 +29,8 @@
     "homepage": "https://github.com/0xcvj/kronloop",
     "copyright": "Copyright © 2026 Jacegrnd",
     "category": "Utility",
-    "shortDescription": "Schedule Claude Code runs from a desktop app.",
-    "longDescription": "Kronloop is a cross-platform desktop app that schedules Claude Code runs via your native OS scheduler (systemd / launchd / Task Scheduler). Scheduled runs fire even when Kronloop is closed.",
+    "shortDescription": "Schedule AI agent runs (Claude Code, Codex, Gemini) from a desktop app.",
+    "longDescription": "Kronloop is a cross-platform desktop app that schedules AI agent runs (Claude Code, Codex, Gemini) via your native OS scheduler (systemd / launchd / Task Scheduler). Scheduled runs fire even when Kronloop is closed. Kronbots add named agents with long-term memory.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
