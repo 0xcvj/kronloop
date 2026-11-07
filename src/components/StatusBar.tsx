@@ -18,7 +18,7 @@ export function StatusBar() {
       {isError ? "Health check unavailable" : "Checking health…"}
     </footer>;
   }
-  const segments = [health.claude, health.keyring, health.scheduler, health.runner];
+  const segments = [health.claude, ...(health.runtimes ?? []).map(runtime => runtime.segment), health.keyring, health.scheduler, health.runner];
   const worst: HealthLevel = segments.some(s => s.level === "error") ? "error"
     : segments.some(s => s.level === "warn") ? "warn" : "ok";
   const Icon = worst === "error" ? CircleX : worst === "warn" ? AlertTriangle : CheckCircle2;
@@ -33,7 +33,11 @@ export function StatusBar() {
       <Icon aria-label={`Health: ${worst}`} className={`size-3.5 shrink-0 ${colors[worst]}`} />
       {segments.map((segment, index) => <span key={index} className="contents">
         {index > 0 && <span aria-hidden="true" className="text-muted-foreground">·</span>}
-        <span title={segment.detail ?? undefined} className={colors[segment.level]}>{segment.label}</span>
+        <span className="inline-flex items-center gap-1.5">
+          <span aria-hidden="true" className={`size-1.5 rounded-full bg-current ${colors[segment.level]}`} />
+          <span className={colors[segment.level]}>{segment.label}</span>
+          {segment.detail && <span className="text-muted-foreground">{segment.detail}</span>}
+        </span>
       </span>)}
       <span aria-hidden="true" className="text-muted-foreground">·</span>
       <span>Next: {health.next_fire_ms !== null && next

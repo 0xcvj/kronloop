@@ -481,3 +481,138 @@ fn token_shaped_memory_line_audits_warning() {
         true,
     );
 }
+
+#[cfg(unix)]
+fn runtime_run(kind: &str, missing: bool, tools: bool, memory: bool) {
+    let tmp = tempfile::tempdir().unwrap();
+    bootstrap(
+        tmp.path(),
+        "runtime-job",
+        "* * * * *",
+        "task",
+        60,
+        None,
+        None,
+    );
+    let path = make_test_path(tmp.path());
+    // Apply the remaining migrations before setting runtime columns.
+    assert!(Command::new(bin())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
+        .env("PATH", &path)
+        .arg("runtime-job")
+        .status()
+        .unwrap()
+        .success());
+    std::fs::remove_file(tmp.path().join("bin/claude")).unwrap();
+    let conn = rusqlite::Connection::open(tmp.path().join("kronloop.db")).unwrap();
+    conn.execute(
+        "UPDATE jobs SET runtime=?1, allowed_tools=?2",
+        rusqlite::params![
+            serde_json::json!({"kind":kind}).to_string(),
+            if tools { Some("[\"Read\"]") } else { None }
+        ],
+    )
+    .unwrap();
+    if memory {
+        conn.execute("INSERT INTO kronbots(id,name,slug,avatar_color,created_at,updated_at) VALUES('bot','Writer','writer','#CC3300',0,0)", []).unwrap();
+        conn.execute("UPDATE jobs SET kronbot_id='bot'", [])
+            .unwrap();
+    }
+    if !missing {
+        std::os::unix::fs::symlink(
+            fixture_fake_claude_dir().join("fake-claude.sh"),
+            tmp.path().join("bin").join(kind),
+        )
+        .unwrap();
+    }
+    let sink = tmp.path().join("argv");
+    let mut command = Command::new(bin());
+    command
+        .env("KRONLOOP_DATA_DIR", tmp.path())
+        .env("PATH", &path)
+        .env("FAKE_CLAUDE_ARGV_SINK", &sink)
+        .arg("runtime-job");
+    if memory {
+        command
+            .env(
+                "FAKE_CLAUDE_WRITE_FILE",
+                tmp.path().join("kronbots/bot/memory/MEMORY.md"),
+            )
+            .env("FAKE_CLAUDE_WRITE_CONTENT", "prefers short posts\n");
+    }
+    let out = command.output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(if missing { 127 } else { 0 }),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let logs = std::fs::read_dir(tmp.path().join("logs"))
+        .unwrap()
+        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+        .collect::<String>();
+    if missing {
+        assert!(
+            logs.contains(&format!("`{kind}` not found. PATH=")),
+            "{logs}"
+        );
+        assert!(!sink.exists());
+        return;
+    }
+    let bytes = std::fs::read(sink).unwrap();
+    let args: Vec<_> = bytes
+        .split(|b| *b == 0)
+        .filter(|b| !b.is_empty())
+        .map(|b| String::from_utf8(b.to_vec()).unwrap())
+        .collect();
+    if kind == "codex" {
+        assert_eq!(&args[..2], ["exec", "--skip-git-repo-check"]);
+    } else {
+        assert_eq!(args.last().unwrap(), "--prompt=task");
+    }
+    assert_eq!(
+        logs.matches(&format!(
+            "runtime {kind}: allowed tools are ignored (Claude Code only)"
+        ))
+        .count(),
+        usize::from(tools)
+    );
+    if memory {
+        let count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM kronbot_memory_revisions WHERE source='run'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+        let history =
+            std::fs::read_to_string(tmp.path().join("kronbots/bot/memory/HISTORY.md")).unwrap();
+        assert!(history.contains(" · runtime-job · exit 0 · "));
+    }
+}
+#[test]
+#[cfg(unix)]
+fn codex_job_runs_codex_with_exec_args() {
+    runtime_run("codex", false, false, false);
+}
+#[test]
+#[cfg(unix)]
+fn gemini_job_runs_gemini() {
+    runtime_run("gemini", false, false, false);
+}
+#[test]
+#[cfg(unix)]
+fn missing_codex_exits_127_with_name() {
+    runtime_run("codex", true, false, false);
+}
+#[test]
+#[cfg(unix)]
+fn codex_job_with_tools_logs_ignored_line() {
+    runtime_run("codex", false, true, false);
+}
+#[test]
+#[cfg(unix)]
+fn codex_kronbot_memory_revision_recorded() {
+    runtime_run("codex", false, false, true);
+}
