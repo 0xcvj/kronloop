@@ -188,7 +188,7 @@ async fn run(selector: &JobSelector) -> Result<i32> {
         writer
             .write_line(
                 format!(
-                    "runtime {}: allowed tools are ignored (Claude Code only)",
+                    "runtime {}: allowed tools can't be enforced (Claude Code only); running read-only",
                     invocation.runtime.binary()
                 )
                 .as_bytes(),

@@ -101,13 +101,21 @@ pub fn build_invocation(
                     .into(),
                 ]);
             }
+            // Fail closed: a Claude tool allowlist can't be enforced here, so a job that
+            // has one runs read-only rather than with Codex's normal write access.
+            // Skip-permissions stays the user's explicit choice for full access.
             if job.dangerously_skip_permissions {
                 args.push("--dangerously-bypass-approvals-and-sandbox".into());
+            } else if ignored_tools {
+                args.extend(["-s".into(), "read-only".into()]);
             } else {
                 args.extend(["-s".into(), "workspace-write".into()]);
             }
         } else if job.dangerously_skip_permissions {
             args.push("--yolo".into());
+        } else if ignored_tools {
+            // Gemini's plan mode is read-only (same fail-closed rule as Codex).
+            args.extend(["--approval-mode".into(), "plan".into()]);
         } else {
             args.extend(["--approval-mode".into(), "auto_edit".into()]);
         }
@@ -302,6 +310,7 @@ mod tests {
         let mut j = job();
         j.runtime = Some(runtime(kind));
         j.model = None;
+        j.allowed_tools = None; // plain: no Claude tool allowlist (that case fails closed, tested below)
         j.dangerously_skip_permissions = false;
         j
     }
@@ -439,6 +448,7 @@ mod tests {
     fn codex_kronbot_composes_prompt_and_add_dir() {
         let mut b = bot();
         b.working_style = "Concise.".into();
+        b.default_tools = None; // a Codex bot has no Claude tool allowlist
         let j = runtime_job(RuntimeKind::Codex);
         let contract = memory_contract(Path::new("/memory dir"), 4000);
         let expected = format!("# You are Writer, Write\nBe brief\n\n## Working style\nConcise.\n\n{contract}\n\n---\n\n# Task\nDo this");
@@ -466,10 +476,12 @@ mod tests {
     }
     #[test]
     fn gemini_kronbot_uses_include_directories() {
+        let mut b = bot();
+        b.default_tools = None;
         let i = build_invocation(
             &runtime_job(RuntimeKind::Gemini),
             "task".into(),
-            Some(&bot()),
+            Some(&b),
             Some(Path::new("/memory")),
         );
         assert_eq!(
@@ -521,6 +533,7 @@ mod tests {
     fn ignored_tools_flag_set_for_codex() {
         for kind in [RuntimeKind::Codex, RuntimeKind::Gemini] {
             let mut j = runtime_job(kind);
+            j.allowed_tools = Some(vec!["Read".into(), "Bash".into()]);
             assert!(build_invocation(&j, "".into(), None, None).ignored_tools);
             j.allowed_tools = None;
             assert!(!build_invocation(&j, "".into(), None, None).ignored_tools);
@@ -563,5 +576,29 @@ mod tests {
             );
             assert!(!i.args.iter().any(|a| a.contains("/memory")));
         }
+    }
+
+    #[test]
+    fn tool_allowlist_on_other_runtime_fails_closed_to_read_only() {
+        let mut j = runtime_job(RuntimeKind::Codex);
+        j.allowed_tools = Some(vec!["Read".into()]);
+        j.dangerously_skip_permissions = false;
+        let a = build_invocation(&j, "t".into(), None, None).args;
+        assert!(a.windows(2).any(|w| w == ["-s", "read-only"]), "{a:?}");
+        assert!(!a.iter().any(|x| x == "workspace-write"));
+        let mut g = runtime_job(RuntimeKind::Gemini);
+        g.allowed_tools = Some(vec!["Read".into()]);
+        g.dangerously_skip_permissions = false;
+        let a = build_invocation(&g, "t".into(), None, None).args;
+        assert!(
+            a.windows(2).any(|w| w == ["--approval-mode", "plan"]),
+            "{a:?}"
+        );
+        // Explicit skip-permissions still wins.
+        j.dangerously_skip_permissions = true;
+        let a = build_invocation(&j, "t".into(), None, None).args;
+        assert!(a
+            .iter()
+            .any(|x| x == "--dangerously-bypass-approvals-and-sandbox"));
     }
 }

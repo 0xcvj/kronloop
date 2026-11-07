@@ -49,7 +49,7 @@ Kronloop runs every job and Kronbot through Claude Code today. Jace wants a **br
 **Anti-goals**
 - **Changing existing jobs.** Any job or Kronbot without a runtime set must build byte-identical Claude args to v0.6.x (golden test).
 - **A runtime that hangs forever waiting for approval in headless mode.** Every runtime gets explicit non-interactive permission flags.
-- **A job that silently runs with broader permissions than the user chose.**
+- **A job that silently runs with broader permissions than the user chose.** A Claude tool allowlist on Codex/Gemini therefore fails closed to read-only (security review, 2026-11-07); skip-permissions remains the explicit way to grant full access.
 - **Model or profile strings starting with `-`**, which would be read as CLI flags. Prompts can legitimately start with `-` (a markdown list), so they're passed in a form the CLI can't mistake for a flag (§5.3).
 
 ## 4. Constraints from the current code (`feat/kronbot` @ 9a0e827)
@@ -102,7 +102,7 @@ Migration `0009_runtimes.sql`:
 | Extra dir (memory) | `--add-dir d` | `--add-dir d` | `--include-directories d` |
 | Kronbot identity | `--agents` + `--agent` (today) | prepended to the prompt (5.4) | prepended to the prompt (5.4) |
 | Profile / local | n/a | `--profile p`; `--oss --local-provider x` | n/a |
-| Allowed tools | `--allowed-tools` | ignored + one log line | ignored + one log line |
+| Allowed tools | `--allowed-tools` | can't be enforced → **runs read-only** (`-s read-only`) + one log line | can't be enforced → **runs read-only** (`--approval-mode plan`) + one log line |
 
 ### 5.4 Kronbot identity on Codex/Gemini *[Claude's call]*
 

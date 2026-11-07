@@ -572,7 +572,7 @@ fn runtime_run(kind: &str, missing: bool, tools: bool, memory: bool) {
     }
     assert_eq!(
         logs.matches(&format!(
-            "runtime {kind}: allowed tools are ignored (Claude Code only)"
+            "runtime {kind}: allowed tools can't be enforced (Claude Code only); running read-only"
         ))
         .count(),
         usize::from(tools)
