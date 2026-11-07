@@ -3,6 +3,12 @@ use crate::{db::Repo, paths::Dirs, CoreResult};
 
 impl Repo {
     pub async fn create_kronbot(&self, dirs: &Dirs, new: NewKronbot) -> CoreResult<Kronbot> {
+        if let Some(runtime) = &new.default_runtime {
+            crate::runtime::validate_runtime(runtime)?;
+        }
+        if let Some(model) = &new.default_model {
+            crate::runtime::validate_model("default_model", model)?;
+        }
         let limit = new.memory_char_limit.unwrap_or(4000);
         validate(&new.name, limit)?;
         let id = uuid::Uuid::now_v7().to_string();
@@ -18,7 +24,7 @@ impl Repo {
             let result = sqlx::query(
                 "INSERT INTO kronbots (id,name,slug,role,instructions,working_style,avatar_color,
                  default_model,default_tools,default_secret_keys,default_cwd,memory_enabled,
-                 memory_char_limit,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                 memory_char_limit,created_at,updated_at,default_runtime) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             )
             .bind(&id)
             .bind(&new.name)
@@ -39,6 +45,7 @@ impl Repo {
             .bind(limit)
             .bind(now)
             .bind(now)
+            .bind(new.default_runtime.as_ref().map(|v| serde_json::to_string(v).unwrap()))
             .execute(&self.pool)
             .await;
             match result {
@@ -97,6 +104,9 @@ impl Repo {
         if let Some(v) = patch.avatar_color {
             b.avatar_color = v;
         }
+        if let Some(v) = patch.default_runtime {
+            b.default_runtime = v;
+        }
         if let Some(v) = patch.default_model {
             b.default_model = v;
         }
@@ -116,11 +126,17 @@ impl Repo {
             b.memory_char_limit = v;
         }
         validate(&b.name, b.memory_char_limit)?;
+        if let Some(runtime) = &b.default_runtime {
+            crate::runtime::validate_runtime(runtime)?;
+        }
+        if let Some(model) = &b.default_model {
+            crate::runtime::validate_model("default_model", model)?;
+        }
         b.updated_at = chrono::Utc::now().timestamp_millis();
         sqlx::query(
             "UPDATE kronbots SET name=?,role=?,instructions=?,working_style=?,avatar_color=?,
             default_model=?,default_tools=?,default_secret_keys=?,default_cwd=?,memory_enabled=?,
-            memory_char_limit=?,updated_at=? WHERE id=? AND deleted_at IS NULL",
+            memory_char_limit=?,updated_at=?,default_runtime=? WHERE id=? AND deleted_at IS NULL",
         )
         .bind(&b.name)
         .bind(&b.role)
@@ -138,6 +154,11 @@ impl Repo {
         .bind(b.memory_enabled)
         .bind(b.memory_char_limit)
         .bind(b.updated_at)
+        .bind(
+            b.default_runtime
+                .as_ref()
+                .map(|v| serde_json::to_string(v).unwrap()),
+        )
         .bind(&b.id)
         .execute(&self.pool)
         .await?;
@@ -179,6 +200,7 @@ mod tests {
             role: "Writer".into(),
             instructions: "Write.".into(),
             working_style: "Brief.".into(),
+            default_runtime: None,
             default_model: Some("haiku".into()),
             default_tools: Some(vec!["Read".into()]),
             default_secret_keys: vec!["TOKEN".into()],
@@ -186,6 +208,71 @@ mod tests {
             memory_enabled: None,
             memory_char_limit: None,
         }
+    }
+    #[tokio::test]
+    async fn kronbot_default_runtime_roundtrip() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = dirs(tmp.path());
+        let runtime = crate::runtime::RuntimeSpec {
+            kind: crate::runtime::RuntimeKind::Codex,
+            codex_profile: Some("qwen".into()),
+            local_provider: Some(crate::runtime::LocalProvider::Ollama),
+        };
+        let mut input = new("Writer");
+        input.default_runtime = Some(runtime.clone());
+        let b = r.create_kronbot(&d, input).await.unwrap();
+        assert_eq!(b.default_runtime, Some(runtime.clone()));
+        assert_eq!(r.get_kronbot(&b.id).await.unwrap(), b);
+        for (patch, expected) in [
+            (None, Some(runtime.clone())),
+            (Some(None), None),
+            (Some(Some(runtime.clone())), Some(runtime)),
+        ] {
+            let b = r
+                .update_kronbot(
+                    &d,
+                    &b.id,
+                    KronbotPatch {
+                        default_runtime: patch,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(b.default_runtime, expected);
+            assert_eq!(r.list_kronbots().await.unwrap(), vec![b]);
+        }
+    }
+    #[tokio::test]
+    async fn model_starting_with_dash_rejected() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = dirs(tmp.path());
+        let b = r.create_kronbot(&d, new("Writer")).await.unwrap();
+        for model in ["--dangerously-bypass-approvals-and-sandbox", "gpt 5"] {
+            let mut input = new("Invalid");
+            input.default_model = Some(model.into());
+            assert!(
+                matches!(r.create_kronbot(&d, input).await, Err(CoreError::Validation {field,..}) if field == "default_model")
+            );
+            assert!(
+                matches!(r.update_kronbot(&d, &b.id, KronbotPatch {default_model: Some(Some(model.into())), ..Default::default()}).await, Err(CoreError::Validation {field,..}) if field == "default_model")
+            );
+        }
+        let bad = crate::runtime::RuntimeSpec {
+            kind: crate::runtime::RuntimeKind::Gemini,
+            codex_profile: Some("bad".into()),
+            local_provider: None,
+        };
+        let mut input = new("Invalid");
+        input.default_runtime = Some(bad.clone());
+        assert!(
+            matches!(r.create_kronbot(&d, input).await, Err(CoreError::Validation {field,..}) if field == "runtime")
+        );
+        assert!(
+            matches!(r.update_kronbot(&d, &b.id, KronbotPatch {default_runtime: Some(Some(bad)), ..Default::default()}).await, Err(CoreError::Validation {field,..}) if field == "runtime")
+        );
     }
     #[tokio::test]
     async fn create_get_list_roundtrip() {
@@ -211,6 +298,7 @@ mod tests {
                 KronbotPatch {
                     name: Some("Renamed".into()),
                     instructions: Some("New instructions".into()),
+                    default_runtime: None,
                     default_model: Some(None),
                     default_tools: Some(None),
                     default_cwd: Some(None),

@@ -7,6 +7,8 @@ pub struct Job {
     pub cron: String,
     pub prompt_path: String,
     pub enabled: bool,
+    #[sqlx(json(nullable))]
+    pub runtime: Option<crate::runtime::RuntimeSpec>,
     pub model: Option<String>,
     pub cwd: Option<String>,
     /// JSON-encoded `Vec<String>` when stored in SQLite; decoded here.
@@ -55,6 +57,7 @@ pub struct JobPatch {
     pub cron: Option<String>,
     pub prompt_body: Option<String>,
     pub enabled: Option<bool>,
+    pub runtime: Option<Option<crate::runtime::RuntimeSpec>>,
     pub model: Option<Option<String>>,
     pub cwd: Option<Option<String>>,
     pub allowed_tools: Option<Option<Vec<String>>>,

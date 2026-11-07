@@ -14,6 +14,7 @@ fn sample(id: &str, name: &str) -> Job {
         prompt_path: "/p".into(),
         enabled: true,
         run_once: false,
+        runtime: None,
         model: None,
         cwd: None,
         allowed_tools: None,

@@ -25,6 +25,7 @@ pub async fn run(rt: &Runtime, args: KronbotCreate, json: bool) -> anyhow::Resul
                 role: args.role,
                 instructions,
                 working_style,
+                default_runtime: None,
                 default_model: args.model,
                 default_tools: list(&st.tools).flatten(),
                 default_secret_keys: list(&st.secrets).flatten().unwrap_or_default(),

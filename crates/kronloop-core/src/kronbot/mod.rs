@@ -12,6 +12,8 @@ pub struct Kronbot {
     pub instructions: String,
     pub working_style: String,
     pub avatar_color: String,
+    #[sqlx(json(nullable))]
+    pub default_runtime: Option<crate::runtime::RuntimeSpec>,
     pub default_model: Option<String>,
     #[sqlx(json(nullable))]
     pub default_tools: Option<Vec<String>>,
@@ -31,6 +33,7 @@ pub struct NewKronbot {
     pub role: String,
     pub instructions: String,
     pub working_style: String,
+    pub default_runtime: Option<crate::runtime::RuntimeSpec>,
     pub default_model: Option<String>,
     pub default_tools: Option<Vec<String>>,
     #[serde(default)]
@@ -47,6 +50,7 @@ pub struct KronbotPatch {
     pub instructions: Option<String>,
     pub working_style: Option<String>,
     pub avatar_color: Option<String>,
+    pub default_runtime: Option<Option<crate::runtime::RuntimeSpec>>,
     pub default_model: Option<Option<String>>,
     pub default_tools: Option<Option<Vec<String>>>,
     pub default_secret_keys: Option<Vec<String>>,

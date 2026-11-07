@@ -425,6 +425,7 @@ mod tests {
                     role: "".into(),
                     instructions: "".into(),
                     working_style: "".into(),
+                    default_runtime: None,
                     default_model: None,
                     default_tools: None,
                     default_secret_keys: vec![],
