@@ -19,7 +19,10 @@ pub async fn run(rt: &Runtime, args: KronbotUpdate, json: bool) -> anyhow::Resul
             .map(read_text)
             .transpose()?,
         avatar_color: None,
-        default_runtime: None,
+        default_runtime: super::kronbot_settings::runtime_patch(
+            &st.runtime,
+            bot.default_runtime.as_ref(),
+        )?,
         default_model: clearable(&args.model),
         default_tools: list(&st.tools),
         default_secret_keys: list(&st.secrets).map(|o| o.unwrap_or_default()),

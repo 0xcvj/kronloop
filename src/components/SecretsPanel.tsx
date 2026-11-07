@@ -1,3 +1,4 @@
+import { Loader2Icon } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -15,6 +16,7 @@ export function SecretsPanel() {
   const setSecret = useSetSecret();
   const importEnv = useImportEnvFile();
 
+  const [loadingSecret, setLoadingSecret] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [nameInput, setNameInput] = useState("");
@@ -37,10 +39,14 @@ export function SecretsPanel() {
   }
 
   async function openEdit(name: string) {
-    const current = await ipc.getSecret(name);
-    setEditing(name);
-    setNameInput(name);
-    setValueInput(current ?? "");
+    setEditing(name); setNameInput(name); setValueInput(""); setLoadingSecret(true);
+    try {
+      const current = await ipc.getSecret(name);
+      setValueInput(current ?? "");
+    } catch (error) {
+      closeDialog();
+      toast.error(`Could not read secret: ${String(error)}. Unlock the keyring and try again.`);
+    } finally { setLoadingSecret(false); }
   }
 
   async function onSave() {
@@ -53,7 +59,7 @@ export function SecretsPanel() {
       toast.success(editing ? `Updated ${editing}` : `Added ${nameInput.trim()}`);
       closeDialog();
     } catch (e) {
-      toast.error(`Save failed: ${e}`);
+      toast.error(`Could not save secret: ${e}. Unlock the keyring and try again.`);
     }
   }
 
@@ -63,7 +69,7 @@ export function SecretsPanel() {
       toast.success(`Imported ${n} ${n === 1 ? "secret" : "secrets"} from ${importPath}`);
       setShowImport(false);
     } catch (e) {
-      toast.error(`Import failed: ${e}`);
+      toast.error(`Could not import secrets: ${e}. Check the file path and unlock the keyring, then try again.`);
     }
   }
 
@@ -117,6 +123,7 @@ export function SecretsPanel() {
               <Label>Value</Label>
               <Input
                 type="password"
+                disabled={loadingSecret}
                 value={valueInput}
                 onChange={(e) => setValueInput(e.target.value)}
               />
@@ -126,7 +133,7 @@ export function SecretsPanel() {
             <Button variant="outline" onClick={closeDialog}>
               Cancel
             </Button>
-            <Button onClick={onSave}>Save</Button>
+            <Button onClick={onSave} disabled={setSecret.isPending || loadingSecret}>{setSecret.isPending && <Loader2Icon className="size-4 motion-safe:animate-spin" />}{setSecret.isPending ? "Saving…" : "Save"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -146,7 +153,7 @@ export function SecretsPanel() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowImport(false)}>Cancel</Button>
-            <Button onClick={onImport}>Import</Button>
+            <Button onClick={onImport} disabled={importEnv.isPending}>{importEnv.isPending && <Loader2Icon className="size-4 motion-safe:animate-spin" />}{importEnv.isPending ? "Importing…" : "Import"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

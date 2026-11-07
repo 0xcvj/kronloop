@@ -1,4 +1,12 @@
+export type RuntimeKind = "claude" | "codex" | "gemini";
+export interface RuntimeSpec {
+  kind: RuntimeKind;
+  codex_profile?: string | null;
+  local_provider?: "ollama" | "lmstudio" | null;
+}
+
 export interface Job {
+  runtime: RuntimeSpec | null;
   kronbot_id: string | null;
   id: string;
   name: string;
@@ -36,6 +44,7 @@ export interface NewJob {
 }
 
 export interface JobPatch {
+  runtime?: RuntimeSpec | null;
   kronbot_id?: string | null;
   name?: string;
   cron?: string;
@@ -109,6 +118,7 @@ export interface HealthReport {
 }
 
 export interface Kronbot {
+  default_runtime: RuntimeSpec | null;
   id: string;
   name: string;
   slug: string;
@@ -126,5 +136,5 @@ export interface Kronbot {
   created_at: number;
   updated_at: number;
 }
-export type NewKronbot = Pick<Kronbot, "name" | "role" | "instructions" | "working_style" | "default_model" | "default_tools" | "default_secret_keys" | "default_cwd" | "memory_enabled" | "memory_char_limit">;
+export type NewKronbot = Pick<Kronbot, "default_runtime" | "name" | "role" | "instructions" | "working_style" | "default_model" | "default_tools" | "default_secret_keys" | "default_cwd" | "memory_enabled" | "memory_char_limit">;
 export type KronbotPatch = Partial<NewKronbot & Pick<Kronbot, "avatar_color">>;

@@ -1,6 +1,9 @@
+import { invalidateAfter } from "@/lib/invalidate";
+import { Loader2Icon, InfoIcon } from "lucide-react";
+import { RuntimeFields, runtimeLabel, runtimeDescription, modelPlaceholder } from "@/components/RuntimeFields";
 import { memoryApi, relativeTime } from "@/components/MemoryDiff";
 import { useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { useQuery, useQueries, useQueryClient } from "@tanstack/react-query";
 import { KronbotAvatar } from "@/components/KronbotAvatar";
 import { SecretsPanel } from "@/components/SecretsPanel";
@@ -9,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { ipc } from "@/lib/ipc";
-import { qk, useJobs, useKronbots, useSecretNames } from "@/lib/queries";
+import { qk, useJobs, useKronbots, useSecretNames, useUpdateKronbot } from "@/lib/queries";
 import type { Job, Kronbot, NewKronbot, RunFilters } from "@/types/relay";
 
 const palette = ["#CC3300", "#2E4A6E", "#3F7A55", "#8A5A00", "#6B3FA0", "#00707A", "#A0306B", "#4A4A4A"];
@@ -19,10 +22,11 @@ function errorMessage(error: unknown): string {
 
 export default function Kronbots() {
   const { pathname } = useLocation();
+  const [created, setCreated] = useState<string>();
   const { data: bots = [], isLoading, error } = useKronbots();
   const { data: jobs = [] } = useJobs();
-  if (pathname === "/kronbots/new") return <div className="max-w-2xl space-y-6"><h1 className="font-serif text-4xl">New Kronbot</h1><KronbotForm /></div>;
-  return <div className="space-y-6">
+  if (pathname === "/kronbots/new") return <div className="max-w-2xl space-y-6"><h1 className="font-serif text-4xl">New Kronbot</h1><KronbotForm onSaved={setCreated} />{created && bots.filter(bot => bot.id === created).map(bot => <KronbotCard key={bot.id} bot={bot} jobs={jobs.filter(job => job.kronbot_id === bot.id)} />)}</div>;
+  return <div className="space-y-6 motion-reduce:[&_*]:!transition-none motion-reduce:[&_*]:!animate-none motion-reduce:[&_.font-mono]:!transform-none motion-reduce:[&_.font-mono]:!opacity-100">
     <div className="flex items-end justify-between gap-4"><div><h1 className="font-serif text-4xl">Kronbots</h1><p className="text-muted-foreground mt-2">Named workers for your scheduled jobs.</p></div><Link to="/kronbots/new"><Button>New Kronbot</Button></Link></div>
     {isLoading ? <p>Loading…</p> : error ? <p role="alert" className="text-destructive">{errorMessage(error)}</p> : bots.length === 0 ? <div className="border rounded-md py-16 text-center"><p className="font-serif text-2xl">No Kronbots yet.</p><p className="text-muted-foreground mt-2">Give a worker a name, instructions, and a job to do.</p></div> : <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">{bots.map(bot => <KronbotCard key={bot.id} bot={bot} jobs={jobs.filter(job => job.kronbot_id === bot.id)} />)}</div>}
   </div>;
@@ -41,24 +45,26 @@ function KronbotCard({ bot, jobs }: { bot: Kronbot; jobs: Job[] }) {
   const status = results.some(result => result.isError) ? "Unavailable" : last ? last.ended_at === null ? "Running" : last.timed_out ? "Timed out" : last.exit_code === 0 ? "Success" : "Failed" : results.some(result => result.isPending) ? "Loading…" : "No runs yet";
   return <Link to={`/kronbots/${bot.id}`} className="block rounded-md border p-5 space-y-5 hover:border-primary transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
     <div className="flex items-center gap-3"><KronbotAvatar name={bot.name} color={bot.avatar_color} size={48} /><div className="min-w-0"><h2 className="font-serif text-xl truncate">{bot.name}</h2><p className="text-sm text-muted-foreground line-clamp-2">{bot.role || "No role yet"}</p></div></div>
+    <span className="inline-flex rounded border px-2 py-0.5 text-xs">{runtimeDescription(bot.default_runtime)}</span>
     <div className="border-t pt-3 flex justify-between gap-2 text-xs text-muted-foreground"><span>{jobs.length} {jobs.length === 1 ? "job" : "jobs"}</span><span>Last run: {status}</span></div>
     <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground"><span>{latest ? `memory updated ${relativeTime(latest.created_at)}` : "No memory updates yet"}</span>{memory && Array.from(memory.memory).length > memory.char_limit && <span className="rounded border border-destructive/30 px-2 py-0.5 text-destructive">over budget</span>}</div>
   </Link>;
 }
 
-export function KronbotForm({ bot }: { bot?: Kronbot }) {
-  const navigate = useNavigate();
+export function KronbotForm({ bot, onSaved }: { bot?: Kronbot; onSaved?: (id: string) => void }) {
   const qc = useQueryClient();
+  const updateMemory = useUpdateKronbot(bot?.id ?? "");
   const { data: secretNames = [] } = useSecretNames();
   const [form, setForm] = useState<NewKronbot>(() => bot ? {
     name: bot.name, role: bot.role, instructions: bot.instructions, working_style: bot.working_style,
-    default_model: bot.default_model, default_tools: bot.default_tools, default_secret_keys: bot.default_secret_keys,
+    default_runtime: bot.default_runtime ?? null, default_model: bot.default_model, default_tools: bot.default_tools, default_secret_keys: bot.default_secret_keys,
     default_cwd: bot.default_cwd, memory_enabled: bot.memory_enabled, memory_char_limit: bot.memory_char_limit,
-  } : { name: "", role: "", instructions: "", working_style: "", default_model: null, default_tools: null, default_secret_keys: [], default_cwd: null, memory_enabled: true, memory_char_limit: 4000 });
+  } : { default_runtime: null, name: "", role: "", instructions: "", working_style: "", default_model: null, default_tools: null, default_secret_keys: [], default_cwd: null, memory_enabled: true, memory_char_limit: 4000 });
   const [color, setColor] = useState<string | undefined>(bot?.avatar_color);
   const [createdId, setCreatedId] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
+  const [saved, setSaved] = useState(false);
   async function save(event: React.FormEvent) {
     event.preventDefault();
     setSaving(true); setError(undefined);
@@ -72,9 +78,10 @@ export function KronbotForm({ bot }: { bot?: Kronbot }) {
       } else {
         await ipc.updateKronbot(id, { ...form, ...(color ? { avatar_color: color } : {}) });
       }
-      await qc.invalidateQueries({ queryKey: qk.jobs });
-      navigate(`/kronbots/${id}`);
-    } catch (e) { setError(errorMessage(e)); }
+      await invalidateAfter(qc, "kronbot-saved");
+      setSaved(true);
+      onSaved?.(id);
+    } catch (e) { setError(`${errorMessage(e)}. Check the fields and try saving again.`); }
     finally { setSaving(false); }
   }
   return <div className="space-y-5 max-w-2xl">
@@ -86,14 +93,25 @@ export function KronbotForm({ bot }: { bot?: Kronbot }) {
     <div className="space-y-1"><Label htmlFor="kronbot-instructions">Instructions</Label><Textarea form="kronbot-profile" id="kronbot-instructions" rows={5} value={form.instructions} onChange={e => setForm({ ...form, instructions: e.target.value })} /></div>
     <div className="space-y-1"><Label htmlFor="kronbot-style">Working style</Label><Textarea form="kronbot-profile" id="kronbot-style" rows={2} value={form.working_style} onChange={e => setForm({ ...form, working_style: e.target.value })} /></div>
     <details className="border rounded-md p-4"><summary className="cursor-pointer text-sm font-medium">Advanced</summary><div className="space-y-4 pt-4">
-      <div className="space-y-1"><Label htmlFor="kronbot-model">Default model</Label><Input form="kronbot-profile" id="kronbot-model" placeholder="Claude Code default" value={form.default_model ?? ""} onChange={e => setForm({ ...form, default_model: e.target.value || null })} /></div>
-      <div className="space-y-1"><Label htmlFor="kronbot-tools">Default tools (comma separated)</Label><Input form="kronbot-profile" id="kronbot-tools" placeholder="Claude Code default" value={form.default_tools?.join(", ") ?? ""} onChange={e => setForm({ ...form, default_tools: e.target.value ? e.target.value.split(",").map(tool => tool.trim()) : null })} /></div>
+      <RuntimeFields value={form.default_runtime} onChange={default_runtime => setForm({ ...form, default_runtime })} />
+      {form.default_runtime && form.default_runtime.kind !== "claude" && <p className="border-l-[3px] border-muted-foreground bg-muted p-3 text-sm"><InfoIcon aria-hidden="true" className="size-4 inline mr-2" />Instructions and memory are added to each prompt, because {runtimeLabel(form.default_runtime)} has no agent setting. Memory still records every change you can revert.</p>}
+      <div className="space-y-1"><Label htmlFor="kronbot-model">Default model</Label><Input form="kronbot-profile" id="kronbot-model" placeholder={modelPlaceholder(form.default_runtime)} value={form.default_model ?? ""} onChange={e => setForm({ ...form, default_model: e.target.value || null })} /></div>
+      {(!form.default_runtime || form.default_runtime.kind === "claude") && <div className="space-y-1"><Label htmlFor="kronbot-tools">Default tools (comma separated)</Label><Input form="kronbot-profile" id="kronbot-tools" placeholder="Claude Code default" value={form.default_tools?.join(", ") ?? ""} onChange={e => setForm({ ...form, default_tools: e.target.value ? e.target.value.split(",").map(tool => tool.trim()) : null })} /></div>}
       <fieldset className="space-y-2"><legend className="text-sm font-medium">Default secrets</legend>{Array.from(new Set([...secretNames, ...form.default_secret_keys])).map(name => <label key={name} className="flex items-center gap-2 text-sm"><input form="kronbot-profile" type="checkbox" checked={form.default_secret_keys.includes(name)} onChange={e => setForm({ ...form, default_secret_keys: e.target.checked ? [...form.default_secret_keys, name] : form.default_secret_keys.filter(key => key !== name) })} />{name}</label>)}</fieldset>
       <SecretsPanel />
-      <label className="flex items-center gap-2 text-sm"><input form="kronbot-profile" type="checkbox" checked={form.memory_enabled} onChange={e => setForm({ ...form, memory_enabled: e.target.checked })} />Memory enabled</label>
+      <label className="flex items-center gap-2 text-sm"><input form="kronbot-profile" type="checkbox" disabled={updateMemory.isPending} checked={form.memory_enabled} onChange={e => {
+        const previous = form.memory_enabled;
+        const next = e.target.checked;
+        setForm({ ...form, memory_enabled: next });
+        if (bot) updateMemory.mutate({ memory_enabled: next }, { onError: error => {
+          setForm(current => ({ ...current, memory_enabled: previous }));
+          setError(`${errorMessage(error)}. Try changing memory again.`);
+        } });
+      }} />Memory enabled{updateMemory.isPending && <Loader2Icon aria-label="Saving memory setting" className="size-4 motion-safe:animate-spin" />}</label>
       <div className="space-y-1"><Label htmlFor="kronbot-limit">Memory character limit</Label><Input form="kronbot-profile" id="kronbot-limit" type="number" required min={500} max={20000} value={form.memory_char_limit} onChange={e => setForm({ ...form, memory_char_limit: Number(e.target.value) })} /></div>
     </div></details>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    <div className="flex gap-2"><Button type="submit" form="kronbot-profile" disabled={saving}>{saving ? "Saving…" : "Save Kronbot"}</Button><Link to={bot ? `/kronbots/${bot.id}` : "/kronbots"}><Button type="button" variant="outline">Cancel</Button></Link></div>
+    {saved && <p role="status" className="text-sm text-muted-foreground">Kronbot saved. <Link className="underline" to={`/kronbots/${bot?.id ?? createdId}`}>View Kronbot</Link></p>}
+    <div className="flex gap-2"><Button type="submit" form="kronbot-profile" disabled={saving || updateMemory.isPending}>{saving && <Loader2Icon className="size-4 motion-safe:animate-spin" />}{saving ? "Saving…" : "Save Kronbot"}</Button><Link to={bot ? `/kronbots/${bot.id}` : "/kronbots"}><Button type="button" variant="outline">Cancel</Button></Link></div>
   </div>;
 }

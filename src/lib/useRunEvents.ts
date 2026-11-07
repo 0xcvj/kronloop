@@ -1,23 +1,20 @@
 import { useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { useQueryClient } from "@tanstack/react-query";
-import { qk } from "./queries";
+import { invalidateAfter } from "./invalidate";
 import { fireFirstSuccess } from "@/components/Confetti";
 
 export function useRunEventsInvalidation() {
   const qc = useQueryClient();
   useEffect(() => {
     const started = listen("run_started", () => {
-      qc.invalidateQueries({ queryKey: ["runs"] });
-      qc.invalidateQueries({ queryKey: qk.jobs });
+      void invalidateAfter(qc, "run-started");
     });
     const finished = listen<{ job_id?: string; exit_code: number | null }>(
       "run_finished",
       (ev) => {
         if (ev.payload.exit_code === 0) fireFirstSuccess();
-        qc.invalidateQueries({ queryKey: ["runs"] });
-        qc.invalidateQueries({ queryKey: qk.jobs });
-        qc.invalidateQueries({ queryKey: ["heatmap"] });
+        void invalidateAfter(qc, "run-finished");
       },
     );
     return () => {

@@ -5,8 +5,8 @@ use std::path::PathBuf;
 #[command(
     name = "kronloopctl",
     version,
-    about = "Kronloop CLI: manage scheduled Claude Code jobs and Kronbots",
-    long_about = "Kronloop CLI: manage scheduled Claude Code jobs and Kronbots.\n\n\
+    about = "Kronloop CLI: manage scheduled agent CLI jobs and Kronbots",
+    long_about = "Kronloop CLI: manage scheduled agent CLI jobs and Kronbots.\n\n\
 Works on the same database and OS scheduler as the Kronloop app, so anything \
 you change here shows up in the app and fires on schedule without opening it.",
     after_help = "Run `kronloopctl <command> --help` for details and examples, e.g. `kronloopctl kronbot --help`."
@@ -30,10 +30,10 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
-    /// Manage Kronbots: named Claude Code workers with instructions and memory.
+    /// Manage Kronbots: named agent workers with instructions and memory.
     #[command(
         long_about = "Manage Kronbots.\n\n\
-A Kronbot is a named Claude Code worker: instructions, a working style, default \
+A Kronbot is a named agent worker: instructions, a working style, default \
 settings (model, tools, secrets) and a long-term memory. Assign jobs to it with \
 `kronloopctl job update <job> --kronbot <slug>`; those jobs then run as the bot, \
 read its memory first, and may update it. Every memory change is a revision you \
@@ -69,8 +69,24 @@ pub enum JobCmd {
     RunNow(JobRunNow),
 }
 
+/// Runtime flags shared by jobs and Kronbots.
+#[derive(Debug, Default, clap::Args)]
+pub struct RuntimeArgs {
+    /// Agent CLI: claude (default), codex or gemini. A job can override its Kronbot.
+    #[arg(long, value_parser = ["claude", "codex", "gemini"])]
+    pub runtime: Option<String>,
+    /// Codex profile from ~/.codex/config.toml, or `none` to clear it.
+    #[arg(long, value_name = "NAME|none")]
+    pub codex_profile: Option<String>,
+    /// Run a local model through Codex, or `none` to clear it.
+    #[arg(long, value_parser = ["ollama", "lmstudio", "none"])]
+    pub local_provider: Option<String>,
+}
+
 #[derive(Debug, clap::Args)]
 pub struct JobAdd {
+    #[command(flatten)]
+    pub runtime: RuntimeArgs,
     #[arg(long)]
     pub name: String,
     #[arg(long)]
@@ -107,6 +123,8 @@ pub struct JobGet {
 
 #[derive(Debug, clap::Args)]
 pub struct JobUpdate {
+    #[command(flatten)]
+    pub runtime: RuntimeArgs,
     /// Assign this job to a Kronbot (its slug), or `none` to make it a plain job again.
     #[arg(long)]
     pub kronbot: Option<String>,
@@ -167,6 +185,8 @@ pub enum KronbotCmd {
 /// Settings shared by `create` and `update`. For `update`, `none` clears a value.
 #[derive(Debug, clap::Args)]
 pub struct KronbotSettings {
+    #[command(flatten)]
+    pub runtime: RuntimeArgs,
     /// Markdown file with how the bot should work (tone, format); `-` reads stdin.
     #[arg(long, value_name = "PATH")]
     pub working_style_file: Option<PathBuf>,
@@ -202,7 +222,7 @@ pub struct KronbotCreate {
     /// Markdown file with the bot's instructions (its system prompt); `-` reads stdin.
     #[arg(long, value_name = "PATH")]
     pub instructions_file: Option<PathBuf>,
-    /// Default Claude model for its jobs (e.g. `sonnet`, `opus`). A job's own model wins.
+    /// Default runtime model for its jobs (e.g. `sonnet`, `opus`). A job's own model wins.
     #[arg(long)]
     pub model: Option<String>,
     #[command(flatten)]
@@ -225,7 +245,7 @@ pub struct KronbotUpdate {
     /// Replace the instructions with this markdown file; `-` reads stdin.
     #[arg(long, value_name = "PATH")]
     pub instructions_file: Option<PathBuf>,
-    /// Default Claude model, or `none` to clear it.
+    /// Default runtime model, or `none` to clear it.
     #[arg(long)]
     pub model: Option<String>,
     #[command(flatten)]

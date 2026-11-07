@@ -1,3 +1,5 @@
+import { invalidateAfter } from "@/lib/invalidate";
+import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Loader2Icon } from "lucide-react";
@@ -8,6 +10,7 @@ import { useClaudeBinary } from "@/lib/queries";
 import { ipc } from "@/lib/ipc";
 
 export default function Settings() {
+  const qc = useQueryClient();
   const { data: claudePath } = useClaudeBinary();
   const [repairing, setRepairing] = useState(false);
   const [uninstalling, setUninstalling] = useState(false);
@@ -16,9 +19,10 @@ export default function Settings() {
     setRepairing(true);
     try {
       const n = await ipc.repairEntries();
+      await invalidateAfter(qc, "job-saved");
       toast.success(`Repaired ${n} scheduler ${n === 1 ? "entry" : "entries"}`);
     } catch (e) {
-      toast.error("Repair failed", { description: String(e) });
+      toast.error("Could not repair scheduler entries. Check the scheduler and try again.", { description: String(e) });
     } finally {
       setRepairing(false);
     }
@@ -28,18 +32,19 @@ export default function Settings() {
     setUninstalling(true);
     try {
       const n = await ipc.prepareForUninstall();
+      await invalidateAfter(qc, "job-toggled");
       toast.success(`Removed ${n} scheduler ${n === 1 ? "entry" : "entries"}`, {
         description: "You can now uninstall Relay.",
       });
     } catch (e) {
-      toast.error("Cleanup failed", { description: String(e) });
+      toast.error("Could not remove scheduler entries. Check scheduler access and try again.", { description: String(e) });
     } finally {
       setUninstalling(false);
     }
   }
 
   return (
-    <div className="space-y-6 max-w-xl">
+    <div className="space-y-6 max-w-xl motion-reduce:[&_*]:!transition-none motion-reduce:[&_*]:!animate-none motion-reduce:[&_.font-mono]:!transform-none motion-reduce:[&_.font-mono]:!opacity-100">
       <h1 className="font-serif text-4xl">Settings</h1>
       <section className="space-y-2">
         <h2 className="font-semibold">Claude binary</h2>
@@ -52,7 +57,7 @@ export default function Settings() {
       <section className="space-y-2">
         <h2 className="font-semibold">Scheduler</h2>
         <Button onClick={onRepair} disabled={repairing}>
-          {repairing && <Loader2Icon className="size-4 animate-spin" />}
+          {repairing && <Loader2Icon className="size-4 motion-safe:animate-spin" />}
           {repairing ? "Repairing…" : "Repair scheduler entries"}
         </Button>
       </section>
@@ -69,7 +74,7 @@ export default function Settings() {
       <section className="space-y-2">
         <h2 className="font-semibold">Uninstall</h2>
         <Button variant="outline" onClick={onPrepareUninstall} disabled={uninstalling}>
-          {uninstalling && <Loader2Icon className="size-4 animate-spin" />}
+          {uninstalling && <Loader2Icon className="size-4 motion-safe:animate-spin" />}
           {uninstalling ? "Removing…" : "Prepare for uninstall"}
         </Button>
       </section>

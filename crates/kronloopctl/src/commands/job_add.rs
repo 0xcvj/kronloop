@@ -6,6 +6,7 @@ use kronloop_core::job_install::{create_job_with_schedule, set_run_once_hook};
 use std::io::Read;
 
 pub async fn run(rt: &Runtime, args: JobAdd, json: bool) -> anyhow::Result<()> {
+    let runtime = super::kronbot_settings::runtime_patch(&args.runtime, None)?;
     let prompt_body = read_prompt(&args.prompt_file)?;
     let new = NewJob {
         name: args.name.clone(),
@@ -31,6 +32,20 @@ pub async fn run(rt: &Runtime, args: JobAdd, json: bool) -> anyhow::Result<()> {
     let installer = SchedulerInstaller(rt.scheduler.as_ref());
     let mut job =
         create_job_with_schedule(&rt.repo, &rt.dirs, new, &installer, &rt.runner_path).await?;
+
+    if let Some(runtime) = runtime {
+        job = rt
+            .repo
+            .update_job(
+                &rt.dirs,
+                &job.id,
+                kronloop_core::job::JobPatch {
+                    runtime: Some(runtime),
+                    ..Default::default()
+                },
+            )
+            .await?;
+    }
 
     if args.once {
         job = set_run_once_hook(&rt.repo, &rt.dirs, &job.id, &rt.kronloopctl_path).await?;

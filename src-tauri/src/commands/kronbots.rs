@@ -71,6 +71,12 @@ fn kronbot_patch(value: serde_json::Value) -> Result<KronbotPatch, ApiError> {
     {
         patch.default_cwd = Some(None);
     }
+    if value
+        .get("default_runtime")
+        .is_some_and(serde_json::Value::is_null)
+    {
+        patch.default_runtime = Some(None);
+    }
     Ok(patch)
 }
 
@@ -122,6 +128,9 @@ fn job_patch(value: serde_json::Value) -> Result<kronloop_core::job::JobPatch, A
     {
         patch.allowed_tools = Some(None);
     }
+    if value.get("runtime").is_some_and(serde_json::Value::is_null) {
+        patch.runtime = Some(None);
+    }
     Ok(patch)
 }
 
@@ -142,6 +151,37 @@ pub use update_job_with_kronbot as update_job;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_json_null_clears_omitted_preserves() {
+        assert_eq!(job_patch(serde_json::json!({})).unwrap().runtime, None);
+        assert_eq!(
+            job_patch(serde_json::json!({"runtime": null}))
+                .unwrap()
+                .runtime,
+            Some(None)
+        );
+        assert_eq!(
+            kronbot_patch(serde_json::json!({}))
+                .unwrap()
+                .default_runtime,
+            None
+        );
+        assert_eq!(
+            kronbot_patch(serde_json::json!({"default_runtime": null}))
+                .unwrap()
+                .default_runtime,
+            Some(None)
+        );
+        let patch = job_patch(
+            serde_json::json!({"runtime": {"kind": "codex", "local_provider": "ollama"}}),
+        )
+        .unwrap();
+        assert_eq!(
+            patch.runtime.unwrap().unwrap().kind,
+            kronloop_core::runtime::RuntimeKind::Codex
+        );
+    }
 
     #[test]
     fn kronbot_row_not_found_is_api_not_found() {

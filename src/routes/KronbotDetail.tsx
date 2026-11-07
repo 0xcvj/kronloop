@@ -1,3 +1,6 @@
+import { invalidateAfter } from "@/lib/invalidate";
+import { Loader2Icon } from "lucide-react";
+import { runtimeDescription } from "@/components/RuntimeFields";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MemoryDiff, memoryApi, diffCounts, relativeTime } from "@/components/MemoryDiff";
@@ -19,15 +22,16 @@ export default function KronbotDetail() {
   if (isLoading) return <p>Loading…</p>;
   if (error || !bot) return <p role="alert">Could not load Kronbot. <Link to="/kronbots" className="underline">Back to Kronbots</Link></p>;
   const owned = jobs.filter(job => job.kronbot_id === bot.id);
-  return <div className="space-y-6 max-w-3xl">
+  return <div className="space-y-6 max-w-3xl motion-reduce:[&_*]:!transition-none motion-reduce:[&_*]:!animate-none motion-reduce:[&_.font-mono]:!transform-none motion-reduce:[&_.font-mono]:!opacity-100">
     <Link to="/kronbots" className="text-sm text-muted-foreground hover:underline">← Kronbots</Link>
     <header className="flex gap-4 items-center"><KronbotAvatar name={bot.name} color={bot.avatar_color} size={56} /><div><h1 className="font-serif text-4xl">{bot.name}</h1><p className="text-muted-foreground mt-1">{bot.role}</p></div></header>
-    <div role="tablist" aria-label="Kronbot sections" className="flex gap-2 border-b pb-3">{(["jobs", "memory", "profile"] as const).map(value => <Button key={value} id={`tab-${value}`} role="tab" aria-controls={`panel-${value}`} aria-selected={tab === value} variant={tab === value ? "default" : "outline"} onClick={() => setTab(value)}>{value === "jobs" ? "Jobs" : value === "memory" ? "Memory" : "Profile"}</Button>)}</div>
+    <span className="inline-flex rounded border px-2 py-0.5 text-xs">{runtimeDescription(bot.default_runtime)}</span>
+    <div role="tablist" aria-label="Kronbot sections" className="flex gap-2 border-b pb-3">{(["jobs", "memory", "profile"] as const).map(value => <Button key={value} id={`tab-${value}`} role="tab" aria-controls={`panel-${value}`} aria-selected={tab === value} variant="outline" className={tab === value ? "bg-foreground text-background hover:bg-foreground hover:text-background" : ""} onClick={() => setTab(value)}>{value === "jobs" ? "Jobs" : value === "memory" ? "Memory" : "Profile"}</Button>)}</div>
     <section role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
-      {tab === "memory" ? <MemoryTab key={bot.id} id={bot.id} /> : tab === "jobs" ? <div className="space-y-4"><div className="flex items-center justify-between"><h2 className="font-serif text-2xl">Jobs</h2><Link to={`/editor/new?kronbot=${encodeURIComponent(bot.id)}`}><Button>New job for this Kronbot</Button></Link></div>{jobsLoading ? <p>Loading…</p> : jobsError ? <p role="alert">Could not load jobs.</p> : owned.length === 0 ? <p className="text-muted-foreground">No jobs assigned yet.</p> : <ul className="space-y-2">{owned.map(job => <li key={job.id} className="border rounded-md p-4 flex justify-between items-center"><div><Link className="font-medium hover:underline" to={`/editor/${job.id}`}>{job.name}</Link><p className="font-mono text-sm text-muted-foreground">{job.cron}</p><NextFire cron={job.cron} enabled={job.enabled} /></div><span className="text-xs text-muted-foreground">{job.enabled ? "Enabled" : "Disabled"}</span></li>)}</ul>}</div> : <div className="space-y-6"><KronbotForm key={bot.updated_at} bot={bot} /><div className="border-t pt-6"><Button variant="destructive" disabled={remove.isPending} onClick={async () => {
+      {tab === "memory" ? <MemoryTab key={bot.id} id={bot.id} /> : tab === "jobs" ? <div className="space-y-4"><div className="flex items-center justify-between"><h2 className="font-serif text-2xl">Jobs</h2><Link to={`/editor/new?kronbot=${encodeURIComponent(bot.id)}`}><Button>New job for this Kronbot</Button></Link></div>{jobsLoading ? <p>Loading…</p> : jobsError ? <p role="alert">Could not load jobs.</p> : owned.length === 0 ? <p className="text-muted-foreground">No jobs assigned yet.</p> : <ul className="space-y-2">{owned.map(job => <li key={job.id} className="border rounded-md p-4 flex justify-between items-center"><div><Link className="font-medium hover:underline" to={`/editor/${job.id}`}>{job.name}</Link><p className="font-mono text-sm text-muted-foreground">{job.cron}</p><NextFire cron={job.cron} enabled={job.enabled} /></div><span className="text-xs text-muted-foreground">{job.enabled ? "Enabled" : "Disabled"}</span></li>)}</ul>}</div> : <div className="space-y-6"><KronbotForm key={bot.id} bot={bot} /><div className="border-t pt-6"><Button variant="destructive" disabled={remove.isPending} onClick={async () => {
         if (!confirm(`Delete Kronbot "${bot.name}"? Its jobs will remain and run without it.`)) return;
         try { await remove.mutateAsync(bot.id); navigate("/kronbots"); } catch { /* mutation error rendered below */ }
-      }}>Delete Kronbot</Button>{remove.isError && <p role="alert" className="text-destructive mt-2">Could not delete Kronbot.</p>}</div></div>}
+      }}>{remove.isPending && <Loader2Icon className="size-4 motion-safe:animate-spin" />}{remove.isPending ? "Deleting…" : "Delete Kronbot"}</Button>{remove.isError && <p role="alert" className="text-destructive mt-2">Could not delete Kronbot. Check the database and try again.</p>}</div></div>}
     </section>
   </div>;
 }
@@ -84,7 +88,7 @@ export function MemoryTab({ id }: { id: string }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [selected, setSelected] = useState<string>();
-  async function refresh() { await qc.invalidateQueries({ queryKey: ["jobs"] }); }
+  async function refresh() { await invalidateAfter(qc, "memory-changed"); }
   const save = useMutation({ mutationFn: () => memoryApi.saveMemory(id, draft), onSuccess: async () => { setEditing(false); await refresh(); } });
   const revert = useMutation({ mutationFn: memoryApi.revertMemory, onSuccess: refresh });
   if (content.isPending) return <p>Loading memory…</p>;
@@ -95,7 +99,7 @@ export function MemoryTab({ id }: { id: string }) {
   return <div className="space-y-8">
     <section className="space-y-4">
       <div className="flex items-center justify-between gap-4"><h2 className="font-serif text-2xl">Memory</h2><span className={`text-xs font-mono ${count > char_limit ? "text-destructive" : "text-muted-foreground"}`}>{count} / {char_limit}</span></div>
-      {editing ? <><Textarea aria-label="Memory" rows={14} className="font-mono" value={draft} onChange={event => setDraft(event.target.value)} /><div className="flex gap-2"><Button disabled={save.isPending} onClick={() => save.mutate()}>Save</Button><Button variant="outline" disabled={save.isPending} onClick={() => setEditing(false)}>Cancel</Button></div></> : <><div className="border rounded-md p-5">{memory ? <MemoryMarkdown text={memory} /> : <p className="text-sm text-muted-foreground">No memories yet.</p>}</div><Button variant="outline" onClick={() => { setDraft(memory); save.reset(); setEditing(true); }}>Edit</Button></>}
+      {editing ? <><Textarea aria-label="Memory" rows={14} className="font-mono" value={draft} onChange={event => setDraft(event.target.value)} /><div className="flex gap-2"><Button disabled={save.isPending} onClick={() => save.mutate()}>{save.isPending && <Loader2Icon className="size-4 motion-safe:animate-spin" />}{save.isPending ? "Saving…" : "Save"}</Button><Button variant="outline" disabled={save.isPending} onClick={() => setEditing(false)}>Cancel</Button></div></> : <><div className="border rounded-md p-5">{memory ? <MemoryMarkdown text={memory} /> : <p className="text-sm text-muted-foreground">No memories yet.</p>}</div><Button variant="outline" onClick={() => { setDraft(memory); save.reset(); setEditing(true); }}>Edit</Button></>}
       {count > char_limit && <p className="text-sm text-destructive">Memory over budget. Merge or remove stale notes to bring it under the limit.</p>}
       {save.isError && <p role="alert" className="text-destructive text-sm">Could not save memory. Your edit is still here.</p>}
     </section>
@@ -106,7 +110,7 @@ export function MemoryTab({ id }: { id: string }) {
       })}</ul>}
       {revision && <div className="space-y-3"><MemoryDiff diff={revision.diff} /><Button variant="outline" disabled={revert.isPending || save.isPending} onClick={() => {
         if (confirm("Restore the whole memory file to before this revision? Later edits will be replaced and a revert revision will be recorded.")) revert.mutate(revision.id);
-      }}>Revert to before this</Button>{revert.isError && <p role="alert" className="text-destructive text-sm">Could not revert memory.</p>}{revert.isSuccess && <p role="status" className="text-sm text-muted-foreground">Memory restored.</p>}</div>}
+      }}>{revert.isPending && <Loader2Icon className="size-4 motion-safe:animate-spin" />}{revert.isPending ? "Restoring…" : "Revert to before this"}</Button>{revert.isError && <p role="alert" className="text-destructive text-sm">Could not revert memory. Check that the revision still exists and try again.</p>}{revert.isSuccess && <p role="status" className="text-sm text-muted-foreground">Memory restored.</p>}</div>}
     </section>
     <section className="space-y-4"><h2 className="font-serif text-2xl">History</h2><pre className="whitespace-pre-wrap break-words rounded-md border p-4 text-xs font-mono text-muted-foreground">{history || "No runs yet."}</pre></section>
   </div>;
