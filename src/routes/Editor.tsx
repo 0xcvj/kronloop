@@ -158,6 +158,12 @@ export default function Editor() {
       {runtime && selectedKronbot && <button type="button" className="text-xs underline text-muted-foreground" onClick={() => setRuntime(null)}>Use Kronbot runtime ({runtimeLabel(selectedKronbot.default_runtime)})</button>}
       <div className="grid grid-cols-2 gap-4">
         <div className="space-y-2"><Label htmlFor="job-model">Model</Label><Input id="job-model" value={form.model ?? ""} placeholder={((effectiveRuntime?.kind ?? "claude") === (selectedKronbot?.default_runtime?.kind ?? "claude") ? selectedKronbot?.default_model : null) ?? modelPlaceholder(effectiveRuntime)} onChange={e => setForm({ ...form, model: e.target.value || null })} /></div>
+        {effectiveRuntime && effectiveRuntime.kind !== "claude" && (form.allowed_tools?.length ?? 0) > 0 && (
+          <div role="note" className="col-span-full flex items-center gap-3 rounded-md border-l-[3px] border-amber-500 bg-amber-100 px-3 py-2 text-sm font-medium text-amber-800">
+            <span className="flex-1">This job has a Claude Code tool list, which {runtimeLabel(effectiveRuntime)} can't enforce, so it runs read-only. Clear the list to let it edit files.</span>
+            <button type="button" className="shrink-0 underline" onClick={() => setForm({ ...form, allowed_tools: null })}>Clear tool list</button>
+          </div>
+        )}
         {(!effectiveRuntime || effectiveRuntime.kind === "claude") && <div className="space-y-2"><Label htmlFor="job-tools">Tools (comma separated)</Label><Input id="job-tools" value={form.allowed_tools?.join(", ") ?? ""} placeholder={selectedKronbot?.default_tools?.join(", ") ?? "Claude Code default"} onChange={e => setForm({ ...form, allowed_tools: e.target.value ? e.target.value.split(",").map(tool => tool.trim()) : null })} /></div>}
       </div>
       <div className="space-y-2">

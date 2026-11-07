@@ -33,3 +33,14 @@ it("selecting the current runtime preserves its profile and local provider", () 
   fireEvent.click(screen.getByRole("radio", { name: "Codex" }));
   expect(onChange).not.toHaveBeenCalled();
 });
+it("Editor warns that a tool list makes a codex job read-only, and can clear it", async () => {
+  sessionStorage.clear();
+  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={["/editor/new"]}><Routes><Route path="/editor/:id" element={<Editor />} /></Routes></MemoryRouter></QueryClientProvider>);
+  fireEvent.change(screen.getByLabelText("Tools (comma separated)"), { target: { value: "Read" } });
+  fireEvent.click(screen.getByRole("radio", { name: "Codex" }));
+  expect(screen.getByRole("note")).toHaveTextContent("runs read-only");
+  fireEvent.click(screen.getByRole("button", { name: "Clear tool list" }));
+  expect(screen.queryByRole("note")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("radio", { name: "Claude Code" }));
+  expect(screen.getByLabelText("Tools (comma separated)")).toHaveValue("");
+});
