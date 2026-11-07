@@ -12,7 +12,7 @@ function setup(memory = "🦀".repeat(4001)) {
 }
 it("Memory tab shows over-budget counter", async () => {
   setup();
-  expect(await screen.findByText("4001 / 4000")).toHaveClass("text-destructive");
+  expect(await screen.findByText("4001 / 4000 characters")).toHaveClass("text-destructive");
   expect(screen.getByText("run history")).toBeInTheDocument();
 });
 it("revert asks for confirmation then calls api", async () => {

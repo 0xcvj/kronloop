@@ -4,11 +4,11 @@ import { useHealth, useJobs } from "@/lib/queries";
 import type { HealthLevel } from "@/types/relay";
 import { NextFire } from "./NextFire";
 
-const colors: Record<HealthLevel, string> = {
-  ok: "text-muted-foreground",
-  warn: "text-accent",
-  error: "text-destructive",
-};
+// Design 08 (design/runtimes): status colours only say state. The dot carries the
+// colour; OK labels stay ink, warnings amber, errors red, the fix in muted text.
+const dot: Record<HealthLevel, string> = { ok: "bg-emerald-500", warn: "bg-amber-500", error: "bg-destructive" };
+const label: Record<HealthLevel, string> = { ok: "text-foreground", warn: "text-amber-800", error: "text-destructive" };
+const icon: Record<HealthLevel, string> = { ok: "text-emerald-500", warn: "text-amber-500", error: "text-destructive" };
 
 export function StatusBar() {
   const { data: health, isError } = useHealth();
@@ -29,21 +29,19 @@ export function StatusBar() {
     catch { return []; }
   }).sort((a, b) => a.time - b.time)[0]?.job;
   return (
-    <footer role="status" aria-label="System health" className="h-7 shrink-0 border-t px-4 flex items-center gap-2 text-xs overflow-x-auto whitespace-nowrap">
-      <Icon aria-label={`Health: ${worst}`} className={`size-3.5 shrink-0 ${colors[worst]}`} />
-      {segments.map((segment, index) => <span key={index} className="contents">
-        {index > 0 && <span aria-hidden="true" className="text-muted-foreground">·</span>}
-        <span className="inline-flex items-center gap-1.5">
-          <span aria-hidden="true" className={`size-1.5 rounded-full bg-current ${colors[segment.level]}`} />
-          <span className={colors[segment.level]}>{segment.label}</span>
-          {segment.detail && <span className="text-muted-foreground">{segment.detail}</span>}
+    <footer role="status" aria-label="System health" className="h-[30px] shrink-0 border-t bg-card px-4 flex items-center gap-[18px] text-xs font-medium overflow-x-auto whitespace-nowrap">
+      <Icon aria-label={`Health: ${worst}`} className={`size-3.5 shrink-0 ${icon[worst]}`} />
+      {segments.map((segment, index) => (
+        <span key={index} className="inline-flex items-center gap-1.5">
+          <span aria-hidden="true" className={`size-[7px] rounded-full ${dot[segment.level]}`} />
+          <span className={label[segment.level]}>{segment.label}</span>
+          {segment.detail && <span className="font-normal text-muted-foreground">{segment.detail}</span>}
         </span>
-      </span>)}
-      <span aria-hidden="true" className="text-muted-foreground">·</span>
-      <span>Next: {health.next_fire_ms !== null && next
+      ))}
+      <span className="ml-auto pl-4 font-normal text-muted-foreground">Next: {health.next_fire_ms !== null && next
         ? <NextFire cron={next.cron} enabled={true} />
         : "—"}</span>
-      <span className="ml-auto pl-4 text-muted-foreground">v{health.version}</span>
+      <span className="font-normal text-muted-foreground/70">v{health.version}</span>
     </footer>
   );
 }

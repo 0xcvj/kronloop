@@ -10,6 +10,7 @@ import { Switch } from "@/components/ui/switch";
 import { useCreateJob, useJob, usePrompt, useUpdateJob, useDeleteJob, useSecretNames, useKronbots } from "@/lib/queries";
 import { ipc } from "@/lib/ipc";
 import { useQueryClient } from "@tanstack/react-query";
+import { useHealth } from "@/lib/queries";
 import { RuntimeFields, modelPlaceholder, runtimeLabel } from "@/components/RuntimeFields";
 import type { RuntimeSpec } from "@/types/relay";
 import type { NewJob } from "@/types/relay";
@@ -41,6 +42,7 @@ export default function Editor() {
   const [kronbotId, setKronbotId] = useState(searchParams.get("kronbot") ?? "");
   const selectedKronbot = kronbots.find(bot => bot.id === kronbotId);
   const [runtime, setRuntime] = useState<RuntimeSpec | null>(null);
+  const { data: health } = useHealth();
   const effectiveRuntime = runtime ?? selectedKronbot?.default_runtime ?? null;
   const [createdId, setCreatedId] = useState<string>();
   const [saving, setSaving] = useState(false);
@@ -139,7 +141,10 @@ export default function Editor() {
 
   return (
     <div className="max-w-2xl space-y-6 motion-reduce:[&_*]:!transition-none motion-reduce:[&_*]:!animate-none motion-reduce:[&_.font-mono]:!transform-none motion-reduce:[&_.font-mono]:!opacity-100">
-      <h1 className="font-serif text-4xl">{isNew ? "New job" : "Edit job"}</h1>
+      <div>
+        <h1 className="font-serif text-[32px] font-semibold leading-tight">{isNew ? "New job" : "Edit job"}</h1>
+        {!isNew && form.name && <p className="mt-1.5 text-sm text-muted-foreground">{form.name}</p>}
+      </div>
 
       <div className="space-y-2">
         <Label>Name</Label>
@@ -148,24 +153,24 @@ export default function Editor() {
 
       <div className="space-y-2">
         <Label htmlFor="job-kronbot">Kronbot</Label>
-        <select id="job-kronbot" className="w-full rounded-md border bg-background px-3 py-2 text-sm" value={kronbotId} onChange={e => setKronbotId(e.target.value)}>
+        <select id="job-kronbot" className="h-[42px] w-full rounded-md border bg-card px-3 text-sm" value={kronbotId} onChange={e => setKronbotId(e.target.value)}>
           <option value="">None</option>
           {kronbotId && !selectedKronbot && <option value={kronbotId}>Unavailable Kronbot (runs as a plain job)</option>}
           {kronbots.map(bot => <option key={bot.id} value={bot.id}>{bot.name}</option>)}
         </select>
       </div>
-      <RuntimeFields value={effectiveRuntime} onChange={next => setRuntime(next ?? (selectedKronbot?.default_runtime && selectedKronbot.default_runtime.kind !== "claude" ? { kind: "claude" } : null))} />
+      <RuntimeFields
+        ollamaDown={(health?.runtimes ?? []).some(r => r.segment.level !== "ok" && r.segment.label.toLowerCase().includes("ollama"))}
+        modelField={<div className="space-y-2"><Label htmlFor="job-model">Model</Label><Input id="job-model" className="font-mono" value={form.model ?? ""} placeholder={((effectiveRuntime?.kind ?? "claude") === (selectedKronbot?.default_runtime?.kind ?? "claude") ? selectedKronbot?.default_model : null) ?? modelPlaceholder(effectiveRuntime)} onChange={e => setForm({ ...form, model: e.target.value || null })} /></div>}
+        toolsField={<div className="space-y-2"><Label htmlFor="job-tools">Tools (comma separated)</Label><Input id="job-tools" value={form.allowed_tools?.join(", ") ?? ""} placeholder={selectedKronbot?.default_tools?.join(", ") ?? "Claude Code default"} onChange={e => setForm({ ...form, allowed_tools: e.target.value ? e.target.value.split(",").map(tool => tool.trim()) : null })} /></div>}
+        value={effectiveRuntime} onChange={next => setRuntime(next ?? (selectedKronbot?.default_runtime && selectedKronbot.default_runtime.kind !== "claude" ? { kind: "claude" } : null))} />
       {runtime && selectedKronbot && <button type="button" className="text-xs underline text-muted-foreground" onClick={() => setRuntime(null)}>Use Kronbot runtime ({runtimeLabel(selectedKronbot.default_runtime)})</button>}
-      <div className="grid grid-cols-2 gap-4">
-        <div className="space-y-2"><Label htmlFor="job-model">Model</Label><Input id="job-model" value={form.model ?? ""} placeholder={((effectiveRuntime?.kind ?? "claude") === (selectedKronbot?.default_runtime?.kind ?? "claude") ? selectedKronbot?.default_model : null) ?? modelPlaceholder(effectiveRuntime)} onChange={e => setForm({ ...form, model: e.target.value || null })} /></div>
         {effectiveRuntime && effectiveRuntime.kind !== "claude" && (form.allowed_tools?.length ?? 0) > 0 && (
-          <div role="note" className="col-span-full flex items-center gap-3 rounded-md border-l-[3px] border-amber-500 bg-amber-100 px-3 py-2 text-sm font-medium text-amber-800">
+          <div role="note" className="flex items-center gap-3 rounded-md border-l-[3px] border-amber-500 bg-amber-100 px-3 py-2 text-sm font-medium text-amber-800">
             <span className="flex-1">This job has a Claude Code tool list, which {runtimeLabel(effectiveRuntime)} can't enforce, so it runs read-only. Clear the list to let it edit files.</span>
             <button type="button" className="shrink-0 underline" onClick={() => setForm({ ...form, allowed_tools: null })}>Clear tool list</button>
           </div>
         )}
-        {(!effectiveRuntime || effectiveRuntime.kind === "claude") && <div className="space-y-2"><Label htmlFor="job-tools">Tools (comma separated)</Label><Input id="job-tools" value={form.allowed_tools?.join(", ") ?? ""} placeholder={selectedKronbot?.default_tools?.join(", ") ?? "Claude Code default"} onChange={e => setForm({ ...form, allowed_tools: e.target.value ? e.target.value.split(",").map(tool => tool.trim()) : null })} /></div>}
-      </div>
       <div className="space-y-2">
         <Label>Schedule</Label>
         <SchedulePicker value={form.cron} onChange={handleCronChange} />
@@ -179,7 +184,7 @@ export default function Editor() {
 
       <div className="flex items-center gap-3">
         <Switch checked={form.enabled} onCheckedChange={v => setForm({ ...form, enabled: v })} />
-        <Label>Enabled</Label>
+        <Label className="text-sm font-semibold normal-case tracking-normal text-foreground">Enabled</Label>
       </div>
 
       <div className="flex items-start gap-3">
@@ -188,7 +193,7 @@ export default function Editor() {
           onCheckedChange={v => setForm({ ...form, dangerously_skip_permissions: v })}
         />
         <div>
-          <Label>Skip permission prompts</Label>
+          <Label className="text-sm font-semibold normal-case tracking-normal text-foreground">Skip permission prompts</Label>
           <p className="text-xs text-muted-foreground mt-1 max-w-md">
             {effectiveRuntime?.kind === "gemini" ? "Gemini runs with --yolo: every tool and shell command is allowed. Off: file edits only." : effectiveRuntime?.kind === "codex" ? "Codex bypasses approvals and its sandbox. Off: workspace writes only." : "Claude Code runs with --dangerously-skip-permissions so scheduled jobs can use tools without human approval."}
           </p>

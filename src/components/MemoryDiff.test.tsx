@@ -6,7 +6,9 @@ it("MemoryDiff colors added and removed lines", () => {
   render(<MemoryDiff diff={"--- before\n+++ after\n@@ -1 +1 @@\n-old\n+new\n context\n"} />);
   expect(screen.getByText("+new")).toHaveClass("text-green-700");
   expect(screen.getByText("-old")).toHaveClass("text-destructive");
-  expect(screen.getByText("+++ after")).not.toHaveClass("text-green-700");
+  // File headers and hunk markers are not shown.
+  expect(screen.queryByText("+++ after")).toBeNull();
+  expect(screen.queryByText("@@ -1 +1 @@")).toBeNull();
 });
 
 it("MemoryDiff counts and colors memory lines that resemble headers", () => {

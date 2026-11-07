@@ -43,7 +43,7 @@ it("run now shows running then finished in place", async () => {
   expect(screen.getByRole("button", { name: "Running…" })).toBeDisabled();
   await act(async () => { pending.resolve(); });
   await act(async () => { listeners.get("run_finished")?.({ payload: { job_id: "j1", exit_code: 0 } }); });
-  expect(await screen.findByText("Success")).toBeInTheDocument();
+  expect(await screen.findByText(/^Succeeded/)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Run now" })).toBeEnabled();
   await waitFor(() => expect(api.healthCheck.mock.calls.length).toBeGreaterThan(1));
 });
@@ -72,7 +72,7 @@ it("creating a kronbot adds its card in place", async () => {
   setup(<Kronbots />, "/kronbots/new", "/kronbots/new");
   await screen.findByRole("heading", { name: "New Kronbot" });
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Writer" } });
-  fireEvent.click(screen.getByRole("button", { name: "Save Kronbot" }));
+  fireEvent.click(screen.getByRole("button", { name: "Create Kronbot" }));
   expect(await screen.findByRole("heading", { name: "Writer" })).toBeInTheDocument();
 });
 it("memory revert updates the memory tab in place", async () => {
@@ -103,7 +103,7 @@ it("reduced motion disables animation classes", async () => {
   setup(<Home />);
   fireEvent.click(await screen.findByRole("button", { name: "Run now" }));
   const button = screen.getByRole("button", { name: "Running…" });
-  expect(button.querySelector(".motion-safe\\:animate-pulse")).not.toBeNull();
+  expect(button.querySelector(".motion-safe\\:animate-pulse, .motion-safe\\:animate-spin")).not.toBeNull();
   expect(button.querySelector(".animate-spin, .animate-pulse")).toBeNull();
   vi.unstubAllGlobals();
 });
@@ -128,6 +128,6 @@ it("scheduler changes refresh run status through jobs_changed", async () => {
   expect(await screen.findByRole("button", { name: "Running…" })).toBeDisabled();
   api.listRuns.mockResolvedValue([{ id: "r1", job_id: "j1", started_at: 100, ended_at: 200, exit_code: 1 }]);
   await act(async () => { listeners.get("jobs_changed")?.({ payload: {} }); });
-  expect(await screen.findByText("Failed")).toBeInTheDocument();
+  expect(await screen.findByText(/^Failed/)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Run now" })).toBeEnabled();
 });

@@ -31,7 +31,7 @@ it("Kronbot form saves profile and re-rolled color", async () => {
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Writer" } });
   fireEvent.change(screen.getByLabelText("Instructions"), { target: { value: "Write clearly" } });
   fireEvent.click(screen.getByRole("button", { name: "Re-roll color" }));
-  fireEvent.click(screen.getByRole("button", { name: "Save Kronbot" }));
+  fireEvent.click(screen.getByRole("button", { name: "Create Kronbot" }));
   await waitFor(() => expect(api.createKronbot).toHaveBeenCalledWith(expect.objectContaining({ name: "Writer", instructions: "Write clearly", memory_enabled: true, memory_char_limit: 4000 })));
   await waitFor(() => expect(api.updateKronbot).toHaveBeenCalledWith("new-bot", { avatar_color: "#2E4A6E" }));
 });

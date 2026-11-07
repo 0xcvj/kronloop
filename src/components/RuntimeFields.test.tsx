@@ -9,11 +9,11 @@ afterEach(cleanup);
 it("RuntimeFields hides codex options for claude and gemini", () => {
   const onChange = vi.fn();
   const { rerender } = render(<RuntimeFields value={null} onChange={onChange} />);
-  expect(screen.queryByLabelText("Profile (optional)")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Codex profile (optional)")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("radio", { name: "Codex" }));
   expect(onChange).toHaveBeenLastCalledWith({ kind: "codex", codex_profile: null, local_provider: null });
   rerender(<RuntimeFields value={{ kind: "codex", codex_profile: "work", local_provider: "ollama" }} onChange={onChange} />);
-  expect(screen.getByLabelText("Profile (optional)")).toHaveValue("work");
+  expect(screen.getByLabelText("Codex profile (optional)")).toHaveValue("work");
   fireEvent.click(screen.getByRole("radio", { name: "Claude Code" }));
   expect(onChange).toHaveBeenLastCalledWith(null);
   rerender(<RuntimeFields value={{ kind: "gemini" }} onChange={onChange} />);
