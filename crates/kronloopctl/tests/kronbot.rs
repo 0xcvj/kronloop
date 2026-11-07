@@ -265,3 +265,165 @@ fn memory_set_file_records_manual_revision_and_history_prints() {
         .assert()
         .failure();
 }
+
+#[test]
+fn job_add_with_codex_local() {
+    let td = tempfile::tempdir().unwrap();
+    let prompt = td.path().join("p.md");
+    std::fs::write(&prompt, "Work").unwrap();
+    ctl(
+        &td,
+        &[
+            "job",
+            "add",
+            "--name",
+            "local",
+            "--cron",
+            "0 9 * * *",
+            "--prompt-file",
+            prompt.to_str().unwrap(),
+            "--enabled",
+            "false",
+            "--runtime",
+            "codex",
+            "--local-provider",
+            "ollama",
+            "--model",
+            "qwen3:4b",
+        ],
+    );
+    let job = ctl(&td, &["job", "get", "local"]);
+    assert_eq!(job["runtime"]["kind"], "codex");
+    assert_eq!(job["runtime"]["local_provider"], "ollama");
+    assert_eq!(
+        ctl(&td, &["job", "update", "local", "--codex-profile", "work"])["runtime"]
+            ["codex_profile"],
+        "work"
+    );
+}
+
+#[test]
+fn kronbot_update_runtime_none_clears() {
+    let td = tempfile::tempdir().unwrap();
+    ctl(
+        &td,
+        &[
+            "kronbot",
+            "create",
+            "--name",
+            "Writer",
+            "--runtime",
+            "codex",
+            "--codex-profile",
+            "work",
+        ],
+    );
+    let bot = ctl(
+        &td,
+        &["kronbot", "update", "writer", "--codex-profile", "none"],
+    );
+    assert_eq!(bot["default_runtime"]["kind"], "codex");
+    assert!(bot["default_runtime"]["codex_profile"].is_null());
+    assert!(
+        ctl(&td, &["kronbot", "update", "writer", "--runtime", "claude"])["default_runtime"]
+            .is_null()
+    );
+}
+
+#[test]
+fn codex_profile_requires_codex_runtime() {
+    let td = tempfile::tempdir().unwrap();
+    let output = Command::cargo_bin("kronloopctl")
+        .unwrap()
+        .env("KRONLOOP_DATA_DIR", td.path())
+        .args([
+            "kronbot",
+            "create",
+            "--name",
+            "Bad",
+            "--codex-profile",
+            "work",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr)
+        .contains("--codex-profile / --local-provider require --runtime codex"));
+    assert_eq!(ctl(&td, &["kronbot", "list"]), serde_json::json!([]));
+}
+
+#[test]
+fn runtime_options_preserve_clear_and_switch() {
+    let td = tempfile::tempdir().unwrap();
+    ctl(
+        &td,
+        &[
+            "kronbot",
+            "create",
+            "--name",
+            "Writer",
+            "--runtime",
+            "codex",
+            "--codex-profile",
+            "work",
+            "--local-provider",
+            "ollama",
+        ],
+    );
+    let bot = ctl(
+        &td,
+        &["kronbot", "update", "writer", "--local-provider", "none"],
+    );
+    assert_eq!(bot["default_runtime"]["codex_profile"], "work");
+    assert!(bot["default_runtime"]["local_provider"].is_null());
+    let bot = ctl(&td, &["kronbot", "update", "writer", "--runtime", "gemini"]);
+    assert_eq!(bot["default_runtime"]["kind"], "gemini");
+    assert!(bot["default_runtime"]["codex_profile"].is_null());
+    Command::cargo_bin("kronloopctl")
+        .unwrap()
+        .env("KRONLOOP_DATA_DIR", td.path())
+        .args(["kronbot", "update", "writer", "--local-provider", "ollama"])
+        .assert()
+        .failure();
+    assert_eq!(ctl(&td, &["kronbot", "show", "writer"]), bot);
+}
+
+#[test]
+fn job_runtime_claude_overrides_codex_kronbot() {
+    let td = tempfile::tempdir().unwrap();
+    let prompt = td.path().join("p.md");
+    std::fs::write(&prompt, "Work").unwrap();
+    ctl(
+        &td,
+        &[
+            "kronbot",
+            "create",
+            "--name",
+            "Writer",
+            "--runtime",
+            "codex",
+        ],
+    );
+    ctl(
+        &td,
+        &[
+            "job",
+            "add",
+            "--name",
+            "daily",
+            "--cron",
+            "0 9 * * *",
+            "--prompt-file",
+            prompt.to_str().unwrap(),
+            "--enabled",
+            "false",
+        ],
+    );
+    ctl(&td, &["job", "update", "daily", "--kronbot", "writer"]);
+    assert_eq!(
+        ctl(&td, &["job", "update", "daily", "--codex-profile", "work"])["runtime"]["kind"],
+        "codex"
+    );
+    let job = ctl(&td, &["job", "update", "daily", "--runtime", "claude"]);
+    assert_eq!(job["runtime"]["kind"], "claude");
+}

@@ -36,3 +36,48 @@ pub fn list(v: &Option<String>) -> Option<Option<Vec<String>>> {
 pub fn memory_flag(s: &KronbotSettings) -> Option<bool> {
     s.memory.as_deref().map(|v| v == "on")
 }
+
+/// Resolve only explicitly supplied flags; update retains the existing Codex options.
+pub fn runtime_patch(
+    args: &crate::cli::RuntimeArgs,
+    existing: Option<&kronloop_core::runtime::RuntimeSpec>,
+) -> anyhow::Result<Option<Option<kronloop_core::runtime::RuntimeSpec>>> {
+    use kronloop_core::runtime::{LocalProvider, RuntimeKind, RuntimeSpec};
+    if args.runtime.is_none() && args.codex_profile.is_none() && args.local_provider.is_none() {
+        return Ok(None);
+    }
+    let kind = match args.runtime.as_deref() {
+        Some("codex") => RuntimeKind::Codex,
+        Some("gemini") => RuntimeKind::Gemini,
+        Some("claude") => RuntimeKind::Claude,
+        _ => existing.map_or(RuntimeKind::Claude, |s| s.kind),
+    };
+    if kind != RuntimeKind::Codex && (args.codex_profile.is_some() || args.local_provider.is_some())
+    {
+        return Err(clap::Error::raw(clap::error::ErrorKind::ArgumentConflict,
+            "--codex-profile / --local-provider require --runtime codex (or an existing Codex runtime on update)").into());
+    }
+    if kind == RuntimeKind::Claude {
+        return Ok(Some(None));
+    }
+    let mut spec = existing
+        .filter(|s| s.kind == kind)
+        .cloned()
+        .unwrap_or(RuntimeSpec {
+            kind,
+            codex_profile: None,
+            local_provider: None,
+        });
+    if let Some(profile) = &args.codex_profile {
+        spec.codex_profile = (profile != "none").then(|| profile.clone());
+    }
+    if let Some(provider) = &args.local_provider {
+        spec.local_provider = match provider.as_str() {
+            "ollama" => Some(LocalProvider::Ollama),
+            "lmstudio" => Some(LocalProvider::Lmstudio),
+            _ => None,
+        };
+    }
+    kronloop_core::runtime::validate_runtime(&spec)?;
+    Ok(Some(Some(spec)))
+}

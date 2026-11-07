@@ -28,9 +28,11 @@ Signed, auto-updating builds ship in a future release — see [docs/v0.2-auto-up
 
 ## Prerequisites
 
-- [Claude Code](https://docs.claude.com/en/docs/claude-code) installed and authenticated, with an active Claude subscription.
+- Install and sign in to the agent CLI you select: Claude Code, Codex CLI or Gemini CLI.
 
-Kronloop drives `claude -p` directly today. Other agent CLIs (Codex, Gemini, your own scripts) are not invoked by Kronloop itself, but they can still benefit from the same scheduler and secrets vault: a Claude job whose prompt asks Claude to run, say, `codex …` or a Python script will inherit every secret you've ticked in the job's allow-list. The agent-agnostic env injection is how Kronloop stays useful even for tools it doesn't natively speak.
+## Runtimes
+
+Jobs and Kronbots can run on Claude Code (the default), Codex or Gemini. Choose “Runs on” in the job editor or the Kronbot’s Advanced settings. Codex supports local models through Ollama or LM Studio and named profiles from `~/.codex/config.toml`. Instructions and memory work on all three runtimes. A job inherits its Kronbot’s runtime; model defaults apply only when the runtime kinds match.
 
 ## What's new in v0.3 — keyring-backed secrets
 
@@ -48,7 +50,7 @@ Kronloop writes one entry in your native OS scheduler (`cron`, `launchd`, `syste
 
 1. Loads the job from SQLite.
 2. Pulls the allow-listed secrets from the OS keyring and merges them into the process env.
-3. Spawns `claude -p` with your saved prompt, logs the output, and records the run.
+3. Spawns the selected agent CLI with your saved prompt, logs the output, and records the run.
 
 The same jobs can be managed without the GUI via the [`kronloopctl` CLI](#cli--kronloopctl).
 
@@ -98,6 +100,15 @@ kronloopctl kronbot memory  <slug> --revert <REV_ID>     # restore MEMORY.md to 
 kronloopctl kronbot memory  <slug> --set-file <PATH|->   # replace MEMORY.md (manual revision)
 kronloopctl kronbot memory  <slug> --history             # print HISTORY.md (one line per run)
 ```
+
+Runtime flags on `job add`, `job update`, `kronbot create` and `kronbot update`:
+
+- `--runtime claude|codex|gemini` — choose the agent CLI. `claude` clears the override unless an explicit Claude choice is needed over a Kronbot’s default.
+- `--codex-profile <NAME|none>` — use a Codex profile, or clear it.
+- `--local-provider ollama|lmstudio|none` — run Codex with a local model, or clear the provider.
+- Profile and local provider flags require `--runtime codex`, or an existing Codex runtime on update.
+
+For example: `kronloopctl job update inbox --runtime codex --local-provider ollama --model qwen3:4b`.
 
 Global flags (any subcommand):
 

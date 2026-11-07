@@ -1,6 +1,8 @@
+import { invalidateAfter } from "./invalidate";
+import { toast } from "sonner";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ipc } from "./ipc";
-import type { KronbotPatch, NewKronbot, JobPatch, NewJob, RunFilters } from "@/types/relay";
+import type { KronbotPatch, NewKronbot, Job, Kronbot, JobPatch, NewJob, RunFilters } from "@/types/relay";
 
 export const qk = {
   jobs: ["jobs"] as const,
@@ -33,25 +35,37 @@ export function useCreateJob() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (nj: NewJob) => ipc.createJob(nj),
-    onSuccess: () => qc.invalidateQueries({ queryKey: qk.jobs }),
+    onSuccess: () => invalidateAfter(qc, "job-saved"),
   });
 }
 export function useUpdateJob(id: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (patch: JobPatch) => ipc.updateJob(id, patch),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: qk.jobs });
-      qc.invalidateQueries({ queryKey: qk.job(id) });
-      qc.invalidateQueries({ queryKey: qk.prompt(id) });
+    onMutate: async (patch) => {
+      await Promise.all([qc.cancelQueries({ queryKey: qk.jobs, exact: true }), qc.cancelQueries({ queryKey: qk.job(id) })]);
+      const jobs = qc.getQueryData<Job[]>(qk.jobs);
+      const job = qc.getQueryData<Job>(qk.job(id));
+      if (patch.enabled !== undefined) {
+        qc.setQueryData<Job[]>(qk.jobs, old => old?.map(j => j.id === id ? { ...j, enabled: patch.enabled! } : j));
+        if (job) qc.setQueryData(qk.job(id), { ...job, enabled: patch.enabled });
+      }
+      return { jobs, job };
     },
+    onError: (error, _patch, context) => {
+      const previous = context?.jobs?.find(job => job.id === id);
+      if (previous) qc.setQueryData<Job[]>(qk.jobs, jobs => jobs?.map(job => job.id === id ? previous : job));
+      if (context?.job) qc.setQueryData(qk.job(id), context.job);
+      toast.error("Could not update job. Check the scheduler and try again.", { description: String(error) });
+    },
+    onSuccess: (_data, patch) => invalidateAfter(qc, patch.enabled !== undefined ? "job-toggled" : "job-saved"),
   });
 }
 export function useDeleteJob() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => ipc.deleteJob(id),
-    onSuccess: () => qc.invalidateQueries({ queryKey: qk.jobs }),
+    onSuccess: () => invalidateAfter(qc, "job-deleted"),
   });
 }
 export function useRuns(filters: RunFilters) {
@@ -66,10 +80,7 @@ export function useRunNow() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => ipc.runNow(id),
-    onSuccess: (_d, id) => {
-      qc.invalidateQueries({ queryKey: qk.jobs });
-      qc.invalidateQueries({ queryKey: qk.job(id) });
-    },
+    onSuccess: () => invalidateAfter(qc, "run-started"),
   });
 }
 export function useHeatmap(days: number) {
@@ -92,7 +103,7 @@ export function useSetSecret() {
   return useMutation({
     mutationFn: ({ name, value }: { name: string; value: string }) =>
       ipc.setSecret(name, value),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["secret-names"] }),
+    onSuccess: () => invalidateAfter(qc, "secret-changed"),
   });
 }
 
@@ -100,7 +111,7 @@ export function useDeleteSecret() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (name: string) => ipc.deleteSecret(name),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["secret-names"] }),
+    onSuccess: () => invalidateAfter(qc, "secret-changed"),
   });
 }
 
@@ -108,7 +119,7 @@ export function useImportEnvFile() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (path: string) => ipc.importEnvFile(path),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["secret-names"] }),
+    onSuccess: () => invalidateAfter(qc, "secret-changed"),
   });
 }
 
@@ -131,13 +142,27 @@ export function useKronbot(id: string | undefined) {
 }
 export function useCreateKronbot() {
   const qc = useQueryClient();
-  return useMutation({ mutationFn: (newBot: NewKronbot) => ipc.createKronbot(newBot), onSuccess: () => qc.invalidateQueries({ queryKey: qk.jobs }) });
+  return useMutation({ mutationFn: (newBot: NewKronbot) => ipc.createKronbot(newBot), onSuccess: () => invalidateAfter(qc, "kronbot-saved") });
 }
 export function useUpdateKronbot(id: string) {
   const qc = useQueryClient();
-  return useMutation({ mutationFn: (patch: KronbotPatch) => ipc.updateKronbot(id, patch), onSuccess: () => qc.invalidateQueries({ queryKey: qk.jobs }) });
+  return useMutation({
+    mutationFn: (patch: KronbotPatch) => ipc.updateKronbot(id, patch),
+    onMutate: async (patch) => {
+      const key = [...qk.jobs, "kronbot", id];
+      await qc.cancelQueries({ queryKey: key });
+      const previous = qc.getQueryData<Kronbot>(key);
+      if (previous && patch.memory_enabled !== undefined) qc.setQueryData(key, { ...previous, memory_enabled: patch.memory_enabled });
+      return { previous, key };
+    },
+    onError: (error, _patch, context) => {
+      if (context?.previous) qc.setQueryData(context.key, context.previous);
+      toast.error("Could not update Kronbot. Try saving again.", { description: String(error) });
+    },
+    onSuccess: () => invalidateAfter(qc, "kronbot-saved"),
+  });
 }
 export function useDeleteKronbot() {
   const qc = useQueryClient();
-  return useMutation({ mutationFn: ipc.deleteKronbot, onSuccess: () => qc.invalidateQueries({ queryKey: qk.jobs }) });
+  return useMutation({ mutationFn: ipc.deleteKronbot, onSuccess: () => invalidateAfter(qc, "kronbot-deleted") });
 }

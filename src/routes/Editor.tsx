@@ -1,3 +1,5 @@
+import { invalidateAfter } from "@/lib/invalidate";
+import { Loader2Icon } from "lucide-react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useEffect, useState, useCallback } from "react";
 import { Button } from "@/components/ui/button";
@@ -8,6 +10,8 @@ import { Switch } from "@/components/ui/switch";
 import { useCreateJob, useJob, usePrompt, useUpdateJob, useDeleteJob, useSecretNames, useKronbots } from "@/lib/queries";
 import { ipc } from "@/lib/ipc";
 import { useQueryClient } from "@tanstack/react-query";
+import { RuntimeFields, modelPlaceholder, runtimeLabel } from "@/components/RuntimeFields";
+import type { RuntimeSpec } from "@/types/relay";
 import type { NewJob } from "@/types/relay";
 import { SchedulePicker } from "@/components/SchedulePicker";
 
@@ -36,8 +40,11 @@ export default function Editor() {
   const { data: kronbots = [] } = useKronbots();
   const [kronbotId, setKronbotId] = useState(searchParams.get("kronbot") ?? "");
   const selectedKronbot = kronbots.find(bot => bot.id === kronbotId);
+  const [runtime, setRuntime] = useState<RuntimeSpec | null>(null);
+  const effectiveRuntime = runtime ?? selectedKronbot?.default_runtime ?? null;
   const [createdId, setCreatedId] = useState<string>();
   const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState<string>();
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -67,6 +74,7 @@ export default function Editor() {
   useEffect(() => {
     if (!job) return;
     setKronbotId(job.kronbot_id ?? "");
+    setRuntime(job.runtime ?? null);
     setForm({
       name: job.name,
       cron: job.cron,
@@ -100,7 +108,7 @@ export default function Editor() {
         // Retain the created id if assignment fails, so retry never creates a duplicate.
         const newId = createdId ?? (await create.mutateAsync(form)).id;
         setCreatedId(newId);
-        await ipc.updateJob(newId, { ...form, timeout_sec: form.timeout_sec ?? undefined, kronbot_id: kronbotId || null });
+        await ipc.updateJob(newId, { ...form, timeout_sec: form.timeout_sec ?? undefined, kronbot_id: kronbotId || null, runtime });
       } else {
         await update.mutateAsync({
           name: form.name, cron: form.cron,
@@ -111,14 +119,14 @@ export default function Editor() {
           dangerously_skip_permissions: form.dangerously_skip_permissions,
           post_run_hook: form.post_run_hook,
           secret_keys: form.secret_keys,
-          kronbot_id: kronbotId || null,
+          kronbot_id: kronbotId || null, runtime,
         });
       }
       sessionStorage.removeItem(DRAFT_KEY);
-      await qc.invalidateQueries({ queryKey: ["jobs"] });
-      navigate("/");
+      await invalidateAfter(qc, "job-saved");
+      setSaved(true);
     } catch (error) {
-      setSaveError(error && typeof error === "object" && "message" in error ? String(error.message) : String(error));
+      setSaveError(`${error && typeof error === "object" && "message" in error ? String(error.message) : String(error)}. Check the fields and try saving again.`);
     } finally { setSaving(false); }
   }
 
@@ -130,7 +138,7 @@ export default function Editor() {
   const handleCronChange = useCallback((c: string) => setForm(prev => ({ ...prev, cron: c })), []);
 
   return (
-    <div className="max-w-2xl space-y-6">
+    <div className="max-w-2xl space-y-6 motion-reduce:[&_*]:!transition-none motion-reduce:[&_*]:!animate-none motion-reduce:[&_.font-mono]:!transform-none motion-reduce:[&_.font-mono]:!opacity-100">
       <h1 className="font-serif text-4xl">{isNew ? "New job" : "Edit job"}</h1>
 
       <div className="space-y-2">
@@ -146,9 +154,11 @@ export default function Editor() {
           {kronbots.map(bot => <option key={bot.id} value={bot.id}>{bot.name}</option>)}
         </select>
       </div>
+      <RuntimeFields value={effectiveRuntime} onChange={next => setRuntime(next ?? (selectedKronbot?.default_runtime && selectedKronbot.default_runtime.kind !== "claude" ? { kind: "claude" } : null))} />
+      {runtime && selectedKronbot && <button type="button" className="text-xs underline text-muted-foreground" onClick={() => setRuntime(null)}>Use Kronbot runtime ({runtimeLabel(selectedKronbot.default_runtime)})</button>}
       <div className="grid grid-cols-2 gap-4">
-        <div className="space-y-2"><Label htmlFor="job-model">Model</Label><Input id="job-model" value={form.model ?? ""} placeholder={selectedKronbot?.default_model ?? "Claude Code default"} onChange={e => setForm({ ...form, model: e.target.value || null })} /></div>
-        <div className="space-y-2"><Label htmlFor="job-tools">Tools (comma separated)</Label><Input id="job-tools" value={form.allowed_tools?.join(", ") ?? ""} placeholder={selectedKronbot?.default_tools?.join(", ") ?? "Claude Code default"} onChange={e => setForm({ ...form, allowed_tools: e.target.value ? e.target.value.split(",").map(tool => tool.trim()) : null })} /></div>
+        <div className="space-y-2"><Label htmlFor="job-model">Model</Label><Input id="job-model" value={form.model ?? ""} placeholder={((effectiveRuntime?.kind ?? "claude") === (selectedKronbot?.default_runtime?.kind ?? "claude") ? selectedKronbot?.default_model : null) ?? modelPlaceholder(effectiveRuntime)} onChange={e => setForm({ ...form, model: e.target.value || null })} /></div>
+        {(!effectiveRuntime || effectiveRuntime.kind === "claude") && <div className="space-y-2"><Label htmlFor="job-tools">Tools (comma separated)</Label><Input id="job-tools" value={form.allowed_tools?.join(", ") ?? ""} placeholder={selectedKronbot?.default_tools?.join(", ") ?? "Claude Code default"} onChange={e => setForm({ ...form, allowed_tools: e.target.value ? e.target.value.split(",").map(tool => tool.trim()) : null })} /></div>}
       </div>
       <div className="space-y-2">
         <Label>Schedule</Label>
@@ -174,7 +184,7 @@ export default function Editor() {
         <div>
           <Label>Skip permission prompts</Label>
           <p className="text-xs text-muted-foreground mt-1 max-w-md">
-            Runs <span className="font-mono">claude --dangerously-skip-permissions</span> so scheduled jobs can use tools without human approval. Relay has no TTY to respond to prompts, so unattended jobs that use tools need this on.
+            {effectiveRuntime?.kind === "gemini" ? "Gemini runs with --yolo: every tool and shell command is allowed. Off: file edits only." : effectiveRuntime?.kind === "codex" ? "Codex bypasses approvals and its sandbox. Off: workspace writes only." : "Claude Code runs with --dangerously-skip-permissions so scheduled jobs can use tools without human approval."}
           </p>
         </div>
       </div>
@@ -205,20 +215,21 @@ export default function Editor() {
         onChange={(secret_keys) => setForm({ ...form, secret_keys })}
       />
 
+      {saved && <p role="status" className="text-sm text-muted-foreground">Saved</p>}
       {saveError && <p role="alert" className="text-destructive">{saveError}</p>}
       <div className="flex gap-2">
-        <Button onClick={onSave} disabled={saving}>{saving ? "Saving…" : "Save"}</Button>
+        <Button onClick={onSave} disabled={saving}>{saving && <Loader2Icon className="size-4 motion-safe:animate-spin" />}{saving ? "Saving…" : "Save"}</Button>
         <Button variant="outline" onClick={onCancel}>Cancel</Button>
         {!isNew && (
-          <Button variant="destructive" className="ml-auto"
+          <Button variant="destructive" className="ml-auto" disabled={remove.isPending}
                   onClick={async () => {
                     if (confirm("Delete this job?")) {
-                      await remove.mutateAsync(id!);
+                      try { await remove.mutateAsync(id!); } catch (error) { setSaveError(`Could not delete job: ${String(error)}. Check the scheduler and try again.`); return; }
                       sessionStorage.removeItem(DRAFT_KEY);
                       navigate("/");
                     }
                   }}>
-            Delete
+            {remove.isPending && <Loader2Icon className="size-4 motion-safe:animate-spin" />}{remove.isPending ? "Deleting…" : "Delete"}
           </Button>
         )}
       </div>
