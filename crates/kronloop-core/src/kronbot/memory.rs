@@ -37,6 +37,7 @@ pub struct Revision {
     pub after_hash: Option<String>,
     pub snapshot_path: String,
     pub diff: String,
+    #[sqlx(rename = "over_limit")]
     pub over_budget: bool,
     pub created_at: i64,
 }
@@ -191,7 +192,7 @@ impl Repo {
             over_budget: after.unwrap_or("").chars().count() as i64 > bot.memory_char_limit,
             created_at: chrono::Utc::now().timestamp_millis(),
         };
-        let result = sqlx::query("INSERT INTO kronbot_memory_revisions (id,kronbot_id,run_id,source,file,before_hash,after_hash,snapshot_path,diff,over_budget,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+        let result = sqlx::query("INSERT INTO kronbot_memory_revisions (id,kronbot_id,run_id,source,file,before_hash,after_hash,snapshot_path,diff,over_limit,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
             .bind(&revision.id).bind(&revision.kronbot_id).bind(&revision.run_id).bind(source.as_str())
             .bind(&revision.file).bind(&revision.before_hash).bind(&revision.after_hash)
             .bind(&revision.snapshot_path).bind(&revision.diff).bind(revision.over_budget).bind(revision.created_at)

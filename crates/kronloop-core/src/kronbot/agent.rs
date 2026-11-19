@@ -53,6 +53,10 @@ mod tests {
     use crate::kronbot::Kronbot;
     fn fixture() -> Kronbot {
         Kronbot {
+            memory_layout: 1,
+            quarantined_at: None,
+            quarantine_reason: None,
+            identity_hash: None,
             id: "test-id".into(),
             name: "Writer".into(),
             slug: "writer".into(),

@@ -18,6 +18,7 @@ async fn run_once_field_round_trips() {
     let repo = Repo::open_file(&dirs.db_path()).await.unwrap();
 
     let new = NewJob {
+        env_mode: None,
         name: "one-shot".into(),
         cron: "20 16 30 5 *".into(),
         prompt_body: "echo hi".into(),

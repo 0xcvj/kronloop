@@ -9,6 +9,7 @@ pub async fn run(rt: &Runtime, args: JobAdd, json: bool) -> anyhow::Result<()> {
     let runtime = super::kronbot_settings::runtime_patch(&args.runtime, None)?;
     let prompt_body = read_prompt(&args.prompt_file)?;
     let new = NewJob {
+        env_mode: None,
         name: args.name.clone(),
         cron: args.cron.clone(),
         prompt_body,

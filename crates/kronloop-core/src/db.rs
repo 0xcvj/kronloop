@@ -1,7 +1,7 @@
 use crate::errors::{CoreError, CoreResult};
-use crate::job::{Job, JobPatch, NewJob};
+use crate::job::{EnvMode, Job, JobKind, JobPatch, NewJob};
 use crate::paths::Dirs;
-use crate::run::{HeatmapDay, Run, RunFilters, Trigger};
+use crate::run::{Disposition, HeatmapDay, Run, RunFilters, RunOrigin, Trigger};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use sqlx::ConnectOptions;
 use std::path::Path;
@@ -110,8 +110,8 @@ impl Repo {
         sqlx::query(
             "INSERT INTO jobs (id, name, cron, prompt_path, enabled, model, cwd, \
              allowed_tools, mcp, env, timeout_sec, dangerously_skip_permissions, \
-             post_run_hook, secret_keys, run_once, created_at, updated_at) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+             post_run_hook, secret_keys, run_once, created_at, updated_at, env_mode) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
         )
         .bind(&id)
         .bind(&new.name)
@@ -134,6 +134,7 @@ impl Repo {
         .bind(new.run_once as i64)
         .bind(now)
         .bind(now)
+        .bind(new.env_mode.unwrap_or(EnvMode::Clean))
         .execute(&mut *tx)
         .await?;
 
@@ -152,7 +153,7 @@ impl Repo {
              CAST(dangerously_skip_permissions AS BOOLEAN) AS dangerously_skip_permissions, \
              post_run_hook, secret_keys, \
              CAST(run_once AS BOOLEAN) AS run_once, \
-             runtime, kronbot_id, deleted_at, created_at, updated_at FROM jobs WHERE id = ?1 AND deleted_at IS NULL",
+             runtime, kronbot_id, kind, memory_access, env_mode, deleted_at, created_at, updated_at FROM jobs WHERE id = ?1 AND deleted_at IS NULL",
         )
         .bind(id)
         .fetch_optional(&self.pool)
@@ -171,7 +172,7 @@ impl Repo {
              CAST(dangerously_skip_permissions AS BOOLEAN) AS dangerously_skip_permissions, \
              post_run_hook, secret_keys, \
              CAST(run_once AS BOOLEAN) AS run_once, \
-             runtime, kronbot_id, deleted_at, created_at, updated_at \
+             runtime, kronbot_id, kind, memory_access, env_mode, deleted_at, created_at, updated_at \
              FROM jobs WHERE name = ?1 AND deleted_at IS NULL",
         )
         .bind(name)
@@ -187,14 +188,14 @@ impl Repo {
              CAST(dangerously_skip_permissions AS BOOLEAN) AS dangerously_skip_permissions, \
              post_run_hook, secret_keys, \
              CAST(run_once AS BOOLEAN) AS run_once, \
-             runtime, kronbot_id, deleted_at, created_at, updated_at FROM jobs ORDER BY created_at DESC"
+             runtime, kronbot_id, kind, memory_access, env_mode, deleted_at, created_at, updated_at FROM jobs ORDER BY created_at DESC"
         } else {
             "SELECT id, name, cron, prompt_path, CAST(enabled AS BOOLEAN) AS enabled, \
              model, cwd, allowed_tools, mcp, env, timeout_sec, \
              CAST(dangerously_skip_permissions AS BOOLEAN) AS dangerously_skip_permissions, \
              post_run_hook, secret_keys, \
              CAST(run_once AS BOOLEAN) AS run_once, \
-             runtime, kronbot_id, deleted_at, created_at, updated_at FROM jobs WHERE deleted_at IS NULL ORDER BY created_at DESC"
+             runtime, kronbot_id, kind, memory_access, env_mode, deleted_at, created_at, updated_at FROM jobs WHERE deleted_at IS NULL ORDER BY created_at DESC"
         };
         let rows: Vec<Job> = sqlx::query_as::<_, Job>(sql).fetch_all(&self.pool).await?;
         Ok(rows)
@@ -232,7 +233,7 @@ impl Repo {
             "UPDATE jobs SET name=?1, cron=?2, enabled=?3, model=?4, cwd=?5, \
              allowed_tools=?6, mcp=?7, env=?8, timeout_sec=?9, \
              dangerously_skip_permissions=?10, post_run_hook=?11, secret_keys=?12, \
-             run_once=?13, updated_at=?14, kronbot_id=?16, runtime=?17 WHERE id=?15",
+             run_once=?13, updated_at=?14, kronbot_id=?16, runtime=?17, memory_access=?18, env_mode=?19 WHERE id=?15",
         )
         .bind(&name)
         .bind(&cron)
@@ -255,6 +256,8 @@ impl Repo {
         .bind(id)
         .bind(kronbot_id.as_deref())
         .bind(runtime.as_ref().map(|v| serde_json::to_string(v).unwrap()))
+        .bind(patch.memory_access.unwrap_or(current.memory_access))
+        .bind(patch.env_mode.unwrap_or(current.env_mode))
         .execute(&mut *tx)
         .await?;
         if let Some(body) = patch.prompt_body {
@@ -275,6 +278,16 @@ impl Repo {
     }
 
     pub async fn soft_delete_job(&self, dirs: &Dirs, id: &str) -> CoreResult<()> {
+        let kind: Option<JobKind> = sqlx::query_scalar("SELECT kind FROM jobs WHERE id=?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        if matches!(kind, Some(JobKind::Consolidation | JobKind::DueCheck)) {
+            return Err(CoreError::Validation {
+                field: "kind".into(),
+                message: "system jobs cannot be deleted".into(),
+            });
+        }
         let now = chrono::Utc::now().timestamp_millis();
         sqlx::query("UPDATE jobs SET enabled = 0, deleted_at = ?1, updated_at = ?1 WHERE id = ?2")
             .bind(now)
@@ -305,24 +318,161 @@ impl Repo {
         trigger: Trigger,
         started_at: i64,
     ) -> CoreResult<Run> {
+        let kronbot_id: Option<String> =
+            sqlx::query_scalar("SELECT kronbot_id FROM jobs WHERE id=?")
+                .bind(job_id)
+                .fetch_one(&self.pool)
+                .await?;
+        self.insert_origin_run_at(
+            dirs,
+            trigger,
+            &RunOrigin::Job {
+                job_id: job_id.into(),
+            },
+            kronbot_id.as_deref(),
+            Disposition::Executed,
+            None,
+            started_at,
+        )
+        .await
+    }
+
+    pub async fn start_run_with_origin(
+        &self,
+        dirs: &Dirs,
+        trigger: Trigger,
+        origin: &RunOrigin,
+        kronbot_id: Option<&str>,
+    ) -> CoreResult<Run> {
+        self.insert_origin_run_at(
+            dirs,
+            trigger,
+            origin,
+            kronbot_id,
+            Disposition::Executed,
+            None,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await
+    }
+
+    pub async fn record_deferred_run(
+        &self,
+        dirs: &Dirs,
+        trigger: Trigger,
+        origin: &RunOrigin,
+        kronbot_id: Option<&str>,
+        disposition: Disposition,
+        detail: &str,
+    ) -> CoreResult<Run> {
+        if !matches!(
+            disposition,
+            Disposition::DeferredBotBusy
+                | Disposition::DeferredHostBusy
+                | Disposition::DeferredSecretsLocked
+        ) {
+            return Err(CoreError::Validation {
+                field: "disposition".into(),
+                message: "expected a deferred disposition".into(),
+            });
+        }
+        self.insert_origin_run_at(
+            dirs,
+            trigger,
+            origin,
+            kronbot_id,
+            disposition,
+            Some(detail),
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn insert_origin_run_at(
+        &self,
+        dirs: &Dirs,
+        trigger: Trigger,
+        origin: &RunOrigin,
+        kronbot_id: Option<&str>,
+        disposition: Disposition,
+        detail: Option<&str>,
+        started_at: i64,
+    ) -> CoreResult<Run> {
+        let (job_id, consolidation_id, test_run_id, intention_id, chat_turn_id, task_attempt_id) =
+            match origin {
+                RunOrigin::Job { job_id } => (Some(job_id.as_str()), None, None, None, None, None),
+                RunOrigin::Consolidation {
+                    consolidation_id,
+                    job_id,
+                } => (
+                    job_id.as_deref(),
+                    Some(consolidation_id.as_str()),
+                    None,
+                    None,
+                    None,
+                    None,
+                ),
+                RunOrigin::Test { test_run_id } => {
+                    (None, None, Some(test_run_id.as_str()), None, None, None)
+                }
+                RunOrigin::Intention {
+                    intention_id,
+                    job_id,
+                } => (
+                    job_id.as_deref(),
+                    None,
+                    None,
+                    Some(intention_id.as_str()),
+                    None,
+                    None,
+                ),
+                RunOrigin::ChatTurn { chat_turn_id } => {
+                    (None, None, None, None, Some(chat_turn_id.as_str()), None)
+                }
+                RunOrigin::TaskAttempt { task_attempt_id } => {
+                    (None, None, None, None, None, Some(task_attempt_id.as_str()))
+                }
+            };
         let id = uuid::Uuid::now_v7().to_string();
         let log_path = dirs.log_path(&id);
-        let trigger_str = match trigger {
-            Trigger::Scheduled => "scheduled",
-            Trigger::Manual => "manual",
-        };
         sqlx::query(
-            "INSERT INTO runs (id, job_id, trigger, started_at, log_path, timed_out) \
-             VALUES (?1,?2,?3,?4,?5,0)",
+            "INSERT INTO runs (id,job_id,kronbot_id,trigger,started_at,ended_at,log_path, \
+             disposition,disposition_detail,consolidation_id,test_run_id,intention_id,chat_turn_id,task_attempt_id) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
         )
         .bind(&id)
         .bind(job_id)
-        .bind(trigger_str)
+        .bind(kronbot_id)
+        .bind(trigger)
         .bind(started_at)
+        .bind((disposition != Disposition::Executed).then_some(started_at))
         .bind(log_path.to_string_lossy().to_string())
+        .bind(disposition)
+        .bind(detail)
+        .bind(consolidation_id)
+        .bind(test_run_id)
+        .bind(intention_id)
+        .bind(chat_turn_id)
+        .bind(task_attempt_id)
         .execute(&self.pool)
         .await?;
         self.get_run(&id).await
+    }
+
+    pub async fn set_run_trust(&self, run_id: &str, trust: &str) -> CoreResult<()> {
+        if !matches!(trust, "owner" | "clean" | "exposed" | "external") {
+            return Err(CoreError::Validation {
+                field: "source_trust".into(),
+                message: "unknown trust label".into(),
+            });
+        }
+        sqlx::query("UPDATE runs SET source_trust=? WHERE id=?")
+            .bind(trust)
+            .bind(run_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     pub async fn finish_run(
@@ -401,7 +551,7 @@ impl Repo {
 
         let covered: (i64,) = sqlx::query_as(
             "SELECT COUNT(*) FROM runs \
-             WHERE job_id = ?1 AND (started_at >= ?2 OR exit_code IS NULL)",
+             WHERE job_id = ?1 AND (started_at >= ?2 OR ended_at IS NULL)",
         )
         .bind(job_id)
         .bind(started - DEDUP_SLACK_MS)
@@ -433,7 +583,9 @@ impl Repo {
 
     pub async fn get_run(&self, id: &str) -> CoreResult<Run> {
         let row: Option<Run> = sqlx::query_as::<_, Run>(
-            "SELECT id, job_id, trigger, started_at, ended_at, exit_code, \
+            "SELECT id, job_id, kronbot_id, disposition, disposition_detail, source_trust, \
+             consolidation_id, test_run_id, intention_id, chat_turn_id, task_attempt_id, \
+             trigger, started_at, ended_at, exit_code, \
              duration_ms, tokens_in, tokens_out, \
              CAST(timed_out AS BOOLEAN) AS timed_out, log_path FROM runs WHERE id = ?1",
         )
@@ -445,7 +597,9 @@ impl Repo {
 
     pub async fn list_runs(&self, f: RunFilters) -> CoreResult<Vec<Run>> {
         let mut sql = String::from(
-            "SELECT id, job_id, trigger, started_at, ended_at, exit_code, \
+            "SELECT id, job_id, kronbot_id, disposition, disposition_detail, source_trust, \
+             consolidation_id, test_run_id, intention_id, chat_turn_id, task_attempt_id, \
+             trigger, started_at, ended_at, exit_code, \
              duration_ms, tokens_in, tokens_out, CAST(timed_out AS BOOLEAN) AS timed_out, \
              log_path FROM runs WHERE 1=1",
         );
@@ -489,7 +643,9 @@ impl Repo {
     /// oldest first.
     pub async fn list_open_runs(&self) -> CoreResult<Vec<Run>> {
         let rows: Vec<Run> = sqlx::query_as::<_, Run>(
-            "SELECT id, job_id, trigger, started_at, ended_at, exit_code, \
+            "SELECT id, job_id, kronbot_id, disposition, disposition_detail, source_trust, \
+             consolidation_id, test_run_id, intention_id, chat_turn_id, task_attempt_id, \
+             trigger, started_at, ended_at, exit_code, \
              duration_ms, tokens_in, tokens_out, CAST(timed_out AS BOOLEAN) AS timed_out, \
              log_path FROM runs WHERE ended_at IS NULL ORDER BY started_at ASC",
         )
@@ -518,7 +674,10 @@ impl Repo {
         }
         let mut closed = Vec::new();
         for run in self.list_open_runs().await? {
-            let Some((_, reason)) = inactive_jobs.iter().find(|(id, _)| *id == run.job_id) else {
+            let Some((_, reason)) = inactive_jobs
+                .iter()
+                .find(|(id, _)| run.job_id.as_ref() == Some(id))
+            else {
                 continue;
             };
             let now = chrono::Utc::now().timestamp_millis();
@@ -542,7 +701,7 @@ impl Repo {
         let cutoff = chrono::Utc::now().timestamp_millis() - older_than_ms;
         let res = sqlx::query(
             "UPDATE runs SET ended_at = ?1, exit_code = -1 \
-             WHERE exit_code IS NULL AND started_at < ?2",
+             WHERE ended_at IS NULL AND started_at < ?2",
         )
         .bind(chrono::Utc::now().timestamp_millis())
         .bind(cutoff)
@@ -578,6 +737,338 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn deferred_run_is_not_reaped_or_counted_open() {
+        use crate::run::{Disposition, RunOrigin};
+        let repo = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(&tmp);
+        let job = make_job(&repo, &dirs, "deferred").await;
+        let run = repo
+            .record_deferred_run(
+                &dirs,
+                Trigger::Scheduled,
+                &RunOrigin::Job {
+                    job_id: job.id.clone(),
+                },
+                None,
+                Disposition::DeferredBotBusy,
+                "held by run X",
+            )
+            .await
+            .unwrap();
+        assert_eq!(run.exit_code, None);
+        assert_eq!(run.ended_at, Some(run.started_at));
+        assert_eq!(run.disposition, Disposition::DeferredBotBusy);
+        assert_eq!(run.disposition_detail.as_deref(), Some("held by run X"));
+        assert!(repo.list_open_runs().await.unwrap().is_empty());
+        // Make it old enough to exercise both the reap and backfill predicates.
+        let old = run.started_at - 3_600_000;
+        sqlx::query("UPDATE runs SET started_at=?,ended_at=? WHERE id=?")
+            .bind(old)
+            .bind(old)
+            .bind(&run.id)
+            .execute(&repo.pool)
+            .await
+            .unwrap();
+        assert_eq!(repo.reap_orphan_runs(0).await.unwrap(), 0);
+        assert!(repo
+            .reap_interrupted_runs(&[(job.id.clone(), "idle".into())])
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(repo.get_run(&run.id).await.unwrap().exit_code, None);
+        assert!(
+            repo.backfill_exec_failure_run(
+                &dirs,
+                &job.id,
+                203,
+                Some(run.started_at),
+                Some(run.started_at),
+                "exec failed"
+            )
+            .await
+            .unwrap()
+            .is_some(),
+            "an old deferral must not cover a new failure"
+        );
+    }
+
+    #[tokio::test]
+    async fn system_job_kind_cannot_be_edited_or_deleted() {
+        let repo = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(&tmp);
+        for kind in ["consolidation", "due_check"] {
+            let job = make_job(&repo, &dirs, kind).await;
+            sqlx::query("UPDATE jobs SET kind=? WHERE id=?")
+                .bind(kind)
+                .bind(&job.id)
+                .execute(&repo.pool)
+                .await
+                .unwrap();
+            let before = repo.get_job(&job.id).await.unwrap();
+            let prompt = std::fs::read(dirs.prompt_path(&job.id)).unwrap();
+            let patch = JobPatch {
+                name: Some("edited".into()),
+                prompt_body: Some("changed".into()),
+                ..Default::default()
+            };
+            assert!(
+                matches!(repo.update_job(&dirs, &job.id, patch).await, Err(CoreError::Validation { field, .. }) if field == "kind")
+            );
+            assert!(
+                matches!(repo.soft_delete_job(&dirs, &job.id).await, Err(CoreError::Validation { field, .. }) if field == "kind")
+            );
+            assert_eq!(repo.get_job(&job.id).await.unwrap(), before);
+            assert_eq!(std::fs::read(dirs.prompt_path(&job.id)).unwrap(), prompt);
+        }
+    }
+
+    #[tokio::test]
+    async fn kronbot_defaults_layout_1() {
+        let repo = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(&tmp);
+        let input = serde_json::from_value(serde_json::json!({
+            "name":"Legacy", "role":"", "instructions":"", "working_style":""
+        }))
+        .unwrap();
+        let bot = repo.create_kronbot(&dirs, input).await.unwrap();
+        assert_eq!(bot.memory_layout, 1);
+        assert_eq!(bot.quarantined_at, None);
+        assert_eq!(bot.quarantine_reason, None);
+        assert_eq!(bot.identity_hash, None);
+        assert_eq!(repo.get_kronbot(&bot.id).await.unwrap(), bot);
+    }
+
+    #[tokio::test]
+    async fn run_origins_and_trust_roundtrip() {
+        let repo = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(&tmp);
+        let job = make_job(&repo, &dirs, "origins").await;
+        let bot = repo
+            .create_kronbot(
+                &dirs,
+                serde_json::from_value(serde_json::json!({
+                    "name":"Origin bot", "role":"", "instructions":"", "working_style":""
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let cases = [
+            (
+                Trigger::Scheduled,
+                RunOrigin::Job {
+                    job_id: job.id.clone(),
+                },
+            ),
+            (
+                Trigger::Manual,
+                RunOrigin::Job {
+                    job_id: job.id.clone(),
+                },
+            ),
+            (
+                Trigger::Consolidation,
+                RunOrigin::Consolidation {
+                    consolidation_id: "c".into(),
+                    job_id: None,
+                },
+            ),
+            (
+                Trigger::Consolidation,
+                RunOrigin::Consolidation {
+                    consolidation_id: "c-job".into(),
+                    job_id: Some(job.id.clone()),
+                },
+            ),
+            (
+                Trigger::Test,
+                RunOrigin::Test {
+                    test_run_id: "t".into(),
+                },
+            ),
+            (
+                Trigger::Intention,
+                RunOrigin::Intention {
+                    intention_id: "i".into(),
+                    job_id: None,
+                },
+            ),
+            (
+                Trigger::Intention,
+                RunOrigin::Intention {
+                    intention_id: "i-job".into(),
+                    job_id: Some(job.id.clone()),
+                },
+            ),
+            (
+                Trigger::Chat,
+                RunOrigin::ChatTurn {
+                    chat_turn_id: "chat".into(),
+                },
+            ),
+            (
+                Trigger::Task,
+                RunOrigin::TaskAttempt {
+                    task_attempt_id: "task".into(),
+                },
+            ),
+        ];
+        for (trigger, origin) in cases {
+            let run = repo
+                .start_run_with_origin(&dirs, trigger, &origin, Some(&bot.id))
+                .await
+                .unwrap();
+            assert_eq!(run.trigger, trigger);
+            assert_eq!(run.kronbot_id, Some(bot.id.clone()));
+            assert_eq!(run.disposition, Disposition::Executed);
+            assert_eq!(run.source_trust, None);
+            assert_eq!(run.ended_at, None);
+            match &origin {
+                RunOrigin::Job { job_id } => assert_eq!(run.job_id.as_ref(), Some(job_id)),
+                RunOrigin::Consolidation {
+                    consolidation_id,
+                    job_id,
+                } => {
+                    assert_eq!(&run.job_id, job_id);
+                    assert_eq!(run.consolidation_id.as_ref(), Some(consolidation_id));
+                }
+                RunOrigin::Test { test_run_id } => {
+                    assert_eq!(run.test_run_id.as_ref(), Some(test_run_id))
+                }
+                RunOrigin::Intention {
+                    intention_id,
+                    job_id,
+                } => {
+                    assert_eq!(&run.job_id, job_id);
+                    assert_eq!(run.intention_id.as_ref(), Some(intention_id));
+                }
+                RunOrigin::ChatTurn { chat_turn_id } => {
+                    assert_eq!(run.chat_turn_id.as_ref(), Some(chat_turn_id))
+                }
+                RunOrigin::TaskAttempt { task_attempt_id } => {
+                    assert_eq!(run.task_attempt_id.as_ref(), Some(task_attempt_id))
+                }
+            }
+            for trust in ["owner", "clean", "exposed", "external"] {
+                repo.set_run_trust(&run.id, trust).await.unwrap();
+                assert_eq!(
+                    repo.get_run(&run.id).await.unwrap().source_trust.as_deref(),
+                    Some(trust)
+                );
+            }
+            assert!(
+                matches!(repo.set_run_trust(&run.id, "invalid").await, Err(CoreError::Validation { field, .. }) if field == "source_trust")
+            );
+        }
+        assert_eq!(repo.list_open_runs().await.unwrap().len(), 9);
+        assert_eq!(
+            repo.list_runs(RunFilters::default()).await.unwrap().len(),
+            9
+        );
+        // The compatibility wrapper derives the bot from its scheduler job.
+        repo.update_job(
+            &dirs,
+            &job.id,
+            JobPatch {
+                kronbot_id: Some(Some(bot.id.clone())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            repo.start_run(&dirs, &job.id, Trigger::Manual)
+                .await
+                .unwrap()
+                .kronbot_id,
+            Some(bot.id)
+        );
+        assert!(repo
+            .start_run_with_origin(
+                &dirs,
+                Trigger::Test,
+                &RunOrigin::Job {
+                    job_id: job.id.clone()
+                },
+                None
+            )
+            .await
+            .is_err());
+        for disposition in [
+            Disposition::DeferredHostBusy,
+            Disposition::DeferredSecretsLocked,
+        ] {
+            let run = repo
+                .record_deferred_run(
+                    &dirs,
+                    Trigger::Scheduled,
+                    &RunOrigin::Job {
+                        job_id: job.id.clone(),
+                    },
+                    None,
+                    disposition,
+                    "busy",
+                )
+                .await
+                .unwrap();
+            assert_eq!(run.disposition, disposition);
+            assert_eq!(run.ended_at, Some(run.started_at));
+            assert_eq!(run.exit_code, None);
+        }
+        assert!(
+            matches!(repo.record_deferred_run(&dirs, Trigger::Manual, &RunOrigin::Job { job_id: job.id }, None, Disposition::Executed, "invalid").await, Err(CoreError::Validation { field, .. }) if field == "disposition")
+        );
+    }
+
+    #[tokio::test]
+    async fn job_memory_access_and_env_mode_patch_roundtrip() {
+        use crate::job::MemoryAccess;
+        let repo = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(&tmp);
+        let job = make_job(&repo, &dirs, "access").await;
+        assert_eq!(job.memory_access, MemoryAccess::Write);
+        for (access, env_mode) in [
+            (MemoryAccess::Read, EnvMode::Inherit),
+            (MemoryAccess::Write, EnvMode::Clean),
+        ] {
+            let patch = JobPatch {
+                memory_access: Some(access),
+                env_mode: Some(env_mode),
+                ..Default::default()
+            };
+            let updated = repo.update_job(&dirs, &job.id, patch).await.unwrap();
+            assert_eq!(updated.memory_access, access);
+            assert_eq!(updated.env_mode, env_mode);
+            assert_eq!(
+                repo.update_job(&dirs, &job.id, JobPatch::default())
+                    .await
+                    .unwrap()
+                    .env_mode,
+                env_mode
+            );
+            assert_eq!(repo.get_job(&job.id).await.unwrap().memory_access, access);
+            assert_eq!(
+                repo.get_job_by_name("access")
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .env_mode,
+                env_mode
+            );
+            assert_eq!(
+                repo.list_jobs(false).await.unwrap()[0].memory_access,
+                access
+            );
+            assert_eq!(repo.list_jobs(true).await.unwrap()[0].env_mode, env_mode);
+        }
+    }
+
+    #[tokio::test]
     async fn migration_0009_columns_exist() {
         let r = Repo::open_in_memory().await.unwrap();
         for (table, column) in [("jobs", "runtime"), ("kronbots", "default_runtime")] {
@@ -591,7 +1082,7 @@ mod tests {
         }
         assert_eq!(
             r.settings_get("schema_version").await.unwrap().as_deref(),
-            Some("9")
+            Some("10")
         );
     }
     #[tokio::test]
@@ -680,6 +1171,7 @@ mod tests {
         repo.create_job(
             dirs,
             NewJob {
+                env_mode: None,
                 name: name.into(),
                 cron: "30 6 * * *".into(),
                 prompt_body: "body".into(),
@@ -723,7 +1215,7 @@ mod tests {
             .unwrap()
             .expect("run row must be synthesized");
 
-        assert_eq!(run.job_id, job.id);
+        assert_eq!(run.job_id.as_deref(), Some(job.id.as_str()));
         assert_eq!(run.exit_code, Some(203));
         assert_eq!(run.started_at, started);
         assert_eq!(run.ended_at, Some(exited));

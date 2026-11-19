@@ -8,6 +8,9 @@ use std::path::Path;
 
 fn sample(id: &str, name: &str) -> Job {
     Job {
+        kind: kronloop_core::job::JobKind::User,
+        memory_access: kronloop_core::job::MemoryAccess::Write,
+        env_mode: kronloop_core::job::EnvMode::Inherit,
         id: id.into(),
         name: name.into(),
         cron: "*/5 * * * *".into(),

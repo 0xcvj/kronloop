@@ -7,16 +7,67 @@ use serde::{Deserialize, Serialize};
 pub const INTERRUPTED_EXIT_CODE: i32 = -1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
-#[sqlx(type_name = "TEXT", rename_all = "lowercase")]
+#[sqlx(type_name = "TEXT", rename_all = "snake_case")]
 pub enum Trigger {
     Scheduled,
     Manual,
+    Consolidation,
+    Test,
+    Intention,
+    Chat,
+    Task,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "TEXT", rename_all = "snake_case")]
+pub enum Disposition {
+    Executed,
+    DeferredBotBusy,
+    DeferredHostBusy,
+    DeferredSecretsLocked,
+    SkippedUnchanged,
+    ProbeFailed,
+    Interrupted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RunOrigin {
+    Job {
+        job_id: String,
+    },
+    Consolidation {
+        consolidation_id: String,
+        job_id: Option<String>,
+    },
+    Test {
+        test_run_id: String,
+    },
+    Intention {
+        intention_id: String,
+        job_id: Option<String>,
+    },
+    ChatTurn {
+        chat_turn_id: String,
+    },
+    TaskAttempt {
+        task_attempt_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Run {
     pub id: String,
-    pub job_id: String,
+    pub job_id: Option<String>,
+    pub kronbot_id: Option<String>,
+    pub disposition: Disposition,
+    pub disposition_detail: Option<String>,
+    pub source_trust: Option<String>,
+    pub consolidation_id: Option<String>,
+    pub test_run_id: Option<String>,
+    pub intention_id: Option<String>,
+    pub chat_turn_id: Option<String>,
+    pub task_attempt_id: Option<String>,
     pub trigger: Trigger,
     pub started_at: i64,
     pub ended_at: Option<i64>,

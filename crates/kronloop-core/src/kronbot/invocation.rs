@@ -211,6 +211,7 @@ mod tests {
     use super::*;
     fn job() -> Job {
         serde_json::from_value(serde_json::json!({
+            "kind":"user", "memory_access":"write", "env_mode":"inherit",
             "id":"j", "name":"job", "cron":"* * * * *", "prompt_path":"prompt",
             "enabled":true, "model":"sonnet", "cwd":"/job", "allowed_tools":["Read","Bash"],
             "mcp":null, "env":null, "timeout_sec":60, "dangerously_skip_permissions":true,
@@ -224,6 +225,7 @@ mod tests {
             "id":"b", "name":"Writer", "slug":"writer", "role":"Write", "instructions":"Be brief",
             "working_style":"", "avatar_color":"#CC3300", "default_model":"haiku",
             "default_tools":["Read"], "default_secret_keys":["B","C","C"], "default_cwd":"/bot",
+            "memory_layout":1, "quarantined_at":null, "quarantine_reason":null, "identity_hash":null,
             "memory_enabled":true, "memory_char_limit":4000, "deleted_at":null,"created_at":0,"updated_at":0
         })).unwrap()
     }

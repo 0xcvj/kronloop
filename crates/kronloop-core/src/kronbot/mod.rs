@@ -3,6 +3,10 @@ pub mod invocation;
 pub mod memory;
 mod repo;
 
+fn default_memory_layout() -> i64 {
+    1
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, sqlx::FromRow)]
 pub struct Kronbot {
     pub id: String,
@@ -22,6 +26,11 @@ pub struct Kronbot {
     pub default_cwd: Option<String>,
     pub memory_enabled: bool,
     pub memory_char_limit: i64,
+    #[serde(default = "default_memory_layout")]
+    pub memory_layout: i64,
+    pub quarantined_at: Option<i64>,
+    pub quarantine_reason: Option<String>,
+    pub identity_hash: Option<String>,
     pub deleted_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,

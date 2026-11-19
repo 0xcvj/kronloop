@@ -30,6 +30,7 @@ async fn hook_script_quotes_paths_with_spaces() {
     let repo = Repo::open_file(&dirs.db_path()).await.unwrap();
 
     let new = NewJob {
+        env_mode: None,
         name: "quoted".into(),
         cron: "0 * * * *".into(),
         prompt_body: "hi".into(),

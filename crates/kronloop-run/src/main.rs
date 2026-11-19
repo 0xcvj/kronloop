@@ -689,6 +689,7 @@ mod record_failure_tests {
 
     fn new_job(name: &str, post_run_hook: Option<String>) -> NewJob {
         NewJob {
+            env_mode: None,
             name: name.into(),
             cron: "30 6 * * *".into(),
             prompt_body: "body".into(),
@@ -739,7 +740,7 @@ mod record_failure_tests {
         .expect("run row must be inserted");
 
         assert_eq!(run.exit_code, Some(203));
-        assert_eq!(run.job_id, job.id);
+        assert_eq!(run.job_id.as_deref(), Some(job.id.as_str()));
         let log = std::fs::read_to_string(&run.log_path).unwrap();
         assert!(log.contains("203"), "log must carry the exit status: {log}");
         assert!(log.contains("kronloop-metrics-daily-x.service"));

@@ -18,6 +18,7 @@ async fn get_job_excludes_soft_deleted_rows() {
     let repo = Repo::open_file(&dirs.db_path()).await.unwrap();
 
     let new = NewJob {
+        env_mode: None,
         name: "soft-deleted".into(),
         cron: "0 * * * *".into(),
         prompt_body: "hi".into(),

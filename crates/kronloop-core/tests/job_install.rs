@@ -28,6 +28,7 @@ async fn install_failure_rolls_back_db_row() {
     let repo = Repo::open_file(&dirs.db_path()).await.unwrap();
 
     let new = NewJob {
+        env_mode: None,
         name: "rollback-test".into(),
         cron: "0 * * * *".into(),
         prompt_body: "hi".into(),

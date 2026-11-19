@@ -196,6 +196,9 @@ mod tests {
 
     fn sample(id: &str, name: &str, cron: &str) -> Job {
         Job {
+            kind: kronloop_core::job::JobKind::User,
+            memory_access: kronloop_core::job::MemoryAccess::Write,
+            env_mode: kronloop_core::job::EnvMode::Inherit,
             id: id.into(),
             name: name.into(),
             cron: cron.into(),

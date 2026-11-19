@@ -405,6 +405,7 @@ mod tests {
             .create_job(
                 &d,
                 crate::job::NewJob {
+                    env_mode: None,
                     name: "job".into(),
                     cron: "* * * * *".into(),
                     prompt_body: "hi".into(),

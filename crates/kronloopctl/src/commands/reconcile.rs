@@ -83,14 +83,14 @@ pub async fn run(rt: &Runtime, json: bool) -> anyhow::Result<()> {
     match rt.repo.reap_interrupted_runs(&inactive).await {
         Ok(closed) => {
             for run in &closed {
-                let observed = report
-                    .inactive_units
-                    .iter()
-                    .find(|u| u.job_uuid == run.job_id);
+                let Some(job_id) = run.job_id.as_deref() else {
+                    continue;
+                };
+                let observed = report.inactive_units.iter().find(|u| u.job_uuid == job_id);
                 let unit = observed.map(|u| u.unit.as_str()).unwrap_or("?");
                 job_events::emit_run_reap_interrupted(
                     &*rt.audit_sink,
-                    &run.job_id,
+                    job_id,
                     &run.id,
                     unit,
                     &rt.ctx,

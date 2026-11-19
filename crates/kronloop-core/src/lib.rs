@@ -25,6 +25,9 @@ mod tests {
     #[test]
     fn job_json_roundtrip() {
         let j = job::Job {
+            kind: crate::job::JobKind::User,
+            memory_access: crate::job::MemoryAccess::Write,
+            env_mode: crate::job::EnvMode::Inherit,
             id: "01JFABCDEF".into(),
             name: "daily".into(),
             cron: "0 9 * * *".into(),
@@ -77,7 +80,7 @@ mod tests {
     async fn repo_opens_and_migrates_in_memory() {
         let repo = db::Repo::open_in_memory().await.unwrap();
         let v = repo.settings_get("schema_version").await.unwrap();
-        assert_eq!(v.as_deref(), Some("9"));
+        assert_eq!(v.as_deref(), Some("10"));
     }
 
     #[test]
@@ -95,6 +98,7 @@ mod tests {
     async fn repo_create_and_get_job() {
         let repo = db::Repo::open_in_memory().await.unwrap();
         let new = job::NewJob {
+            env_mode: None,
             name: "nightly".into(),
             cron: "0 3 * * *".into(),
             prompt_body: "run the nightly thing".into(),
@@ -140,6 +144,7 @@ mod tests {
             .create_job(
                 &dirs,
                 job::NewJob {
+                    env_mode: None,
                     name: "unattended".into(),
                     cron: "0 0 * * *".into(),
                     prompt_body: "x".into(),
@@ -204,6 +209,7 @@ mod tests {
             .create_job(
                 &dirs,
                 job::NewJob {
+                    env_mode: None,
                     name: "with-hook".into(),
                     cron: "0 0 * * *".into(),
                     prompt_body: "x".into(),
@@ -281,6 +287,7 @@ mod tests {
         dirs.ensure().unwrap();
 
         let make = |name: &str| job::NewJob {
+            env_mode: None,
             name: name.into(),
             cron: "* * * * *".into(),
             prompt_body: "x".into(),
@@ -314,6 +321,7 @@ mod tests {
         dirs.ensure().unwrap();
 
         let make = |name: &str| job::NewJob {
+            env_mode: None,
             name: name.into(),
             cron: "* * * * *".into(),
             prompt_body: "x".into(),
@@ -349,6 +357,7 @@ mod tests {
             .create_job(
                 &dirs,
                 job::NewJob {
+                    env_mode: None,
                     name: "r".into(),
                     cron: "* * * * *".into(),
                     prompt_body: "x".into(),
@@ -396,6 +405,7 @@ mod tests {
     #[test]
     fn schema_valid_new_job() {
         let nj = job::NewJob {
+            env_mode: None,
             name: "ok".into(),
             cron: "0 9 * * *".into(),
             prompt_body: "hello".into(),
@@ -417,6 +427,7 @@ mod tests {
     #[test]
     fn schema_rejects_empty_name() {
         let nj = job::NewJob {
+            env_mode: None,
             name: "".into(),
             cron: "* * * * *".into(),
             prompt_body: "x".into(),
@@ -439,6 +450,7 @@ mod tests {
     #[test]
     fn schema_rejects_bad_cron() {
         let nj = job::NewJob {
+            env_mode: None,
             name: "a".into(),
             cron: "not a cron".into(),
             prompt_body: "x".into(),
@@ -461,6 +473,7 @@ mod tests {
     #[test]
     fn schema_rejects_empty_prompt() {
         let nj = job::NewJob {
+            env_mode: None,
             name: "a".into(),
             cron: "* * * * *".into(),
             prompt_body: "   ".into(),
@@ -492,6 +505,7 @@ mod tests {
             .create_job(
                 &dirs,
                 job::NewJob {
+                    env_mode: None,
                     name: "good".into(),
                     cron: "* * * * *".into(),
                     prompt_body: "x".into(),
@@ -532,6 +546,7 @@ mod tests {
             .create_job(
                 &dirs,
                 job::NewJob {
+                    env_mode: None,
                     name: "good".into(),
                     cron: "* * * * *".into(),
                     prompt_body: "x".into(),
@@ -578,6 +593,7 @@ mod tests {
             .create_job(
                 &dirs,
                 job::NewJob {
+                    env_mode: None,
                     name: "good".into(),
                     cron: "* * * * *".into(),
                     prompt_body: "x".into(),
@@ -624,6 +640,7 @@ mod tests {
             .create_job(
                 &dirs,
                 job::NewJob {
+                    env_mode: None,
                     name: "good".into(),
                     cron: "* * * * *".into(),
                     prompt_body: "x".into(),
@@ -667,6 +684,7 @@ mod tests {
         dirs.ensure().unwrap();
 
         let new = job::NewJob {
+            env_mode: None,
             name: "with-secrets".into(),
             cron: "0 9 * * *".into(),
             prompt_body: "do thing".into(),

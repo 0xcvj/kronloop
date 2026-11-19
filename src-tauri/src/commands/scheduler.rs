@@ -135,20 +135,23 @@ pub async fn reconcile_all(state: &AppState) -> Result<u64, ApiError> {
     match state.repo.reap_interrupted_runs(&inactive).await {
         Ok(closed) => {
             for run in &closed {
+                let Some(job_id) = run.job_id.as_deref() else {
+                    continue;
+                };
                 let unit = report
                     .inactive_units
                     .iter()
-                    .find(|u| u.job_uuid == run.job_id)
+                    .find(|u| u.job_uuid == job_id)
                     .map(|u| u.unit.as_str())
                     .unwrap_or("?");
                 kronloop_core::audit::job_events::emit_run_reap_interrupted(
                     &*state.audit_sink,
-                    &run.job_id,
+                    job_id,
                     &run.id,
                     unit,
                     &ctx,
                 );
-                tracing::info!(job_id = %run.job_id, run_id = %run.id, unit, "closed interrupted run (unit no longer active)");
+                tracing::info!(job_id = %job_id, run_id = %run.id, unit, "closed interrupted run (unit no longer active)");
             }
         }
         Err(e) => {

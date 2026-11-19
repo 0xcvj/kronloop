@@ -66,6 +66,12 @@ pub fn validate_new(nj: &NewJob) -> CoreResult<()> {
 }
 
 pub fn validate_patch(patch: &JobPatch, current: &Job) -> CoreResult<()> {
+    if matches!(
+        current.kind,
+        crate::job::JobKind::Consolidation | crate::job::JobKind::DueCheck
+    ) {
+        return Err(err("kind", "system jobs cannot be edited"));
+    }
     if let Some(Some(runtime)) = &patch.runtime {
         crate::runtime::validate_runtime(runtime)?;
     }

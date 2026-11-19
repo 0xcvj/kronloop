@@ -1,7 +1,43 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "TEXT", rename_all = "snake_case")]
+pub enum JobKind {
+    #[default]
+    User,
+    Consolidation,
+    DueCheck,
+    Reminder,
+    FollowUp,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "TEXT", rename_all = "snake_case")]
+pub enum MemoryAccess {
+    #[default]
+    Write,
+    Read,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "TEXT", rename_all = "snake_case")]
+pub enum EnvMode {
+    #[default]
+    Inherit,
+    Clean,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Job {
+    #[serde(default)]
+    pub kind: JobKind,
+    #[serde(default)]
+    pub memory_access: MemoryAccess,
+    #[serde(default)]
+    pub env_mode: EnvMode,
     pub id: String,
     pub name: String,
     pub cron: String,
@@ -32,6 +68,7 @@ pub struct Job {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewJob {
+    pub env_mode: Option<EnvMode>,
     pub name: String,
     pub cron: String,
     pub prompt_body: String,
@@ -53,6 +90,8 @@ pub struct NewJob {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct JobPatch {
+    pub memory_access: Option<MemoryAccess>,
+    pub env_mode: Option<EnvMode>,
     pub name: Option<String>,
     pub cron: Option<String>,
     pub prompt_body: Option<String>,
