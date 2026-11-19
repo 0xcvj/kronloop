@@ -12,11 +12,29 @@ pub type AuditResult<T> = Result<T, AuditError>;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AuditContext {
-    JobRun { job_id: String, run_id: String },
-    UiReveal { session_id: Uuid },
-    UiEdit { session_id: Uuid },
-    Import { source: String },
-    Cli { agent: String },
+    JobRun {
+        job_id: String,
+        run_id: String,
+    },
+    SystemRun {
+        run_id: String,
+        kronbot_id: Option<String>,
+        trigger: String,
+    },
+    UiReveal {
+        session_id: Uuid,
+    },
+    UiEdit {
+        session_id: Uuid,
+    },
+    Import {
+        source: String,
+    },
+    Cli {
+        agent: String,
+    },
+    Approval,
+    Template,
     Unknown,
 }
 
@@ -24,10 +42,13 @@ impl AuditContext {
     pub fn kind_str(&self) -> &'static str {
         match self {
             AuditContext::JobRun { .. } => "job_run",
+            AuditContext::SystemRun { .. } => "system_run",
             AuditContext::UiReveal { .. } => "ui_reveal",
             AuditContext::UiEdit { .. } => "ui_edit",
             AuditContext::Import { .. } => "import",
             AuditContext::Cli { .. } => "cli",
+            AuditContext::Approval => "approval",
+            AuditContext::Template => "template",
             AuditContext::Unknown => "unknown",
         }
     }
@@ -48,6 +69,17 @@ pub struct AuditEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_run_context_serialises() {
+        for bot in [serde_json::json!("bot"), serde_json::Value::Null] {
+            let value = serde_json::json!({"kind": "system_run", "run_id": "run",
+                "kronbot_id": bot, "trigger": "consolidation"});
+            let context: AuditContext = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(context.kind_str(), "system_run");
+            assert_eq!(serde_json::to_value(context).unwrap(), value);
+        }
+    }
 
     #[test]
     fn context_kind_str_matches_schema_text() {

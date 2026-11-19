@@ -43,7 +43,7 @@ pub fn agents_json(b: &Kronbot) -> serde_json::Value {
 }
 
 pub fn write_agent_file(dirs: &Dirs, b: &Kronbot) -> CoreResult<()> {
-    std::fs::write(dirs.kronbot_agent_path(&b.id), render_agent_md(b))?;
+    super::memory::safe_write(&dirs.kronbot_agent_path(&b.id), &render_agent_md(b))?;
     Ok(())
 }
 

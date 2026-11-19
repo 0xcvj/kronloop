@@ -89,7 +89,7 @@ pub async fn update_kronbot(
 ) -> Result<Kronbot, ApiError> {
     let bot = state
         .repo
-        .update_kronbot(&state.dirs, &id, kronbot_patch(patch)?)
+        .update_kronbot(&state.dirs, &id, kronbot_patch(patch)?, "gui")
         .await
         .map_err(api_error)?;
     let _ = app.emit("jobs_changed", ());

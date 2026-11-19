@@ -1,5 +1,23 @@
 use super::{agent, avatar_color_for, slugify, validate, Kronbot, KronbotPatch, NewKronbot};
 use crate::{db::Repo, paths::Dirs, CoreResult};
+use sha2::{Digest, Sha256};
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, sqlx::FromRow)]
+pub struct IdentityRevision {
+    pub id: String,
+    pub kronbot_id: String,
+    #[sqlx(rename = "before_json", json)]
+    pub before: serde_json::Value,
+    #[sqlx(rename = "after_json", json)]
+    pub after: serde_json::Value,
+    pub actor: String,
+    pub created_at: i64,
+}
+
+fn identity(b: &Kronbot) -> serde_json::Value {
+    serde_json::json!({"name": b.name, "role": b.role,
+        "instructions": b.instructions, "working_style": b.working_style})
+}
 
 impl Repo {
     pub async fn create_kronbot(&self, dirs: &Dirs, new: NewKronbot) -> CoreResult<Kronbot> {
@@ -87,8 +105,22 @@ impl Repo {
         dirs: &Dirs,
         id: &str,
         patch: KronbotPatch,
+        actor: &str,
     ) -> CoreResult<Kronbot> {
-        let mut b = self.get_kronbot(id).await?;
+        if !["gui", "cli", "approval", "template"].contains(&actor) {
+            return Err(crate::CoreError::Validation {
+                field: "actor".into(),
+                message: "must be gui, cli, approval or template".into(),
+            });
+        }
+        let mut tx = self.pool.begin().await?;
+        let mut b: Kronbot =
+            sqlx::query_as("SELECT * FROM kronbots WHERE (id=? OR slug=?) AND deleted_at IS NULL")
+                .bind(id)
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+        let before_identity = identity(&b);
         if let Some(v) = patch.name {
             b.name = v;
         }
@@ -133,10 +165,20 @@ impl Repo {
             crate::runtime::validate_model("default_model", model)?;
         }
         b.updated_at = chrono::Utc::now().timestamp_millis();
+        let after_identity = identity(&b);
+        let identity_changed = before_identity != after_identity;
+        // The generated file also includes model/tools settings. Keep an existing
+        // pin current when those owner settings change, without an identity revision.
+        if identity_changed || b.identity_hash.is_some() {
+            b.identity_hash = Some(format!(
+                "{:x}",
+                Sha256::digest(agent::render_agent_md(&b).as_bytes())
+            ));
+        }
         sqlx::query(
             "UPDATE kronbots SET name=?,role=?,instructions=?,working_style=?,avatar_color=?,
             default_model=?,default_tools=?,default_secret_keys=?,default_cwd=?,memory_enabled=?,
-            memory_char_limit=?,updated_at=?,default_runtime=? WHERE id=? AND deleted_at IS NULL",
+            memory_char_limit=?,updated_at=?,default_runtime=?,identity_hash=? WHERE id=? AND deleted_at IS NULL",
         )
         .bind(&b.name)
         .bind(&b.role)
@@ -159,12 +201,45 @@ impl Repo {
                 .as_ref()
                 .map(|v| serde_json::to_string(v).unwrap()),
         )
+        .bind(&b.identity_hash)
         .bind(&b.id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        if identity_changed {
+            let revision_id = uuid::Uuid::now_v7().to_string();
+            sqlx::query("INSERT INTO kronbot_identity_revisions (id,kronbot_id,before_json,after_json,actor,created_at) VALUES (?,?,?,?,?,?)")
+                .bind(&revision_id).bind(&b.id).bind(sqlx::types::Json(&before_identity))
+                .bind(sqlx::types::Json(&after_identity)).bind(actor).bind(b.updated_at)
+                .execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO audit_log (ts,action,principal,context_kind,detail,success) VALUES (?,'kronbot_identity_changed','local',?, ?,1)")
+                .bind(b.updated_at).bind(match actor {
+                    "gui" => "ui_edit",
+                    _ => actor, // Validated above; cli, approval and template are distinct contexts.
+                })
+                .bind(serde_json::json!({"kronbot_id": b.id, "revision_id": revision_id, "actor": actor}).to_string())
+                .execute(&mut *tx).await?;
+        }
         dirs.ensure_kronbot(&b.id)?;
+        let agent_path = dirs.kronbot_agent_path(&b.id);
+        let old_agent = super::memory::read_optional(&agent_path)?;
         agent::write_agent_file(dirs, &b)?;
-        self.get_kronbot(&b.id).await
+        if let Err(error) = tx.commit().await {
+            if let Some(text) = old_agent {
+                super::memory::safe_write(&agent_path, &text)?;
+            } else {
+                std::fs::remove_file(&agent_path)?;
+            }
+            return Err(error.into());
+        }
+        Ok(b)
+    }
+
+    pub async fn list_identity_revisions(
+        &self,
+        kronbot_id: &str,
+    ) -> CoreResult<Vec<IdentityRevision>> {
+        Ok(sqlx::query_as("SELECT * FROM kronbot_identity_revisions WHERE kronbot_id=? ORDER BY created_at DESC,id DESC")
+            .bind(kronbot_id).fetch_all(&self.pool).await?)
     }
 
     pub async fn soft_delete_kronbot(&self, id: &str) -> CoreResult<()> {
@@ -210,6 +285,296 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn identity_change_writes_revision_and_hash() {
+        use sha2::{Digest, Sha256};
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = dirs(tmp.path());
+        let mut b = r.create_kronbot(&d, new("Writer")).await.unwrap();
+        for patch in [
+            KronbotPatch {
+                name: Some("Renamed".into()),
+                ..Default::default()
+            },
+            KronbotPatch {
+                role: Some("New role".into()),
+                ..Default::default()
+            },
+            KronbotPatch {
+                instructions: Some("New instructions".into()),
+                ..Default::default()
+            },
+            KronbotPatch {
+                working_style: Some("New style".into()),
+                ..Default::default()
+            },
+        ] {
+            let before = serde_json::json!({"name": b.name, "role": b.role,
+                "instructions": b.instructions, "working_style": b.working_style});
+            b = r.update_kronbot(&d, &b.id, patch, "cli").await.unwrap();
+            let rows: Vec<(String, String, String)> = sqlx::query_as(
+                "SELECT before_json,after_json,actor FROM kronbot_identity_revisions WHERE kronbot_id=? ORDER BY created_at DESC,id DESC")
+                .bind(&b.id).fetch_all(&r.pool).await.unwrap();
+            assert!(!rows.is_empty(), "identity change must write a revision");
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&rows[0].0).unwrap(),
+                before
+            );
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&rows[0].1).unwrap(),
+                serde_json::json!({"name": b.name, "role": b.role,
+                    "instructions": b.instructions, "working_style": b.working_style})
+            );
+            assert_eq!(rows[0].2, "cli");
+            let text = agent::render_agent_md(&b);
+            assert_eq!(
+                b.identity_hash,
+                Some(format!("{:x}", Sha256::digest(text.as_bytes())))
+            );
+            assert_eq!(
+                std::fs::read_to_string(d.kronbot_agent_path(&b.id)).unwrap(),
+                text
+            );
+        }
+        let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM kronbot_identity_revisions")
+            .fetch_one(&r.pool)
+            .await
+            .unwrap();
+        assert_eq!(count.0, 4);
+        let revisions = r.list_identity_revisions(&b.id).await.unwrap();
+        assert_eq!(revisions.len(), 4);
+        assert_eq!(revisions[0].after, identity(&b));
+        assert!(revisions
+            .windows(2)
+            .all(|pair| pair[0].created_at >= pair[1].created_at));
+        let audit_count: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM audit_log WHERE action='kronbot_identity_changed'",
+        )
+        .fetch_one(&r.pool)
+        .await
+        .unwrap();
+        assert_eq!(audit_count.0, 4);
+    }
+
+    #[tokio::test]
+    async fn non_identity_update_writes_no_identity_revision() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = dirs(tmp.path());
+        let b = r.create_kronbot(&d, new("Writer")).await.unwrap();
+        let b = r
+            .update_kronbot(
+                &d,
+                &b.id,
+                KronbotPatch {
+                    instructions: Some("Pinned identity".into()),
+                    ..Default::default()
+                },
+                "cli",
+            )
+            .await
+            .unwrap();
+        assert!(b.identity_hash.is_some());
+        let revisions =
+            serde_json::to_value(r.list_identity_revisions(&b.id).await.unwrap()).unwrap();
+        let changed = r
+            .update_kronbot(
+                &d,
+                &b.id,
+                KronbotPatch {
+                    name: Some(b.name.clone()),
+                    memory_enabled: Some(false),
+                    memory_char_limit: Some(500),
+                    avatar_color: Some("#00707A".into()),
+                    ..Default::default()
+                },
+                "cli",
+            )
+            .await
+            .unwrap();
+        let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM kronbot_identity_revisions")
+            .fetch_one(&r.pool)
+            .await
+            .unwrap();
+        assert_eq!(count.0, 1);
+        assert_eq!(changed.identity_hash, b.identity_hash);
+        assert_eq!(
+            serde_json::to_value(r.list_identity_revisions(&b.id).await.unwrap()).unwrap(),
+            revisions
+        );
+    }
+
+    #[tokio::test]
+    async fn agent_settings_refresh_existing_pin_without_identity_revision() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = dirs(tmp.path());
+        let b = r.create_kronbot(&d, new("Writer")).await.unwrap();
+        let b = r
+            .update_kronbot(
+                &d,
+                &b.id,
+                KronbotPatch {
+                    instructions: Some("New identity".into()),
+                    ..Default::default()
+                },
+                "gui",
+            )
+            .await
+            .unwrap();
+        let changed = r
+            .update_kronbot(
+                &d,
+                &b.id,
+                KronbotPatch {
+                    default_model: Some(Some("sonnet".into())),
+                    default_tools: Some(Some(vec!["Read".into(), "Bash".into()])),
+                    ..Default::default()
+                },
+                "gui",
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.list_identity_revisions(&b.id).await.unwrap().len(), 1);
+        assert_eq!(
+            changed.identity_hash,
+            Some(format!(
+                "{:x}",
+                Sha256::digest(agent::render_agent_md(&changed).as_bytes())
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_identity_update_keeps_row_revision_hash_and_agent() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = dirs(tmp.path());
+        let b = r.create_kronbot(&d, new("Writer")).await.unwrap();
+        let b = r
+            .update_kronbot(
+                &d,
+                &b.id,
+                KronbotPatch {
+                    instructions: Some("Pinned identity".into()),
+                    ..Default::default()
+                },
+                "cli",
+            )
+            .await
+            .unwrap();
+        assert!(b.identity_hash.is_some());
+        let revisions =
+            serde_json::to_value(r.list_identity_revisions(&b.id).await.unwrap()).unwrap();
+        let audits: Vec<(i64, String)> =
+            sqlx::query_as("SELECT id,detail FROM audit_log ORDER BY id")
+                .fetch_all(&r.pool)
+                .await
+                .unwrap();
+        let path = d.kronbot_agent_path(&b.id);
+        let original = std::fs::read_to_string(&path).unwrap();
+        let patch = || KronbotPatch {
+            instructions: Some("Changed".into()),
+            ..Default::default()
+        };
+        assert!(matches!(r.update_kronbot(&d, &b.id, patch(), "bot").await,
+            Err(CoreError::Validation { field, .. }) if field == "actor"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(r.update_kronbot(&d, &b.id, patch(), "cli").await.is_err());
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, &original).unwrap();
+
+        // The trigger succeeds during UPDATE. Only COMMIT checks this deferred FK,
+        // after write_agent_file has replaced agent.md with the attempted identity.
+        sqlx::raw_sql(
+            "CREATE TABLE commit_parent(id TEXT PRIMARY KEY);
+            CREATE TABLE commit_child(parent_id TEXT REFERENCES commit_parent(id)
+                DEFERRABLE INITIALLY DEFERRED);
+            CREATE TRIGGER fail_identity_commit AFTER UPDATE OF instructions ON kronbots
+            BEGIN INSERT INTO commit_child(parent_id) VALUES ('missing'); END;",
+        )
+        .execute(&r.pool)
+        .await
+        .unwrap();
+        let error = r
+            .update_kronbot(&d, &b.id, patch(), "cli")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, CoreError::Db(sqlx::Error::Database(ref error))
+            if error.is_foreign_key_violation()),
+            "expected deferred COMMIT failure: {error:?}"
+        );
+        assert_eq!(r.get_kronbot(&b.id).await.unwrap(), b);
+        assert_eq!(
+            r.get_kronbot(&b.id).await.unwrap().identity_hash,
+            b.identity_hash
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(
+            serde_json::to_value(r.list_identity_revisions(&b.id).await.unwrap()).unwrap(),
+            revisions
+        );
+        let after_audits: Vec<(i64, String)> =
+            sqlx::query_as("SELECT id,detail FROM audit_log ORDER BY id")
+                .fetch_all(&r.pool)
+                .await
+                .unwrap();
+        assert_eq!(after_audits, audits);
+        let deferred_rows: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM commit_child")
+            .fetch_one(&r.pool)
+            .await
+            .unwrap();
+        assert_eq!(deferred_rows.0, 0);
+    }
+
+    #[tokio::test]
+    async fn identity_audit_context_matches_each_actor() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = dirs(tmp.path());
+        let b = r.create_kronbot(&d, new("Writer")).await.unwrap();
+        for (actor, kind) in [
+            ("cli", "cli"),
+            ("gui", "ui_edit"),
+            ("approval", "approval"),
+            ("template", "template"),
+        ] {
+            r.update_kronbot(
+                &d,
+                &b.id,
+                KronbotPatch {
+                    instructions: Some(format!("Identity from {actor}")),
+                    ..Default::default()
+                },
+                actor,
+            )
+            .await
+            .unwrap();
+            let (context, detail): (String, String) = sqlx::query_as(
+                "SELECT context_kind,detail FROM audit_log WHERE action='kronbot_identity_changed' ORDER BY id DESC LIMIT 1")
+                .fetch_one(&r.pool).await.unwrap();
+            assert_eq!(context, kind, "actor {actor}");
+            let detail: serde_json::Value = serde_json::from_str(&detail).unwrap();
+            assert_eq!(detail["actor"], actor);
+            assert_eq!(detail["kronbot_id"], b.id);
+            let revisions = r.list_identity_revisions(&b.id).await.unwrap();
+            assert_eq!(detail["revision_id"], revisions[0].id);
+            assert_eq!(revisions[0].actor, actor);
+            // Every persisted kind must also be recognised by the typed taxonomy.
+            let context_value = match actor {
+                "cli" => serde_json::json!({"kind": context, "agent": actor}),
+                "gui" => serde_json::json!({"kind": context, "session_id": uuid::Uuid::nil()}),
+                _ => serde_json::json!({"kind": context}),
+            };
+            let typed: crate::audit::AuditContext = serde_json::from_value(context_value).unwrap();
+            assert_eq!(typed.kind_str(), kind);
+        }
+    }
+
+    #[tokio::test]
     async fn kronbot_default_runtime_roundtrip() {
         let r = Repo::open_in_memory().await.unwrap();
         let tmp = tempfile::tempdir().unwrap();
@@ -237,6 +602,7 @@ mod tests {
                         default_runtime: patch,
                         ..Default::default()
                     },
+                    "cli",
                 )
                 .await
                 .unwrap();
@@ -257,7 +623,7 @@ mod tests {
                 matches!(r.create_kronbot(&d, input).await, Err(CoreError::Validation {field,..}) if field == "default_model")
             );
             assert!(
-                matches!(r.update_kronbot(&d, &b.id, KronbotPatch {default_model: Some(Some(model.into())), ..Default::default()}).await, Err(CoreError::Validation {field,..}) if field == "default_model")
+                matches!(r.update_kronbot(&d, &b.id, KronbotPatch {default_model: Some(Some(model.into())), ..Default::default()}, "cli").await, Err(CoreError::Validation {field,..}) if field == "default_model")
             );
         }
         let bad = crate::runtime::RuntimeSpec {
@@ -271,7 +637,7 @@ mod tests {
             matches!(r.create_kronbot(&d, input).await, Err(CoreError::Validation {field,..}) if field == "runtime")
         );
         assert!(
-            matches!(r.update_kronbot(&d, &b.id, KronbotPatch {default_runtime: Some(Some(bad)), ..Default::default()}).await, Err(CoreError::Validation {field,..}) if field == "runtime")
+            matches!(r.update_kronbot(&d, &b.id, KronbotPatch {default_runtime: Some(Some(bad)), ..Default::default()}, "cli").await, Err(CoreError::Validation {field,..}) if field == "runtime")
         );
     }
     #[tokio::test]
@@ -306,6 +672,7 @@ mod tests {
                     memory_char_limit: Some(500),
                     ..Default::default()
                 },
+                "cli",
             )
             .await
             .unwrap();
@@ -374,7 +741,8 @@ mod tests {
                 KronbotPatch {
                     memory_char_limit: Some(0),
                     ..Default::default()
-                }
+                },
+                "cli"
             )
             .await
             .unwrap_err(),

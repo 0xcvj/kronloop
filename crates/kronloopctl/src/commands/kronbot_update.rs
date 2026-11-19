@@ -30,7 +30,10 @@ pub async fn run(rt: &Runtime, args: KronbotUpdate, json: bool) -> anyhow::Resul
         memory_enabled: memory_flag(st),
         memory_char_limit: st.memory_limit,
     };
-    let b = rt.repo.update_kronbot(&rt.dirs, &bot.id, patch).await?;
+    let b = rt
+        .repo
+        .update_kronbot(&rt.dirs, &bot.id, patch, "cli")
+        .await?;
     if json {
         println!("{}", serde_json::to_string(&b)?);
     } else {

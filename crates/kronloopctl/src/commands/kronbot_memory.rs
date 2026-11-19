@@ -24,7 +24,7 @@ pub async fn run(rt: &Runtime, args: KronbotMemory, json: bool) -> anyhow::Resul
                     revision.id,
                     serde_json::to_string(&revision.source)?.trim_matches('"'),
                     revision.created_at,
-                    if revision.over_budget {
+                    if revision.over_limit {
                         "\tover budget"
                     } else {
                         ""

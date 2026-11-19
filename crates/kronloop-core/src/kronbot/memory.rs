@@ -8,12 +8,18 @@ pub struct MemorySnapshot {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, sqlx::Type)]
-#[serde(rename_all = "lowercase")]
-#[sqlx(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
+#[sqlx(rename_all = "snake_case")]
 pub enum RevisionSource {
     Run,
     Manual,
     Revert,
+    Consolidation,
+    Migration,
+    ManualExternal,
+    Chat,
+    Task,
+    TestRevert,
 }
 
 impl RevisionSource {
@@ -22,6 +28,12 @@ impl RevisionSource {
             Self::Run => "run",
             Self::Manual => "manual",
             Self::Revert => "revert",
+            Self::Consolidation => "consolidation",
+            Self::Migration => "migration",
+            Self::ManualExternal => "manual_external",
+            Self::Chat => "chat",
+            Self::Task => "task",
+            Self::TestRevert => "test_revert",
         }
     }
 }
@@ -37,16 +49,59 @@ pub struct Revision {
     pub after_hash: Option<String>,
     pub snapshot_path: String,
     pub diff: String,
-    #[sqlx(rename = "over_limit")]
-    pub over_budget: bool,
+    pub scope: String,
+    pub author: String,
+    pub rank: String,
+    pub source_trust: String,
+    #[sqlx(json)]
+    pub suspect: Vec<String>,
+    pub trust_cleared_at: Option<i64>,
+    pub consolidation_id: Option<String>,
+    pub entity_id: Option<String>,
+    pub r#override: bool,
+    pub orphaned: bool,
+    pub purged_at: Option<i64>,
+    pub over_limit: bool,
     pub created_at: i64,
+}
+
+pub struct NewRevision<'a> {
+    pub bot: &'a Kronbot,
+    pub file: &'a str,
+    pub before: Option<&'a str>,
+    pub after: Option<&'a str>,
+    pub source: RevisionSource,
+    pub run_id: Option<&'a str>,
+    pub author: &'a str,
+    pub rank: &'a str,
+    pub source_trust: &'a str,
+    pub suspect: &'a [String],
+    pub over_limit: bool,
+    pub r#override: bool,
+    pub orphaned: bool,
+    pub consolidation_id: Option<&'a str>,
+    pub entity_id: Option<&'a str>,
+}
+
+fn validate_relative_file(file: &str) -> CoreResult<()> {
+    if file.is_empty()
+        || !Path::new(file)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(crate::CoreError::Validation {
+            field: "file".into(),
+            message: "must be a relative file path without traversal".into(),
+        });
+    }
+    Ok(())
 }
 
 /// Memory files live in a directory the bot can write to during a run, so a
 /// prompt-injected run could swap MEMORY.md for a symlink to e.g. ~/.bashrc.
 /// Never follow one: a symlink is removed (the link, not its target) and the
 /// file is treated as absent; any other non-regular file is an error.
-fn neutralize(path: &Path) -> CoreResult<()> {
+pub(crate) fn neutralize(path: &Path) -> CoreResult<()> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => {
             tracing::warn!("removing symlink planted at {}", path.display());
@@ -66,7 +121,7 @@ fn neutralize(path: &Path) -> CoreResult<()> {
 /// is opened with create_new (O_EXCL) plus O_NOFOLLOW, so it can't be a planted
 /// symlink, and rename() replaces the directory entry itself, never a link target.
 /// That leaves no check-then-use gap even if the bot touches the dir concurrently.
-fn safe_write(path: &Path, content: &str) -> CoreResult<()> {
+pub(crate) fn safe_write(path: &Path, content: &str) -> CoreResult<()> {
     use std::io::Write as _;
     let name = path
         .file_name()
@@ -97,7 +152,7 @@ fn safe_write(path: &Path, content: &str) -> CoreResult<()> {
 /// hang the open; it doesn't affect regular-file reads). The caller then rejects
 /// any handle that isn't a regular file via fstat. Elsewhere there's no
 /// O_NOFOLLOW, so neutralize() (remove links, reject non-files) runs first.
-fn open_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -122,7 +177,7 @@ pub fn read_history(dirs: &Dirs, kronbot_id: &str) -> CoreResult<String> {
     Ok(read_optional(&dirs.kronbot_memory_dir(kronbot_id).join("HISTORY.md"))?.unwrap_or_default())
 }
 
-fn read_optional(path: &Path) -> CoreResult<Option<String>> {
+pub(crate) fn read_optional(path: &Path) -> CoreResult<Option<String>> {
     use std::io::Read as _;
     match open_nofollow(path) {
         Ok(mut file) => {
@@ -160,6 +215,65 @@ pub fn snapshot(dirs: &Dirs, kronbot_id: &str) -> CoreResult<MemorySnapshot> {
 }
 
 impl Repo {
+    pub(crate) async fn record_revision(
+        &self,
+        dirs: &Dirs,
+        new: NewRevision<'_>,
+    ) -> CoreResult<Revision> {
+        validate_relative_file(new.file)?;
+        let id = uuid::Uuid::now_v7().to_string();
+        let filename = Path::new(new.file).file_name().unwrap().to_string_lossy();
+        let snapshot_path = dirs
+            .kronbot_snapshots_dir(&new.bot.id)
+            .join(format!("{id}-{filename}"));
+        std::fs::create_dir_all(dirs.kronbot_snapshots_dir(&new.bot.id))?;
+        #[cfg(test)]
+        tests::before_snapshot_write(&snapshot_path);
+        safe_write(&snapshot_path, new.before.unwrap_or(""))?;
+        let diff = similar::TextDiff::from_lines(new.before.unwrap_or(""), new.after.unwrap_or(""))
+            .unified_diff()
+            .header("before", "after")
+            .to_string();
+        let revision = Revision {
+            id,
+            kronbot_id: new.bot.id.clone(),
+            run_id: new.run_id.map(str::to_owned),
+            source: new.source,
+            file: new.file.into(),
+            before_hash: new.before.map(hash),
+            after_hash: new.after.map(hash),
+            snapshot_path: snapshot_path.to_string_lossy().into_owned(),
+            diff,
+            scope: "bot".into(),
+            author: new.author.into(),
+            rank: new.rank.into(),
+            source_trust: new.source_trust.into(),
+            suspect: new.suspect.to_vec(),
+            trust_cleared_at: None,
+            consolidation_id: new.consolidation_id.map(str::to_owned),
+            entity_id: new.entity_id.map(str::to_owned),
+            r#override: new.r#override,
+            orphaned: new.orphaned,
+            purged_at: None,
+            over_limit: new.over_limit,
+            created_at: chrono::Utc::now().timestamp_millis(),
+        };
+        let result = sqlx::query("INSERT INTO kronbot_memory_revisions (id,kronbot_id,run_id,source,file,before_hash,after_hash,snapshot_path,diff,over_limit,created_at,scope,author,rank,source_trust,suspect,trust_cleared_at,consolidation_id,entity_id,\"override\",orphaned,purged_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+            .bind(&revision.id).bind(&revision.kronbot_id).bind(&revision.run_id).bind(new.source.as_str())
+            .bind(&revision.file).bind(&revision.before_hash).bind(&revision.after_hash)
+            .bind(&revision.snapshot_path).bind(&revision.diff).bind(revision.over_limit).bind(revision.created_at)
+            .bind(&revision.scope).bind(&revision.author).bind(&revision.rank).bind(&revision.source_trust)
+            .bind(sqlx::types::Json(&revision.suspect)).bind(revision.trust_cleared_at)
+            .bind(&revision.consolidation_id).bind(&revision.entity_id).bind(revision.r#override)
+            .bind(revision.orphaned).bind(revision.purged_at)
+            .execute(&self.pool).await;
+        if let Err(e) = result {
+            let _ = std::fs::remove_file(snapshot_path);
+            return Err(e.into());
+        }
+        Ok(revision)
+    }
+
     async fn record_memory_revision(
         &self,
         dirs: &Dirs,
@@ -169,39 +283,28 @@ impl Repo {
         source: RevisionSource,
         run_id: Option<&str>,
     ) -> CoreResult<Revision> {
-        let id = uuid::Uuid::now_v7().to_string();
-        let snapshot_path = dirs
-            .kronbot_snapshots_dir(&bot.id)
-            .join(format!("{id}-MEMORY.md"));
-        std::fs::create_dir_all(dirs.kronbot_snapshots_dir(&bot.id))?;
-        std::fs::write(&snapshot_path, before.unwrap_or(""))?;
-        let diff = similar::TextDiff::from_lines(before.unwrap_or(""), after.unwrap_or(""))
-            .unified_diff()
-            .header("before", "after")
-            .to_string();
-        let revision = Revision {
-            id,
-            kronbot_id: bot.id.clone(),
-            run_id: run_id.map(str::to_owned),
-            source,
-            file: "MEMORY.md".into(),
-            before_hash: before.map(hash),
-            after_hash: after.map(hash),
-            snapshot_path: snapshot_path.to_string_lossy().into_owned(),
-            diff,
-            over_budget: after.unwrap_or("").chars().count() as i64 > bot.memory_char_limit,
-            created_at: chrono::Utc::now().timestamp_millis(),
-        };
-        let result = sqlx::query("INSERT INTO kronbot_memory_revisions (id,kronbot_id,run_id,source,file,before_hash,after_hash,snapshot_path,diff,over_limit,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
-            .bind(&revision.id).bind(&revision.kronbot_id).bind(&revision.run_id).bind(source.as_str())
-            .bind(&revision.file).bind(&revision.before_hash).bind(&revision.after_hash)
-            .bind(&revision.snapshot_path).bind(&revision.diff).bind(revision.over_budget).bind(revision.created_at)
-            .execute(&self.pool).await;
-        if let Err(e) = result {
-            let _ = std::fs::remove_file(snapshot_path);
-            return Err(e.into());
-        }
-        Ok(revision)
+        let owner = source == RevisionSource::Manual || source == RevisionSource::Revert;
+        self.record_revision(
+            dirs,
+            NewRevision {
+                bot,
+                file: "MEMORY.md",
+                before,
+                after,
+                source,
+                run_id,
+                author: if owner { "owner" } else { "bot" },
+                rank: if owner { "owner" } else { "bot" },
+                source_trust: if owner { "owner" } else { "exposed" },
+                suspect: &[],
+                over_limit: after.unwrap_or("").chars().count() as i64 > bot.memory_char_limit,
+                r#override: false,
+                orphaned: false,
+                consolidation_id: None,
+                entity_id: None,
+            },
+        )
+        .await
     }
 
     pub async fn commit_memory_changes(
@@ -260,19 +363,47 @@ impl Repo {
             .into());
         }
         let content = read_optional(snapshot_path)?.unwrap_or_default();
-        let path = dirs.kronbot_memory_dir(&bot.id).join("MEMORY.md");
+        validate_relative_file(&revision.file)?;
+        let root = dirs.kronbot_memory_dir(&bot.id);
+        let path = root.join(&revision.file);
+        let mut parent = path.parent();
+        while let Some(dir) = parent.filter(|dir| *dir != root) {
+            let meta = std::fs::symlink_metadata(dir)?;
+            if !meta.is_dir() || meta.file_type().is_symlink() {
+                return Err(
+                    std::io::Error::other("memory parent is not a regular directory").into(),
+                );
+            }
+            parent = dir.parent();
+        }
         let before = read_optional(&path)?;
         dirs.ensure_kronbot(&bot.id)?;
         safe_write(&path, &content)?;
         // A confirmed revert is recorded even if the file already equals the target.
         match self
-            .record_memory_revision(
+            .record_revision(
                 dirs,
-                &bot,
-                before.as_deref(),
-                Some(&content),
-                RevisionSource::Revert,
-                None,
+                NewRevision {
+                    bot: &bot,
+                    file: &revision.file,
+                    before: before.as_deref(),
+                    after: Some(&content),
+                    source: RevisionSource::Revert,
+                    run_id: None,
+                    author: "owner",
+                    rank: "owner",
+                    source_trust: "owner",
+                    suspect: &[],
+                    over_limit: if bot.memory_layout == 1 {
+                        content.chars().count() as i64 > bot.memory_char_limit
+                    } else {
+                        revision.over_limit
+                    },
+                    r#override: false,
+                    orphaned: false,
+                    consolidation_id: None,
+                    entity_id: revision.entity_id.as_deref(),
+                },
             )
             .await
         {
@@ -344,7 +475,25 @@ pub fn looks_like_secret(line: &str) -> bool {
         "glpat-",
         "AKIA",
     ];
+    let lower = line.to_ascii_lowercase();
+    let hash_context = ["commit", "sha", "hash"]
+        .iter()
+        .any(|word| lower.contains(word));
     line.split_whitespace().any(|token| {
+        let canonical_uuid = token.len() == 36
+            && token.bytes().enumerate().all(|(i, b)| {
+                if [8, 13, 18, 23].contains(&i) {
+                    b == b'-'
+                } else {
+                    b.is_ascii_hexdigit()
+                }
+            });
+        let contextual_hash = hash_context
+            && [40, 64].contains(&token.len())
+            && token.bytes().all(|b| b.is_ascii_hexdigit());
+        if canonical_uuid || contextual_hash {
+            return false;
+        }
         token == "-----BEGIN"
             || (token.chars().count() >= 20
                 && PREFIXES.iter().any(|prefix| token.starts_with(prefix)))
@@ -389,7 +538,7 @@ pub fn run_audit_events(
         events.push(AuditEvent {
             detail: Some(
                 serde_json::json!({ "kronbot_id": kronbot_id, "run_id": run_id,
-                "revision_id": revision.id, "over_budget": revision.over_budget }),
+                "revision_id": revision.id, "over_budget": revision.over_limit }),
             ),
             ..event.clone()
         });
@@ -406,6 +555,20 @@ pub fn run_audit_events(
 mod tests {
     use super::*;
     use crate::kronbot::NewKronbot;
+
+    type SnapshotWriteHook = Box<dyn FnOnce(&Path)>;
+    std::thread_local! {
+        static SNAPSHOT_WRITE_HOOK: std::cell::RefCell<Option<SnapshotWriteHook>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    // record_revision calls this before its first await, on the fixture's thread.
+    pub(super) fn before_snapshot_write(path: &Path) {
+        let hook = SNAPSHOT_WRITE_HOOK.with(|slot| slot.borrow_mut().take());
+        if let Some(hook) = hook {
+            hook(path);
+        }
+    }
     async fn setup() -> (tempfile::TempDir, Dirs, Repo, Kronbot) {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -439,6 +602,207 @@ mod tests {
             .unwrap();
         (tmp, dirs, repo, bot)
     }
+    #[test]
+    fn uuid_and_commit_hash_are_not_secrets() {
+        let uuid = "019ad60f-4c21-7abc-8def-0123456789ab";
+        let sha = "8cd75659877bba3c60699aa30599276cfe17406d";
+        let sha256 = format!("{sha}{}", "ab12".repeat(6));
+        for line in [
+            uuid.to_owned(),
+            uuid.to_uppercase(),
+            format!("commit {sha}"),
+            format!("SHA {sha256}"),
+            format!("HASH {sha}"),
+        ] {
+            assert!(!looks_like_secret(&line), "{line}");
+        }
+        for line in [
+            sha.to_owned(),
+            sha256.clone(),
+            uuid.replace('-', ""),
+            format!("{uuid}extra"),
+            format!("commit ghp_{sha}"),
+            format!("hash {sha256}z"),
+            format!("commit sk-{}", "a1".repeat(20)),
+        ] {
+            assert!(looks_like_secret(&line), "{line}");
+        }
+    }
+
+    #[tokio::test]
+    async fn layout1_revision_roundtrip_unchanged() {
+        let (_tmp, d, r, b) = setup().await;
+        let original = "# Memory\r\n\r\nCafé 🦀\nno final newline";
+        r.write_memory_manual(&d, &b.id, original).await.unwrap();
+        let rev = r
+            .write_memory_manual(&d, &b.id, "changed\n")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(rev.file, "MEMORY.md");
+        assert_eq!(
+            std::fs::read(&rev.snapshot_path).unwrap(),
+            original.as_bytes()
+        );
+        let reverted = r.revert_memory(&d, &rev.id).await.unwrap();
+        assert_eq!(reverted.file, "MEMORY.md");
+        assert_eq!(
+            read_memory(&d, &b.id).unwrap().as_bytes(),
+            original.as_bytes()
+        );
+        let stored = serde_json::to_value(r.get_memory_revision(&rev.id).await.unwrap()).unwrap();
+        assert_eq!(stored["scope"], "bot");
+        assert_eq!(stored["author"], "owner");
+        assert_eq!(stored["rank"], "owner");
+        assert_eq!(stored["source_trust"], "owner");
+        assert_eq!(stored["over_limit"], false);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn snapshot_and_agent_md_written_with_safe_write() {
+        let (tmp, d, r, b) = setup().await;
+        let outside = tmp.path().join("outside.txt");
+        std::fs::write(&outside, "untouched").unwrap();
+        let planted_path = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let observed_path = planted_path.clone();
+        let symlink_target = outside.clone();
+        SNAPSHOT_WRITE_HOOK.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |path| {
+                std::os::unix::fs::symlink(&symlink_target, path).unwrap();
+                *observed_path.borrow_mut() = Some(path.to_path_buf());
+            }));
+        });
+        let before = "snapshot before text\r\n🦀";
+        let revision = r
+            .record_revision(
+                &d,
+                NewRevision {
+                    bot: &b,
+                    file: "MEMORY.md",
+                    before: Some(before),
+                    after: Some("after"),
+                    source: RevisionSource::Manual,
+                    run_id: None,
+                    author: "owner",
+                    rank: "owner",
+                    source_trust: "owner",
+                    suspect: &[],
+                    over_limit: false,
+                    r#override: false,
+                    orphaned: false,
+                    consolidation_id: None,
+                    entity_id: None,
+                },
+            )
+            .await
+            .unwrap();
+        let snapshot_path = planted_path
+            .borrow()
+            .clone()
+            .expect("snapshot hook must run");
+        assert_eq!(Path::new(&revision.snapshot_path), snapshot_path);
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "untouched");
+        assert!(!std::fs::symlink_metadata(&snapshot_path)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read(&snapshot_path).unwrap(), before.as_bytes());
+        let agent_path = d.kronbot_agent_path(&b.id);
+        std::fs::remove_file(&agent_path).unwrap();
+        std::os::unix::fs::symlink(&outside, &agent_path).unwrap();
+        crate::kronbot::agent::write_agent_file(&d, &b).unwrap();
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "untouched");
+        assert!(!std::fs::symlink_metadata(&agent_path)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
+
+    #[tokio::test]
+    async fn any_file_revision_metadata_roundtrips_and_reverts() {
+        let (_tmp, d, r, b) = setup().await;
+        let file = "projects/café.md";
+        let path = d.kronbot_memory_dir(&b.id).join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "after").unwrap();
+        let suspect = vec!["override".to_owned(), "new-host".to_owned()];
+        for source in [
+            RevisionSource::Consolidation,
+            RevisionSource::Migration,
+            RevisionSource::ManualExternal,
+            RevisionSource::Chat,
+            RevisionSource::Task,
+            RevisionSource::TestRevert,
+        ] {
+            let revision = r
+                .record_revision(
+                    &d,
+                    NewRevision {
+                        bot: &b,
+                        file,
+                        before: Some("before\r\n🦀"),
+                        after: Some("after"),
+                        source,
+                        run_id: None,
+                        author: "sleep",
+                        rank: "owner",
+                        source_trust: "external",
+                        suspect: &suspect,
+                        over_limit: true,
+                        r#override: true,
+                        orphaned: true,
+                        consolidation_id: Some("sleep-id"),
+                        entity_id: Some("prj-cafe-ab12"),
+                    },
+                )
+                .await
+                .unwrap();
+            let stored = r.get_memory_revision(&revision.id).await.unwrap();
+            assert_eq!(
+                serde_json::to_value(&stored).unwrap(),
+                serde_json::to_value(&revision).unwrap()
+            );
+            assert_eq!(stored.source, source);
+            assert_eq!(stored.scope, "bot");
+            assert_eq!(stored.suspect, suspect);
+            assert_eq!(stored.trust_cleared_at, None);
+            assert_eq!(stored.purged_at, None);
+            assert!(stored.over_limit && stored.r#override && stored.orphaned);
+            assert_eq!(stored.consolidation_id.as_deref(), Some("sleep-id"));
+            assert_eq!(stored.entity_id.as_deref(), Some("prj-cafe-ab12"));
+            r.revert_memory(&d, &revision.id).await.unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "before\r\n🦀");
+        }
+        for file in ["../outside.md", "/tmp/outside.md", "", "a/../../outside.md"] {
+            assert!(
+                r.record_revision(
+                    &d,
+                    NewRevision {
+                        bot: &b,
+                        file,
+                        before: None,
+                        after: None,
+                        source: RevisionSource::Run,
+                        run_id: None,
+                        author: "bot",
+                        rank: "bot",
+                        source_trust: "exposed",
+                        suspect: &[],
+                        over_limit: false,
+                        r#override: false,
+                        orphaned: false,
+                        consolidation_id: None,
+                        entity_id: None,
+                    }
+                )
+                .await
+                .is_err(),
+                "{file}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn unchanged_memory_records_nothing() {
         let (_tmp, d, r, b) = setup().await;
@@ -504,7 +868,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(rev.over_budget);
+        assert!(rev.over_limit);
         assert_eq!(
             std::fs::read_to_string(d.kronbot_memory_dir(&b.id).join("MEMORY.md")).unwrap(),
             content

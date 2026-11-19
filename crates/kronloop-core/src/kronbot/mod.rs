@@ -2,6 +2,7 @@ pub mod agent;
 pub mod invocation;
 pub mod memory;
 mod repo;
+pub use repo::IdentityRevision;
 
 fn default_memory_layout() -> i64 {
     1
