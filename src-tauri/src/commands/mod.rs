@@ -6,3 +6,10 @@ pub mod secrets;
 pub mod system;
 
 pub mod kronbots;
+pub mod memory;
+
+/// The owner-side memory steps `kronloopctl memory` runs, compiled in here
+/// too so the CLI and the desktop cannot drift.
+#[path = "../../../crates/kronloopctl/src/memory_ops.rs"]
+#[allow(dead_code)]
+pub(crate) mod memory_ops;

@@ -1,6 +1,7 @@
 mod cli;
 mod commands;
 mod exit;
+mod memory_ops;
 mod runtime;
 
 use clap::Parser;

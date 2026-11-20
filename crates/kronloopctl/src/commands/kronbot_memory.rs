@@ -2,6 +2,14 @@ use crate::{cli::KronbotMemory, runtime::Runtime};
 
 pub async fn run(rt: &Runtime, args: KronbotMemory, json: bool) -> anyhow::Result<()> {
     let bot = rt.repo.get_kronbot(&args.slug).await?;
+    if bot.memory_layout == 2 {
+        // Layout 2 never goes through the MEMORY.md paths (they would recreate it).
+        println!(
+            "{} uses layout 2 memory: see `kronloopctl memory show --bot {}` (and `kronloopctl memory --help`)",
+            bot.slug, bot.slug
+        );
+        return Ok(());
+    }
     if let Some(id) = args.revert {
         let target = rt.repo.get_memory_revision(&id).await?;
         if target.kronbot_id != bot.id {

@@ -52,6 +52,8 @@ pub async fn run(rt: &Runtime, args: JobAdd, json: bool) -> anyhow::Result<()> {
         job = set_run_once_hook(&rt.repo, &rt.dirs, &job.id, &rt.kronloopctl_path).await?;
     }
 
+    super::memory_common::warn_collisions(rt, &job.id).await;
+
     job_events::emit_job_create(&*rt.audit_sink, &job.id, &job.name, &rt.ctx);
 
     if json {
