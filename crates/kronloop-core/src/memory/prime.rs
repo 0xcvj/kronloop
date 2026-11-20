@@ -5,7 +5,7 @@ use super::entity::split_sections;
 use super::frontmatter::Frontmatter;
 use super::index::{is_valid_id, read_knowledge, Entity};
 use super::limits::limit;
-use super::loader::file_copy;
+use super::loader::{file_copy, fresh_nonce, Marks};
 use super::{Kind, Status};
 use crate::db::Repo;
 use crate::errors::{CoreError, CoreResult};
@@ -172,6 +172,21 @@ impl Repo {
         task_text: &str,
         cap: usize,
     ) -> CoreResult<Vec<Primed>> {
+        let marks = Marks::new(&fresh_nonce());
+        self.prime_with_marks(dirs, bot, job, task_text, cap, &marks)
+            .await
+    }
+
+    /// [`Repo::prime`] with the wrapper markers of one built context.
+    pub(crate) async fn prime_with_marks(
+        &self,
+        dirs: &Dirs,
+        bot: &Kronbot,
+        job: Option<&Job>,
+        task_text: &str,
+        cap: usize,
+        marks: &Marks,
+    ) -> CoreResult<Vec<Primed>> {
         let entities: BTreeMap<String, Entity> = self
             .list_entities(&bot.id, None, false)
             .await?
@@ -295,8 +310,16 @@ impl Repo {
                 continue;
             }
             let file_limit = limit(p.kind).chars;
-            let whole = file_copy(&p.fm, &p.body, file_limit, usize::MAX);
-            let short = || file_copy(&p.fm, &short_body(&p.fm, &p.body), file_limit, usize::MAX);
+            let whole = file_copy(marks, &p.fm, &p.body, file_limit, usize::MAX);
+            let short = || {
+                file_copy(
+                    marks,
+                    &p.fm,
+                    &short_body(&p.fm, &p.body),
+                    file_limit,
+                    usize::MAX,
+                )
+            };
             let text = if used + whole.chars().count() <= cap {
                 whole
             } else {
