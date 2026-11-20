@@ -4,12 +4,16 @@
 
 pub mod entity;
 pub mod frontmatter;
+pub mod fts;
+pub mod index;
 pub mod limits;
+pub mod links;
 pub mod notes;
 pub mod owner;
 pub mod proposals;
 pub mod shape;
 pub mod trust;
+pub mod usage;
 
 use crate::errors::{CoreError, CoreResult};
 use serde::{Deserialize, Serialize};
