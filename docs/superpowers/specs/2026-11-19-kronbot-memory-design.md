@@ -1931,7 +1931,9 @@ Replaces "copy everything" (`main.rs:226-231`, `spawn.rs:26-36`) for `env_mode =
 | Proxy variables: `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | `SSH_AUTH_SOCK`, `GPG_AGENT_INFO` |
 | The sign-in variables of the one runtime in use (for example `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CONFIG_DIR`; `OPENAI_API_KEY`, `CODEX_HOME`; `GEMINI_API_KEY`) | The sign-in variables of the other runtimes |
 | The job's own `env` and the secrets it lists (as today, audited) | Every other variable of the host |
-| `KRONLOOP_RUN_ID`, `KRONLOOP_MEMORY_SESSION`, `KRONLOOP_RUN_TRIGGER` | `KRONLOOP_DATA_DIR` overrides from the host |
+| `KRONLOOP_RUN_ID`, `KRONLOOP_MEMORY_SESSION`, `KRONLOOP_RUN_TRIGGER`; `KRONLOOP_DATA_DIR` when the runner itself has it set | |
+
+`KRONLOOP_DATA_DIR` is passed through (Task 11, 2026-11-20): it is a path, not a secret, and without it an in-run `kronloopctl` call would reach the default data dir instead of the runner's (wrong under a preview's or a test's own data dir).
 
 Clean mode also sets `DBUS_SESSION_BUS_ADDRESS=disabled:`, because D-Bus clients otherwise fall back to `$XDG_RUNTIME_DIR/bus` and reach the session bus anyway.
 

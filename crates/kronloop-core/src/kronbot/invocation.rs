@@ -11,6 +11,15 @@ pub struct Invocation {
     pub args: Vec<String>,
     pub secret_keys: Vec<String>,
     pub cwd: Option<String>,
+    /// Layout 2: text written to the CLI's stdin (Codex: the whole prompt;
+    /// Gemini: identity and memory). `None`: stdin as before.
+    pub stdin: Option<String>,
+    /// The runtime itself cannot write memory this run (Codex `-s read-only`,
+    /// Gemini `--approval-mode plan`). Layout 2 only.
+    pub memory_read_only: bool,
+    /// `--strict-mcp-config` and `--setting-sources ""` were added (Claude,
+    /// layout 2, a run that qualifies for `clean`).
+    pub pinned_settings: bool,
 }
 
 /// Only a missing or soft-deleted Kronbot permits plain-job fallback.
@@ -35,6 +44,14 @@ pub fn effective_runtime(job: &Job, kronbot: Option<&Kronbot>) -> RuntimeSpec {
 }
 
 pub fn compose_prompt(bot: &Kronbot, contract: Option<&str>, task: &str) -> String {
+    let mut prompt = compose_identity(bot, contract);
+    prompt.push_str("\n\n---\n\n# Task\n");
+    prompt.push_str(task);
+    prompt
+}
+
+/// [`compose_prompt`] without the task part: identity, then `contract`.
+pub fn compose_identity(bot: &Kronbot, contract: Option<&str>) -> String {
     let role = if bot.role.is_empty() {
         String::new()
     } else {
@@ -48,8 +65,6 @@ pub fn compose_prompt(bot: &Kronbot, contract: Option<&str>, task: &str) -> Stri
         prompt.push_str("\n\n");
         prompt.push_str(contract);
     }
-    prompt.push_str("\n\n---\n\n# Task\n");
-    prompt.push_str(task);
     prompt
 }
 
@@ -149,6 +164,9 @@ pub fn build_invocation(
             args,
             secret_keys,
             cwd: job.cwd.clone(),
+            stdin: None,
+            memory_read_only: false,
+            pinned_settings: false,
         };
     }
     if let Some(bot) = kronbot {
@@ -196,6 +214,272 @@ pub fn build_invocation(
         args,
         secret_keys,
         cwd: job.cwd.clone(),
+        stdin: None,
+        memory_read_only: false,
+        pinned_settings: false,
+    }
+}
+
+/// What a layout 2 run hands its CLI. The memory block (`context_text`) is
+/// already written to `context_file` (`run/<id>/context.md`).
+pub struct Layout2Input<'a> {
+    pub job: &'a Job,
+    pub task: String,
+    pub bot: &'a Kronbot,
+    pub memory_dir: &'a Path,
+    pub context_file: &'a Path,
+    pub context_text: &'a str,
+    /// The run qualifies for `clean` and pinning is on: Claude gets
+    /// `--strict-mcp-config --setting-sources ""` and path-scoped file tools.
+    pub pin_settings: bool,
+    /// `memory.claude_block_via = file` (default): `--append-system-prompt-file`;
+    /// otherwise the text goes in `--append-system-prompt`.
+    pub claude_block_via_file: bool,
+}
+
+/// The tool allowlist of a layout 2 run: the job's own list, else the bot's.
+pub fn layout2_tools<'a>(job: &'a Job, bot: &'a Kronbot) -> Option<&'a Vec<String>> {
+    job.allowed_tools.as_ref().or(bot.default_tools.as_ref())
+}
+
+/// The runtime cannot write memory this run: a Claude tool allowlist on
+/// Codex or Gemini fails closed to read-only (`-s read-only`, `plan`),
+/// unless the job asked for skip-permissions.
+pub fn forced_read_only(job: &Job, bot: &Kronbot) -> bool {
+    effective_runtime(job, Some(bot)).kind != RuntimeKind::Claude
+        && layout2_tools(job, bot).is_some()
+        && !job.dangerously_skip_permissions
+}
+
+/// A path written into a Claude permission rule as `//<abs path>/**`. Only
+/// absolute, plain paths qualify: no `.` / `..` components and nothing
+/// that a rule list or a glob could read differently (spaces, commas,
+/// quotes, glob or escape characters, parentheses). `None`: not expressible.
+fn rule_path(path: &Path) -> Option<String> {
+    use std::path::Component;
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return None;
+    }
+    let text = path.to_str()?;
+    let plain = text
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '+' | '@' | '=' | ':'));
+    if !plain {
+        return None;
+    }
+    let text = text.trim_end_matches('/');
+    if text.is_empty() {
+        return None;
+    }
+    // `/home/x` → `//home/x/**`: Claude Code's absolute-path form.
+    Some(format!("/{text}/**"))
+}
+
+/// The `--allowed-tools` entries of a pinned (`clean`) Claude run: the bare
+/// file tools are replaced by rules scoped to the bot's own folders, so the
+/// CLI refuses a path outside them. Read side (`Read` rules also govern
+/// `Glob`/`Grep`/`LS`): `Read(//<bot_dir>/**)`. Write side (`Edit` rules
+/// govern `Write`/`MultiEdit`/`NotebookEdit`): `Edit(//<memory_dir>/**)`,
+/// `Edit(//<run_dir>/**)`, plus `Edit(//<cwd>/**)` when the cwd is inside
+/// the bot dir, is not the bot dir itself and is not under
+/// `memory-snapshots/`. Non-file tools stay bare. `None` when a tool is not
+/// a clean tool ([`crate::memory::trust::clean_tool`]) or a needed path
+/// cannot be written safely as a rule: the run is then not pinned.
+pub fn scoped_file_tools(
+    tools: &[String],
+    bot_dir: &Path,
+    memory_dir: &Path,
+    run_dir: &Path,
+    cwd: Option<&Path>,
+) -> Option<Vec<String>> {
+    use crate::memory::trust::{clean_tool, CleanTool};
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |rule: String| {
+        if !out.contains(&rule) {
+            out.push(rule);
+        }
+    };
+    for tool in tools {
+        match clean_tool(tool)? {
+            CleanTool::ReadFile => push(format!("Read({})", rule_path(bot_dir)?)),
+            CleanTool::WriteFile => {
+                push(format!("Edit({})", rule_path(memory_dir)?));
+                push(format!("Edit({})", rule_path(run_dir)?));
+                if let Some(cwd) = cwd {
+                    let own = cwd.starts_with(bot_dir)
+                        && cwd != bot_dir
+                        && !cwd.starts_with(bot_dir.join("memory-snapshots"));
+                    if own {
+                        push(format!("Edit({})", rule_path(cwd)?));
+                    }
+                }
+            }
+            CleanTool::Other => push(tool.trim().to_string()),
+        }
+    }
+    Some(out)
+}
+
+/// Layout 2 (spec §5.1): the memory block travels by file (Claude) or stdin
+/// (Codex, Gemini), never in the arguments. Plain jobs and layout 1 bots
+/// use [`build_invocation`].
+pub fn build_invocation_layout2(input: Layout2Input<'_>) -> Invocation {
+    let Layout2Input {
+        job,
+        task,
+        bot,
+        memory_dir,
+        context_file,
+        context_text,
+        pin_settings,
+        claude_block_via_file,
+    } = input;
+    let spec = effective_runtime(job, Some(bot));
+    let bot_model = (effective_runtime_for_bot(bot) == spec.kind)
+        .then_some(bot.default_model.as_ref())
+        .flatten();
+    let model = job.model.as_ref().or(bot_model);
+    let tools = layout2_tools(job, bot);
+    let ignored_tools = tools.is_some() && spec.kind != RuntimeKind::Claude;
+    let mut secret_keys: Vec<String> = Vec::new();
+    for key in job.secret_keys.iter().chain(&bot.default_secret_keys) {
+        if !secret_keys.contains(key) {
+            secret_keys.push(key.clone());
+        }
+    }
+    let memory_dir_arg = memory_dir.to_string_lossy().into_owned();
+    let mut args: Vec<String> = Vec::new();
+    if spec.kind != RuntimeKind::Claude {
+        if spec.kind == RuntimeKind::Codex {
+            args.extend(["exec".into(), "--skip-git-repo-check".into()]);
+        }
+        if let Some(model) = model {
+            args.extend(["-m".into(), model.clone()]);
+        }
+        let read_only = ignored_tools && !job.dangerously_skip_permissions;
+        let stdin = if spec.kind == RuntimeKind::Codex {
+            if let Some(profile) = &spec.codex_profile {
+                args.extend(["--profile".into(), profile.clone()]);
+            }
+            if let Some(provider) = spec.local_provider {
+                args.extend([
+                    "--oss".into(),
+                    "--local-provider".into(),
+                    match provider {
+                        LocalProvider::Ollama => "ollama",
+                        LocalProvider::Lmstudio => "lmstudio",
+                    }
+                    .into(),
+                ]);
+            }
+            if job.dangerously_skip_permissions {
+                args.push("--dangerously-bypass-approvals-and-sandbox".into());
+            } else if read_only {
+                args.extend(["-s".into(), "read-only".into()]);
+            } else {
+                args.extend(["-s".into(), "workspace-write".into()]);
+            }
+            args.extend(["--add-dir".into(), memory_dir_arg]);
+            // No prompt argument: `codex exec` reads the prompt from stdin.
+            compose_prompt(bot, Some(context_text), &task)
+        } else {
+            if job.dangerously_skip_permissions {
+                args.push("--yolo".into());
+            } else if read_only {
+                args.extend(["--approval-mode".into(), "plan".into()]);
+            } else {
+                args.extend(["--approval-mode".into(), "auto_edit".into()]);
+            }
+            args.extend(["--include-directories".into(), memory_dir_arg]);
+            // The task is appended to what Gemini reads on stdin.
+            args.push(format!("--prompt={task}"));
+            compose_identity(bot, Some(context_text))
+        };
+        return Invocation {
+            program: spec.kind.binary(),
+            runtime: spec.kind,
+            ignored_tools,
+            args,
+            secret_keys,
+            cwd: job.cwd.clone(),
+            stdin: Some(stdin),
+            memory_read_only: read_only,
+            pinned_settings: false,
+        };
+    }
+    let mut agent_bot = bot.clone();
+    if effective_runtime_for_bot(bot) != spec.kind {
+        agent_bot.default_model = None;
+    }
+    args.extend([
+        "--agents".into(),
+        agents_json(&agent_bot).to_string(),
+        "--agent".into(),
+        bot.slug.clone(),
+        "--add-dir".into(),
+        memory_dir_arg,
+    ]);
+    if claude_block_via_file {
+        args.extend([
+            "--append-system-prompt-file".into(),
+            context_file.to_string_lossy().into_owned(),
+        ]);
+    } else {
+        args.extend(["--append-system-prompt".into(), context_text.to_string()]);
+    }
+    // The scoped rules decide the pin: a path that cannot be written as a
+    // rule leaves the run unpinned (and so not `clean`).
+    let scoped = match (
+        pin_settings,
+        tools,
+        memory_dir.parent(),
+        context_file.parent(),
+    ) {
+        (true, Some(tools), Some(bot_dir), Some(run_dir)) => scoped_file_tools(
+            tools,
+            bot_dir,
+            memory_dir,
+            run_dir,
+            job.cwd.as_deref().map(Path::new),
+        ),
+        _ => None,
+    };
+    let pinned = scoped.is_some() && !job.dangerously_skip_permissions;
+    if pinned {
+        args.extend([
+            "--strict-mcp-config".into(),
+            "--setting-sources".into(),
+            String::new(),
+        ]);
+    }
+    if let Some(model) = model {
+        args.extend(["--model".into(), model.clone()]);
+    }
+    match (&scoped, tools) {
+        (Some(rules), _) if pinned => {
+            args.extend(["--allowed-tools".into(), rules.join(",")]);
+        }
+        (_, Some(tools)) => args.extend(["--allowed-tools".into(), tools.join(",")]),
+        _ => {}
+    }
+    if job.dangerously_skip_permissions {
+        args.push("--dangerously-skip-permissions".into());
+    }
+    args.extend(["-p".into(), task]);
+    Invocation {
+        program: "claude",
+        runtime: spec.kind,
+        ignored_tools,
+        args,
+        secret_keys,
+        cwd: job.cwd.clone(),
+        stdin: None,
+        memory_read_only: false,
+        pinned_settings: pinned,
     }
 }
 
@@ -602,5 +886,304 @@ mod tests {
         assert!(a
             .iter()
             .any(|x| x == "--dangerously-bypass-approvals-and-sandbox"));
+    }
+
+    // ---- Layout 2 (Task 11) ----
+    const BOT_DIR: &str = "/data/kronbots/b";
+    const MEM: &str = "/data/kronbots/b/memory";
+    const CTX: &str = "/data/kronbots/b/run/r1/context.md";
+
+    fn l2_job() -> Job {
+        let mut j = job();
+        j.allowed_tools = Some(vec!["Read".into(), "Edit".into(), "TodoWrite".into()]);
+        j.dangerously_skip_permissions = false;
+        j.cwd = Some(format!("{BOT_DIR}/work"));
+        j
+    }
+
+    fn l2<'a>(j: &'a Job, b: &'a Kronbot, text: &'a str, pin: bool, file: bool) -> Invocation {
+        build_invocation_layout2(Layout2Input {
+            job: j,
+            task: "Do the round".into(),
+            bot: b,
+            memory_dir: Path::new(MEM),
+            context_file: Path::new(CTX),
+            context_text: text,
+            pin_settings: pin,
+            claude_block_via_file: file,
+        })
+    }
+
+    #[test]
+    fn layout2_claude_args_golden() {
+        let b = bot();
+        let j = l2_job();
+        let agents = super::super::agent::agents_json(&b).to_string();
+        let pinned = l2(&j, &b, "MEMORY BLOCK", true, true);
+        assert_eq!(
+            pinned.args,
+            vec![
+                "--agents".to_string(),
+                agents.clone(),
+                "--agent".into(),
+                "writer".into(),
+                "--add-dir".into(),
+                MEM.into(),
+                "--append-system-prompt-file".into(),
+                CTX.into(),
+                "--strict-mcp-config".into(),
+                "--setting-sources".into(),
+                "".into(),
+                "--model".into(),
+                "sonnet".into(),
+                "--allowed-tools".into(),
+                "Read(//data/kronbots/b/**),Edit(//data/kronbots/b/memory/**),Edit(//data/kronbots/b/run/r1/**),Edit(//data/kronbots/b/work/**),TodoWrite".into(),
+                "-p".into(),
+                "Do the round".into(),
+            ]
+        );
+        assert!(pinned.pinned_settings);
+        assert_eq!(pinned.stdin, None);
+        assert!(!pinned.memory_read_only);
+        let unpinned = l2(&j, &b, "MEMORY BLOCK", false, true);
+        assert_eq!(
+            unpinned.args,
+            vec![
+                "--agents".to_string(),
+                agents,
+                "--agent".into(),
+                "writer".into(),
+                "--add-dir".into(),
+                MEM.into(),
+                "--append-system-prompt-file".into(),
+                CTX.into(),
+                "--model".into(),
+                "sonnet".into(),
+                "--allowed-tools".into(),
+                "Read,Edit,TodoWrite".into(),
+                "-p".into(),
+                "Do the round".into(),
+            ]
+        );
+        assert!(!unpinned.pinned_settings);
+        assert_eq!(unpinned.secret_keys, ["A", "B", "C"]);
+    }
+
+    #[test]
+    fn layout2_claude_arg_fallback() {
+        let b = bot();
+        let j = l2_job();
+        let i = l2(&j, &b, "MEMORY BLOCK", false, false);
+        assert!(i
+            .args
+            .windows(2)
+            .any(|w| w == ["--append-system-prompt", "MEMORY BLOCK"]));
+        assert!(!i.args.iter().any(|a| a == "--append-system-prompt-file"));
+        let file = l2(&j, &b, "MEMORY BLOCK", false, true);
+        let pos = |args: &[String], flag: &str| args.iter().position(|a| a == flag).unwrap();
+        assert_eq!(
+            pos(&i.args, "--append-system-prompt"),
+            pos(&file.args, "--append-system-prompt-file")
+        );
+    }
+
+    #[test]
+    fn layout2_codex_prompt_on_stdin_not_in_args() {
+        let b = bot();
+        let mut j = runtime_job(RuntimeKind::Codex);
+        j.model = Some("gpt-6.1-sol".into());
+        let mut b2 = b.clone();
+        b2.default_tools = None;
+        let i = l2(&j, &b2, "MEMORY BLOCK", true, true);
+        assert_eq!(i.program, "codex");
+        assert_eq!(
+            i.args,
+            [
+                "exec",
+                "--skip-git-repo-check",
+                "-m",
+                "gpt-6.1-sol",
+                "-s",
+                "workspace-write",
+                "--add-dir",
+                MEM
+            ]
+        );
+        assert_eq!(
+            i.stdin.as_deref(),
+            Some(compose_prompt(&b2, Some("MEMORY BLOCK"), "Do the round").as_str())
+        );
+        assert!(!i.pinned_settings, "Codex is never pinned");
+        assert!(!i.memory_read_only);
+        // A tool allowlist forces Codex read-only, and says so.
+        let i = l2(&j, &b, "MEMORY BLOCK", false, true);
+        assert!(i.args.windows(2).any(|w| w == ["-s", "read-only"]));
+        assert!(i.memory_read_only && i.ignored_tools);
+        assert!(forced_read_only(&j, &b));
+    }
+
+    #[test]
+    fn layout2_gemini_stdin_and_prompt_flag() {
+        let mut b = bot();
+        b.default_tools = None;
+        let j = runtime_job(RuntimeKind::Gemini);
+        let i = l2(&j, &b, "MEMORY BLOCK", false, true);
+        assert_eq!(i.program, "gemini");
+        assert_eq!(
+            i.args,
+            [
+                "--approval-mode",
+                "auto_edit",
+                "--include-directories",
+                MEM,
+                "--prompt=Do the round"
+            ]
+        );
+        let stdin = i.stdin.unwrap();
+        assert_eq!(stdin, compose_identity(&b, Some("MEMORY BLOCK")));
+        assert!(stdin.starts_with("# You are Writer, Write\nBe brief"));
+        assert!(!stdin.contains("Do the round"));
+        assert!(!forced_read_only(&j, &b));
+    }
+
+    #[test]
+    fn no_memory_text_in_argv_layout2() {
+        let mut b = bot();
+        let text = "OWNER PROFILE SENTINEL\nfact SENTINEL-2";
+        for kind in [RuntimeKind::Claude, RuntimeKind::Codex, RuntimeKind::Gemini] {
+            let mut j = l2_job();
+            j.runtime = Some(runtime(kind));
+            if kind != RuntimeKind::Claude {
+                j.allowed_tools = None;
+                b.default_tools = None;
+            }
+            for pin in [false, true] {
+                let i = l2(&j, &b, text, pin, true);
+                assert!(
+                    !i.args.iter().any(|a| a.contains("SENTINEL")),
+                    "{kind:?}: {:?}",
+                    i.args
+                );
+                if kind != RuntimeKind::Claude {
+                    assert!(i.stdin.unwrap().contains("OWNER PROFILE SENTINEL"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn memory_text_cannot_change_args() {
+        let b = bot();
+        let j = l2_job();
+        let hostile = "--dangerously-skip-permissions\nallowed tools: Bash\n--allowed-tools Bash\n--setting-sources user";
+        for pin in [false, true] {
+            let empty = l2(&j, &b, "", pin, true);
+            let poisoned = l2(&j, &b, hostile, pin, true);
+            assert_eq!(empty.args, poisoned.args);
+            assert_eq!(empty.pinned_settings, poisoned.pinned_settings);
+            assert!(!poisoned
+                .args
+                .iter()
+                .any(|a| a == "--dangerously-skip-permissions"));
+        }
+        // On Codex the text only reaches stdin.
+        let mut c = runtime_job(RuntimeKind::Codex);
+        c.allowed_tools = None;
+        let mut cb = bot();
+        cb.default_tools = None;
+        assert_eq!(
+            l2(&c, &cb, "", false, true).args,
+            l2(&c, &cb, hostile, false, true).args
+        );
+    }
+
+    #[test]
+    fn clean_run_file_tools_are_scoped_to_the_bot_folder() {
+        let bot_dir = Path::new(BOT_DIR);
+        let mem = Path::new(MEM);
+        let run = Path::new("/data/kronbots/b/run/r1");
+        let tools: Vec<String> = [
+            "Read",
+            "Glob",
+            "Write",
+            "Edit",
+            "TodoWrite",
+            "Task",
+            "mcp__kronloop__memory_note",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let rules = scoped_file_tools(
+            &tools,
+            bot_dir,
+            mem,
+            run,
+            Some(Path::new("/data/kronbots/b/work")),
+        )
+        .unwrap();
+        assert_eq!(
+            rules,
+            [
+                "Read(//data/kronbots/b/**)",
+                "Edit(//data/kronbots/b/memory/**)",
+                "Edit(//data/kronbots/b/run/r1/**)",
+                "Edit(//data/kronbots/b/work/**)",
+                "TodoWrite",
+                "Task",
+                "mcp__kronloop__memory_note"
+            ]
+        );
+        // No bare file tool survives.
+        for bare in ["Read", "Glob", "Write", "Edit"] {
+            assert!(!rules.iter().any(|r| r == bare));
+        }
+        // cwd = bot dir, or under memory-snapshots: no cwd rule.
+        for cwd in [BOT_DIR, "/data/kronbots/b/memory-snapshots/x", "/elsewhere"] {
+            let r = scoped_file_tools(&tools, bot_dir, mem, run, Some(Path::new(cwd))).unwrap();
+            assert_eq!(
+                r.iter().filter(|x| x.starts_with("Edit(")).count(),
+                2,
+                "{cwd}"
+            );
+        }
+        // A tool outside the clean list, or a path a rule cannot hold: no pin.
+        assert!(scoped_file_tools(&["Bash".to_string()], bot_dir, mem, run, None).is_none());
+        for odd in [
+            "/data dir/kronbots/b",
+            "/data/k*/b",
+            "/data/a,b",
+            "/data/(x)",
+            "relative/b",
+            "/data/../b",
+        ] {
+            let d = Path::new(odd);
+            assert!(
+                scoped_file_tools(&tools, d, &d.join("memory"), &d.join("run/r1"), None).is_none(),
+                "{odd}"
+            );
+        }
+        // Dutch diacritics are plain letters.
+        let d = Path::new("/home/jaçe/kronbots/b");
+        assert!(scoped_file_tools(&tools, d, &d.join("memory"), &d.join("run/r1"), None).is_some());
+        // A path that cannot be a rule leaves the run unpinned with today's list.
+        let mut j = l2_job();
+        j.cwd = Some("/data dir/kronbots/b/work".into());
+        let i = build_invocation_layout2(Layout2Input {
+            job: &j,
+            task: "t".into(),
+            bot: &bot(),
+            memory_dir: Path::new("/data dir/kronbots/b/memory"),
+            context_file: Path::new("/data dir/kronbots/b/run/r1/context.md"),
+            context_text: "",
+            pin_settings: true,
+            claude_block_via_file: true,
+        });
+        assert!(!i.pinned_settings);
+        assert!(!i.args.iter().any(|a| a == "--strict-mcp-config"));
+        assert!(i
+            .args
+            .windows(2)
+            .any(|w| w == ["--allowed-tools", "Read,Edit,TodoWrite"]));
     }
 }
