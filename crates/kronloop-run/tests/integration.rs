@@ -689,17 +689,23 @@ fn clean_job_child_sees_no_host_secret() {
             .lines()
             .any(|line| line.starts_with(&format!("{key}=")))
     };
-    for secret in [
-        "TELEGRAM_BOT_TOKEN",
-        "SSH_AUTH_SOCK",
-        "DBUS_SESSION_BUS_ADDRESS",
-        "OPENAI_API_KEY",
-    ] {
+    for secret in ["TELEGRAM_BOT_TOKEN", "SSH_AUTH_SOCK", "OPENAI_API_KEY"] {
         assert!(
             !has(secret),
             "{secret} leaked into clean child env:\n{dumped}"
         );
     }
+    // The host bus address is not visible; the child gets a dead address so
+    // D-Bus clients do not fall back to $XDG_RUNTIME_DIR/bus.
+    let dbus: Vec<&str> = dumped
+        .lines()
+        .filter(|line| line.starts_with("DBUS_SESSION_BUS_ADDRESS="))
+        .collect();
+    assert_eq!(
+        dbus,
+        ["DBUS_SESSION_BUS_ADDRESS=disabled:"],
+        "clean child must see only the disabled bus address:\n{dumped}"
+    );
     assert!(has("PATH"), "PATH missing:\n{dumped}");
     assert!(has("HOME"), "HOME missing:\n{dumped}");
     assert!(has("MY_JOB_VAR"), "job env missing:\n{dumped}");
