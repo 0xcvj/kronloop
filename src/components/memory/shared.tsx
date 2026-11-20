@@ -57,7 +57,7 @@ export function useMemoryAction(scope: RefObject<HTMLElement | null>, rowsKey = 
 export function MessageLine({ message, reduced, className = "" }: { message: ActionMessage | null; reduced: () => boolean; className?: string }) {
   const ref = useRef<HTMLParagraphElement>(null);
   useEffect(() => { if (message) lineIn(ref.current, reduced()); }, [message]);
-  if (!message) return null;
+  if (!message || !message.text) return null;
   return message.kind === "error"
     ? <p ref={ref} role="alert" className={`text-sm text-destructive ${className}`}>{message.text}</p>
     : <p ref={ref} role="status" className={`text-sm text-muted-foreground ${className}`}>{message.text}</p>;
