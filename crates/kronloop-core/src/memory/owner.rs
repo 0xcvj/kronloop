@@ -554,18 +554,18 @@ mod tests {
             .await
             .unwrap();
         let first = repo
-            .save_owner_profile(&dirs, "Prefers Dutch.\n", "gui")
+            .save_owner_profile(&dirs, "Prefers Dutch.", "gui")
             .await
             .unwrap();
         repo.add_note(proposal_note(
             &bot.id,
             NoteKind::OwnerProfileProposal,
-            "Prefers Dutch. Works four days a week.\n",
+            "Works four days a week.",
         ))
         .await
         .unwrap();
         // Nothing changes until approved.
-        assert_eq!(approved(&dirs), "Prefers Dutch.\n");
+        assert_eq!(approved(&dirs), "Prefers Dutch.");
         assert_eq!(
             repo.list_owner_profile_revisions(10).await.unwrap().len(),
             1
@@ -591,8 +591,9 @@ mod tests {
             revs[0].before_hash.as_deref(),
             Some(first.after_hash.as_str())
         );
-        assert_eq!(revs[0].before_text.as_deref(), Some("Prefers Dutch.\n"));
-        let text = "Prefers Dutch. Works four days a week.\n";
+        assert_eq!(revs[0].before_text.as_deref(), Some("Prefers Dutch."));
+        // Note-made: appended to the approved profile.
+        let text = "Prefers Dutch.\nWorks four days a week.";
         for b in [&bot, &other] {
             let report = repo.verify_pins(&dirs, b).await.unwrap();
             assert!(!report.owner_profile_restored);
@@ -756,5 +757,139 @@ mod tests {
                 .owner_profile_restored
         );
         assert_eq!(approved(&dirs), "v2\n");
+    }
+
+    #[tokio::test]
+    async fn note_made_identity_proposal_appends_and_keeps_existing_instructions() {
+        let (_tmp, dirs, repo, bot) = setup().await;
+        let long = "Review every pull request for security first.\n".repeat(30);
+        repo.update_kronbot(
+            &dirs,
+            &bot.id,
+            KronbotPatch {
+                instructions: Some(long.clone()),
+                ..Default::default()
+            },
+            "gui",
+        )
+        .await
+        .unwrap();
+        repo.add_note(proposal_note(
+            &bot.id,
+            NoteKind::IdentityProposal,
+            "Answer in Dutch.",
+        ))
+        .await
+        .unwrap();
+        let p = repo
+            .list_proposals(Some(&bot.id), Some(ProposalState::Proposed))
+            .await
+            .unwrap()
+            .remove(0);
+        assert_eq!(p.payload["mode"], "append");
+        let out = repo.approve_proposal(&dirs, &p.id, "owner").await.unwrap();
+        assert_eq!(out.state, ProposalState::Approved);
+        let row = repo.get_kronbot(&bot.id).await.unwrap();
+        assert_eq!(row.instructions, format!("{long}\n\nAnswer in Dutch."));
+        let revs = repo.list_identity_revisions(&bot.id).await.unwrap();
+        assert_eq!(revs[0].actor, "approval");
+
+        // Stored JSON without `mode` reads as replace.
+        let held = repo
+            .hold(
+                ProposalKind::Identity,
+                Some(&bot.id),
+                serde_json::json!({"instructions": "Only this."}),
+                std::collections::BTreeMap::from([(
+                    IDENTITY_BASE_KEY.to_string(),
+                    Some(identity_pin_basis(&row)),
+                )]),
+            )
+            .await
+            .unwrap();
+        repo.approve_proposal(&dirs, &held.id, "owner")
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.get_kronbot(&bot.id).await.unwrap().instructions,
+            "Only this."
+        );
+    }
+
+    #[tokio::test]
+    async fn note_made_owner_profile_proposal_appends() {
+        let (_tmp, dirs, repo, bot) = setup().await;
+        // No profile yet: just the text.
+        repo.add_note(proposal_note(
+            &bot.id,
+            NoteKind::OwnerProfileProposal,
+            "Likes tea.",
+        ))
+        .await
+        .unwrap();
+        let p = repo
+            .list_proposals(Some(&bot.id), Some(ProposalState::Proposed))
+            .await
+            .unwrap()
+            .remove(0);
+        assert_eq!(p.payload["mode"], "append");
+        repo.approve_proposal(&dirs, &p.id, "owner").await.unwrap();
+        assert_eq!(approved(&dirs), "Likes tea.");
+        // Then appended on a new line.
+        repo.add_note(proposal_note(
+            &bot.id,
+            NoteKind::OwnerProfileProposal,
+            "Hates email.",
+        ))
+        .await
+        .unwrap();
+        let p = repo
+            .list_proposals(Some(&bot.id), Some(ProposalState::Proposed))
+            .await
+            .unwrap()
+            .remove(0);
+        repo.approve_proposal(&dirs, &p.id, "owner").await.unwrap();
+        assert_eq!(approved(&dirs), "Likes tea.\nHates email.");
+        let revs = repo.list_owner_profile_revisions(10).await.unwrap();
+        assert_eq!(revs[0].after_text, "Likes tea.\nHates email.");
+        assert_eq!(revs[0].proposal_id.as_deref(), Some(p.id.as_str()));
+    }
+
+    #[tokio::test]
+    async fn owner_profile_append_over_1500_refused_stays_proposed() {
+        let (_tmp, dirs, repo, bot) = setup().await;
+        let full = "a".repeat(1_400);
+        repo.save_owner_profile(&dirs, &full, "gui").await.unwrap();
+        repo.add_note(proposal_note(
+            &bot.id,
+            NoteKind::OwnerProfileProposal,
+            &"b".repeat(100),
+        ))
+        .await
+        .unwrap();
+        let p = repo
+            .list_proposals(Some(&bot.id), Some(ProposalState::Proposed))
+            .await
+            .unwrap()
+            .remove(0);
+        let err = repo.approve_proposal(&dirs, &p.id, "owner").await;
+        match err {
+            Err(CoreError::Validation { message, .. }) => {
+                assert!(message.contains("1501"), "{message}");
+                assert!(message.contains("shorten"), "{message}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(approved(&dirs), full);
+        assert_eq!(
+            repo.list_owner_profile_revisions(10).await.unwrap().len(),
+            1
+        );
+        let still = repo
+            .list_proposals(Some(&bot.id), Some(ProposalState::Proposed))
+            .await
+            .unwrap();
+        assert_eq!(still.len(), 1);
+        assert_eq!(still[0].id, p.id);
     }
 }

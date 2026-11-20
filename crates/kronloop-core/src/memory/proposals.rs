@@ -139,7 +139,8 @@ pub struct FileChange {
     pub after: Option<String>,
 }
 
-/// The payload of an `Identity` proposal: the instructions the bot proposes.
+/// The payload of an `Identity` proposal: the instructions the bot proposes
+/// (appended or replacing, see `mode`).
 /// Base hash key `agent.md`: SHA-256 of `render_agent_md(bot)` when held
 /// (the identity pin). Approval goes through `update_kronbot(actor =
 /// "approval")`, which writes the identity revision and refreshes the pin.
@@ -149,9 +150,25 @@ pub struct IdentityPayload {
     /// The note that proposed it, when it came from a note.
     #[serde(default)]
     pub note_id: Option<String>,
+    /// `append`: added after the current instructions (a note's proposal);
+    /// `replace`: the full new instructions. Absent in stored JSON = replace.
+    #[serde(default)]
+    pub mode: ProposalMode,
 }
 
-/// The payload of an `OwnerProfile` proposal: the full new profile text.
+/// How an `Identity` / `OwnerProfile` proposal's text is applied.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalMode {
+    /// Added after the current text. Every note-made proposal is this.
+    Append,
+    /// The full new text (a surface that sends an edited whole).
+    #[default]
+    Replace,
+}
+
+/// The payload of an `OwnerProfile` proposal: profile text, appended or
+/// replacing (see `mode`).
 /// Base hash key `owner/profile.md`: `settings.owner_profile_hash` when held
 /// (`None`: no approved profile yet). Approval goes through the owner path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,6 +176,9 @@ pub struct OwnerProfilePayload {
     pub text: String,
     #[serde(default)]
     pub note_id: Option<String>,
+    /// As for [`IdentityPayload::mode`]; absent = replace.
+    #[serde(default)]
+    pub mode: ProposalMode,
 }
 
 /// Key of the identity pin in an `Identity` proposal's base hashes.
@@ -552,11 +572,16 @@ impl Repo {
                 .decide(proposal, ProposalState::Superseded, decided_by)
                 .await;
         }
+        let instructions = match payload.mode {
+            ProposalMode::Replace => payload.instructions,
+            ProposalMode::Append if bot.instructions.is_empty() => payload.instructions,
+            ProposalMode::Append => format!("{}\n\n{}", bot.instructions, payload.instructions),
+        };
         self.update_kronbot(
             dirs,
             &bot.id,
             crate::kronbot::KronbotPatch {
-                instructions: Some(payload.instructions),
+                instructions: Some(instructions),
                 ..Default::default()
             },
             "approval",
@@ -584,8 +609,33 @@ impl Repo {
                 .decide(proposal, ProposalState::Superseded, decided_by)
                 .await;
         }
+        let text = match payload.mode {
+            ProposalMode::Replace => payload.text,
+            ProposalMode::Append => {
+                // The base matched the pin, so the newest revision is the approved copy.
+                let current = self
+                    .list_owner_profile_revisions(1)
+                    .await?
+                    .pop()
+                    .map(|r| r.after_text)
+                    .unwrap_or_default();
+                let joined = if current.is_empty() {
+                    payload.text
+                } else {
+                    format!("{current}\n{}", payload.text)
+                };
+                let chars = joined.chars().count();
+                if chars > super::limits::OWNER_PROFILE_CHARS {
+                    return Err(invalid(format!(
+                        "with this addition the owner profile would be {chars} characters (limit {}); the owner must shorten the profile first",
+                        super::limits::OWNER_PROFILE_CHARS
+                    )));
+                }
+                joined
+            }
+        };
         // The approval was already checked for "inside a run" by the caller.
-        self.save_owner_profile_as(dirs, &payload.text, "approval", Some(&proposal.id), false)
+        self.save_owner_profile_as(dirs, &text, "approval", Some(&proposal.id), false)
             .await?;
         self.decide(proposal, ProposalState::Approved, decided_by)
             .await

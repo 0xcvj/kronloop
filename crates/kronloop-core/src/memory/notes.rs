@@ -9,7 +9,9 @@
 //! An identity or owner-profile proposal note also holds a proposal (§12.4).
 
 use super::limits::{NOTES_PER_RUN, NOTE_CHARS};
-use super::proposals::{sha256_hex, IdentityPayload, OwnerProfilePayload, ProposalKind};
+use super::proposals::{
+    sha256_hex, IdentityPayload, OwnerProfilePayload, ProposalKind, ProposalMode,
+};
 use super::shape::check_added;
 use super::trust::now_ms;
 use super::{Author, Kind, Rank, Trust};
@@ -415,6 +417,8 @@ impl Repo {
                     let payload = IdentityPayload {
                         instructions: note.text.clone(),
                         note_id: Some(note.id.clone()),
+                        // A note never wipes what is there: it adds to it.
+                        mode: ProposalMode::Append,
                     };
                     let bases =
                         BTreeMap::from([("agent.md".to_string(), Some(identity_pin_basis(&bot)))]);
@@ -431,6 +435,8 @@ impl Repo {
                     let payload = OwnerProfilePayload {
                         text: note.text.clone(),
                         note_id: Some(note.id.clone()),
+                        // A note never wipes what is there: it adds to it.
+                        mode: ProposalMode::Append,
                     };
                     let bases = BTreeMap::from([(
                         "owner/profile.md".to_string(),
