@@ -79,6 +79,51 @@ impl Dirs {
         Ok(())
     }
 
+    /// `<data>/owner/`: shared by all bots, owner rank; bots cannot write here.
+    pub fn owner_dir(&self) -> PathBuf {
+        self.data.join("owner")
+    }
+    pub fn owner_profile_path(&self) -> PathBuf {
+        self.owner_dir().join("profile.md")
+    }
+    /// `kronbots/<bot>/run/<run>/`: drop file, manifest and context for one run.
+    pub fn kronbot_run_dir(&self, bot: &str, run: &str) -> PathBuf {
+        self.kronbot_dir(bot).join("run").join(run)
+    }
+    /// `kronbots/<bot>/memory-snapshots/objects/`: before-copies stored once by hash.
+    pub fn kronbot_objects_dir(&self, bot: &str) -> PathBuf {
+        self.kronbot_snapshots_dir(bot).join("objects")
+    }
+    /// `kronbots/<bot>/consolidations/<id>/`: one sleep run's scratch area.
+    pub fn kronbot_consolidation_dir(&self, bot: &str, id: &str) -> PathBuf {
+        self.kronbot_dir(bot).join("consolidations").join(id)
+    }
+
+    /// Creates the layout 2 folders (spec §4.1) for `bot`, plus the shared
+    /// owner folder. Idempotent; never creates or touches a file.
+    pub fn ensure_kronbot_layout2(&self, bot: &str) -> CoreResult<()> {
+        let memory = self.kronbot_memory_dir(bot);
+        for sub in [
+            "skills",
+            "projects",
+            "decisions",
+            "facts",
+            "people",
+            "digests/day",
+            "digests/week",
+            "digests/month",
+            "archive",
+            "legacy",
+        ] {
+            std::fs::create_dir_all(memory.join(sub))?;
+        }
+        std::fs::create_dir_all(self.kronbot_objects_dir(bot))?;
+        std::fs::create_dir_all(self.kronbot_dir(bot).join("run"))?;
+        std::fs::create_dir_all(self.kronbot_dir(bot).join("consolidations"))?;
+        std::fs::create_dir_all(self.owner_dir())?;
+        Ok(())
+    }
+
     pub fn db_path(&self) -> PathBuf {
         self.data.join("kronloop.db")
     }
@@ -172,5 +217,55 @@ mod tests {
             "keep"
         );
         assert!(d.kronbot_snapshots_dir("id").is_dir());
+    }
+    #[test]
+    fn layout2_dirs_created() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = dirs(tmp.path());
+        assert_eq!(d.owner_dir(), tmp.path().join("owner"));
+        assert_eq!(d.owner_profile_path(), tmp.path().join("owner/profile.md"));
+        assert_eq!(
+            d.kronbot_run_dir("b", "r1"),
+            tmp.path().join("kronbots/b/run/r1")
+        );
+        assert_eq!(
+            d.kronbot_objects_dir("b"),
+            tmp.path().join("kronbots/b/memory-snapshots/objects")
+        );
+        assert_eq!(
+            d.kronbot_consolidation_dir("b", "c1"),
+            tmp.path().join("kronbots/b/consolidations/c1")
+        );
+        d.ensure_kronbot_layout2("b").unwrap();
+        let m = d.kronbot_memory_dir("b");
+        for sub in [
+            "skills",
+            "projects",
+            "decisions",
+            "facts",
+            "people",
+            "digests/day",
+            "digests/week",
+            "digests/month",
+            "archive",
+            "legacy",
+        ] {
+            assert!(m.join(sub).is_dir(), "missing memory/{sub}");
+        }
+        assert!(d.kronbot_objects_dir("b").is_dir());
+        assert!(d.kronbot_dir("b").join("run").is_dir());
+        assert!(d.kronbot_dir("b").join("consolidations").is_dir());
+        assert!(d.owner_dir().is_dir());
+        // Layout 2 does not create the layout 1 files, nor any file at all.
+        assert!(!m.join("MEMORY.md").exists());
+        assert!(!m.join("playbook.md").exists());
+        assert!(!d.owner_profile_path().exists());
+        // Idempotent, and leaves existing content alone.
+        std::fs::write(m.join("projects/x.md"), "keep").unwrap();
+        d.ensure_kronbot_layout2("b").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(m.join("projects/x.md")).unwrap(),
+            "keep"
+        );
     }
 }
