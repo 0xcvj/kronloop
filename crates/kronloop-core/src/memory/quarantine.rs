@@ -225,7 +225,8 @@ impl Repo {
         .bind(bot_id)
         .fetch_optional(&self.pool)
         .await?;
-        let (text,) = row.ok_or_else(|| invalid("kronbot_id", format!("unknown kronbot `{bot_id}`")))?;
+        let (text,) =
+            row.ok_or_else(|| invalid("kronbot_id", format!("unknown kronbot `{bot_id}`")))?;
         Ok(text
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default())
@@ -269,8 +270,15 @@ impl Repo {
             return Ok(StrikeResult::Warned);
         }
         let reason = format!("the `{trigger}` check failed {count} times in a row");
-        self.quarantine_inner(dirs, &bot.id, &reason, false, installer, By::Strike(trigger))
-            .await?;
+        self.quarantine_inner(
+            dirs,
+            &bot.id,
+            &reason,
+            false,
+            installer,
+            By::Strike(trigger),
+        )
+        .await?;
         Ok(StrikeResult::Quarantined)
     }
 
@@ -289,13 +297,13 @@ impl Repo {
 pub(crate) mod tests {
     use super::*;
     use crate::job::Job;
+    use crate::job::MemoryAccess;
+    use crate::kronbot::memory::RevisionSource;
     use crate::memory::commit::{CommitInput, RunFlag};
     use crate::memory::index::test_support::Fixture;
     use crate::memory::manifest;
     use crate::memory::notes::{NewNote, NoteKind, NoteOrigin, NoteState};
     use crate::memory::{Author, Rank, Trust};
-    use crate::job::MemoryAccess;
-    use crate::kronbot::memory::RevisionSource;
     use std::path::Path;
 
     pub(crate) struct FakeInstaller;
@@ -347,7 +355,12 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(first, StrikeResult::Warned);
-        assert!(r.get_kronbot(&f.bot.id).await.unwrap().quarantined_at.is_none());
+        assert!(r
+            .get_kronbot(&f.bot.id)
+            .await
+            .unwrap()
+            .quarantined_at
+            .is_none());
         // Another trigger once does not add up with the first.
         let other = r
             .strike(&f.dirs, &f.bot.id, STRIKE_INSTRUCTION_HITS, &FakeInstaller)
@@ -385,7 +398,12 @@ pub(crate) mod tests {
         let r = &f.repo;
         for _ in 0..3 {
             let got = r
-                .strike(&f.dirs, &f.bot.id, STRIKE_SECRET_AND_NEW_HOST, &FakeInstaller)
+                .strike(
+                    &f.dirs,
+                    &f.bot.id,
+                    STRIKE_SECRET_AND_NEW_HOST,
+                    &FakeInstaller,
+                )
                 .await
                 .unwrap();
             assert_eq!(got, StrikeResult::Warned);
@@ -393,7 +411,12 @@ pub(crate) mod tests {
                 .await
                 .unwrap();
         }
-        assert!(r.get_kronbot(&f.bot.id).await.unwrap().quarantined_at.is_none());
+        assert!(r
+            .get_kronbot(&f.bot.id)
+            .await
+            .unwrap()
+            .quarantined_at
+            .is_none());
         // Clearing one trigger leaves another's count alone.
         r.strike(&f.dirs, &f.bot.id, STRIKE_PROBE_FAILED, &FakeInstaller)
             .await
@@ -430,7 +453,11 @@ pub(crate) mod tests {
         let bot = r.get_kronbot(&f.bot.id).await.unwrap();
         // A run of the quarantined bot.
         let m = manifest::open(&f.dirs, &bot.id, "run-q").unwrap();
-        std::fs::write(&path, "---\nid: prj-p-0001\ntitle: P\n---\nbot wrote this\n").unwrap();
+        std::fs::write(
+            &path,
+            "---\nid: prj-p-0001\ntitle: P\n---\nbot wrote this\n",
+        )
+        .unwrap();
         let report = r
             .commit_run_changes(
                 &f.dirs,
@@ -486,8 +513,15 @@ pub(crate) mod tests {
             .await
             .is_err());
         // Passing checks do not release it either.
-        r.clear_strikes(&f.bot.id, STRIKE_IDENTITY_PIN).await.unwrap();
-        assert!(r.get_kronbot(&f.bot.id).await.unwrap().quarantined_at.is_some());
+        r.clear_strikes(&f.bot.id, STRIKE_IDENTITY_PIN)
+            .await
+            .unwrap();
+        assert!(r
+            .get_kronbot(&f.bot.id)
+            .await
+            .unwrap()
+            .quarantined_at
+            .is_some());
         r.release_quarantine_as(&f.bot.id, "jace", false)
             .await
             .unwrap();

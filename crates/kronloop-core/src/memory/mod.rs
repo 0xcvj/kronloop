@@ -5,8 +5,8 @@
 pub mod commit;
 pub mod entity;
 pub mod frontmatter;
-pub mod health;
 pub mod fts;
+pub mod health;
 pub mod index;
 pub mod limits;
 pub mod links;

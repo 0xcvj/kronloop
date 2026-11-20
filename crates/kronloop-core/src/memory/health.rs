@@ -152,7 +152,9 @@ impl Repo {
         if quarantined {
             errors.push(format!(
                 "is quarantined: {}",
-                bot.quarantine_reason.as_deref().unwrap_or("no reason given")
+                bot.quarantine_reason
+                    .as_deref()
+                    .unwrap_or("no reason given")
             ));
         }
         let pending_notes: i64 = sqlx::query_scalar(
@@ -307,9 +309,14 @@ mod tests {
     fn memory_segment_names_quarantined_bot() {
         let ok = health("calm", Level::Ok, false, &[]);
         let warn = health("busy", Level::Warn, false, &["41 pending notes"]);
-        let bad = health("scout", Level::Error, true, &["is quarantined: identity pin failed"]);
+        let bad = health(
+            "scout",
+            Level::Error,
+            true,
+            &["is quarantined: identity pin failed"],
+        );
         assert_eq!(memory_segment(&[]).level, Level::Ok);
-        assert_eq!(memory_segment(&[ok.clone()]).level, Level::Ok);
+        assert_eq!(memory_segment(std::slice::from_ref(&ok)).level, Level::Ok);
         let s = memory_segment(&[ok.clone(), warn.clone()]);
         assert_eq!(s.level, Level::Warn);
         assert!(s.detail.unwrap().contains("busy: 41 pending notes"));
@@ -323,7 +330,10 @@ mod tests {
     async fn memory_health_levels() {
         let f = Fixture::new().await;
         let r = &f.repo;
-        let h = &r.memory_health(&f.dirs, Some(&f.bot.id), NOW).await.unwrap()[0];
+        let h = &r
+            .memory_health(&f.dirs, Some(&f.bot.id), NOW)
+            .await
+            .unwrap()[0];
         assert_eq!(h.level, Level::Ok, "{:?}", h.lines);
         assert!(h.lines.is_empty());
 
@@ -343,7 +353,10 @@ mod tests {
             .await
             .unwrap();
         }
-        let h = &r.memory_health(&f.dirs, Some(&f.bot.slug), NOW).await.unwrap()[0];
+        let h = &r
+            .memory_health(&f.dirs, Some(&f.bot.slug), NOW)
+            .await
+            .unwrap()[0];
         assert_eq!((h.level.clone(), h.pending_notes), (Level::Warn, 41));
         sqlx::query("UPDATE memory_notes SET state='merged'")
             .execute(&r.pool)
@@ -371,7 +384,10 @@ mod tests {
             .unwrap();
         let h = &r.memory_health(&f.dirs, None, NOW).await.unwrap()[0];
         assert_eq!((h.level.clone(), h.review_items), (Level::Ok, 1));
-        let h = &r.memory_health(&f.dirs, None, NOW + 7 * DAY_MS).await.unwrap()[0];
+        let h = &r
+            .memory_health(&f.dirs, None, NOW + 7 * DAY_MS)
+            .await
+            .unwrap()[0];
         assert_eq!(h.level, Level::Warn);
         assert!(h.lines[0].contains("older than 7 days"));
         sqlx::query("DELETE FROM kronbot_memory_revisions WHERE id='rev-s'")
@@ -426,7 +442,12 @@ mod tests {
         let back = f.repo.job_collisions(&b.id, NOW).await.unwrap();
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].other_job, a.id);
-        assert!(f.repo.job_collisions(&far.id, NOW).await.unwrap().is_empty());
+        assert!(f
+            .repo
+            .job_collisions(&far.id, NOW)
+            .await
+            .unwrap()
+            .is_empty());
         // A disabled other job is not counted.
         f.repo
             .update_job(
@@ -491,8 +512,23 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(f.repo.job_collisions(&mine.id, NOW).await.unwrap().is_empty());
-        assert!(f.repo.job_collisions(&theirs.id, NOW).await.unwrap().is_empty());
-        assert!(f.repo.job_collisions(&plain.id, NOW).await.unwrap().is_empty());
+        assert!(f
+            .repo
+            .job_collisions(&mine.id, NOW)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(f
+            .repo
+            .job_collisions(&theirs.id, NOW)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(f
+            .repo
+            .job_collisions(&plain.id, NOW)
+            .await
+            .unwrap()
+            .is_empty());
     }
 }

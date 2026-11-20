@@ -63,9 +63,17 @@ fn plain_rel(rel: &str) -> bool {
 /// The folder that holds `root/rel`, checked: every part a real directory
 /// (no symlink) that still resolves inside `canon`. `create` makes missing
 /// parts; without it a missing part gives `Ok(None)`.
-fn checked_parent(root: &Path, canon: &Path, rel: &str, create: bool) -> CoreResult<Option<PathBuf>> {
+fn checked_parent(
+    root: &Path,
+    canon: &Path,
+    rel: &str,
+    create: bool,
+) -> CoreResult<Option<PathBuf>> {
     if !plain_rel(rel) {
-        return Err(invalid("file", format!("`{rel}` is not a plain relative path")));
+        return Err(invalid(
+            "file",
+            format!("`{rel}` is not a plain relative path"),
+        ));
     }
     let parts: Vec<String> = Path::new(rel)
         .parent()
@@ -163,7 +171,12 @@ impl Repo {
     /// lock without waiting. Refused for a time before the bot's first
     /// layout 2 revision, while a run manifest is open, or when a needed
     /// before-copy is missing (nothing is written then).
-    pub async fn restore_at(&self, dirs: &Dirs, bot: &Kronbot, at: i64) -> CoreResult<RestoreReport> {
+    pub async fn restore_at(
+        &self,
+        dirs: &Dirs,
+        bot: &Kronbot,
+        at: i64,
+    ) -> CoreResult<RestoreReport> {
         if bot.memory_layout != 2 {
             return Err(invalid("kronbot_id", "restore is for layout 2 memory only"));
         }
@@ -302,7 +315,11 @@ impl Repo {
                     Some(object_path(dirs, &bot.id, &object)?),
                 )
                 .await?;
-            report.undo_at = Some(report.undo_at.map_or(rev.created_at, |u| u.min(rev.created_at)));
+            report.undo_at = Some(
+                report
+                    .undo_at
+                    .map_or(rev.created_at, |u| u.min(rev.created_at)),
+            );
             report.revisions.push(rev.id);
             changed.push(rel.clone());
         }
@@ -324,7 +341,13 @@ impl Repo {
 
 /// `archive/<month>/<rel>`, or a name with 4 hex added when another text
 /// is already there.
-fn archive_rel(root: &Path, canon: &Path, month: &str, rel: &str, text: &str) -> CoreResult<String> {
+fn archive_rel(
+    root: &Path,
+    canon: &Path,
+    month: &str,
+    rel: &str,
+    text: &str,
+) -> CoreResult<String> {
     let base = format!("archive/{month}/{rel}");
     match read_now(root, canon, &base) {
         Ok(None) => Ok(base),
@@ -438,9 +461,30 @@ mod tests {
         let day1: BTreeMap<&str, Option<String>> =
             [a, b, c, d].into_iter().map(|r| (r, rd(&f, r))).collect();
         // Days 2 and 3.
-        edit(&f, &bot, a, Some(&file("prj-a-0001", "a day 2\n")), t0 + DAY).await;
-        edit(&f, &bot, c, Some(&file("per-c-0001", "c created day 2\n")), t0 + DAY + 1).await;
-        edit(&f, &bot, a, Some(&file("prj-a-0001", "a day 3\n")), t0 + 2 * DAY).await;
+        edit(
+            &f,
+            &bot,
+            a,
+            Some(&file("prj-a-0001", "a day 2\n")),
+            t0 + DAY,
+        )
+        .await;
+        edit(
+            &f,
+            &bot,
+            c,
+            Some(&file("per-c-0001", "c created day 2\n")),
+            t0 + DAY + 1,
+        )
+        .await;
+        edit(
+            &f,
+            &bot,
+            a,
+            Some(&file("prj-a-0001", "a day 3\n")),
+            t0 + 2 * DAY,
+        )
+        .await;
         edit(&f, &bot, b, None, t0 + 2 * DAY + 1).await;
         let day3: BTreeMap<&str, Option<String>> =
             [a, b, c, d].into_iter().map(|r| (r, rd(&f, r))).collect();
@@ -494,8 +538,22 @@ mod tests {
         let f = Fixture::new().await;
         let bot = layout2(&f).await;
         let t0 = 1_700_000_000_000;
-        edit(&f, &bot, "projects/a.md", Some(&file("prj-a-0001", "one\n")), t0).await;
-        edit(&f, &bot, "projects/a.md", Some(&file("prj-a-0001", "two\n")), t0 + DAY).await;
+        edit(
+            &f,
+            &bot,
+            "projects/a.md",
+            Some(&file("prj-a-0001", "one\n")),
+            t0,
+        )
+        .await;
+        edit(
+            &f,
+            &bot,
+            "projects/a.md",
+            Some(&file("prj-a-0001", "two\n")),
+            t0 + DAY,
+        )
+        .await;
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("a.md"), "outside\n").unwrap();
         let projects = f.memory_dir().join("projects");
