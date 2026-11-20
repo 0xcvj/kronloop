@@ -341,6 +341,10 @@ impl Repo {
             Some(redacted) => (redacted, NoteState::Quarantined),
             None => (new.text.to_string(), NoteState::Pending),
         };
+        // Spec §12.6: a quarantined bot's notes are set aside until the owner releases it.
+        if bot.quarantined_at.is_some() && new.origin != NoteOrigin::Owner {
+            state = NoteState::Quarantined;
+        }
         let text = if text.chars().count() > NOTE_CHARS {
             let mut short: String = text.chars().take(NOTE_CHARS - 1).collect();
             short.push('…');

@@ -15,6 +15,7 @@ pub mod notes;
 pub mod owner;
 pub mod prime;
 pub mod proposals;
+pub mod quarantine;
 pub mod rules;
 pub mod settings;
 pub mod shape;
