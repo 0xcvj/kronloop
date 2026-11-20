@@ -1667,7 +1667,7 @@ Numbers assume memory lands first. Each migration bumps `settings.schema_version
 | C53 | Quarantine | After `quarantine`: a run's file edits are put back; its notes are `quarantined`; shared-space reads and writes are refused; the scheduler units of its reminders and follow-ups are gone; sleep is skipped; an audit row exists; only the owner's `release` undoes it | M1, M4, M5 |
 | C54 | **The agent cannot read the Telegram token or the deploy key** | A fixture agent process running as the agent user finds neither in its environment, cannot read the gateway's credential directory, and cannot read the deploy key file | H (on-box) |
 | C55 | **The service cannot read `/home/jace`** | From a job unit: listing and reading under `/home/jace` fail | H (on-box) |
-| C56 | Clean environment | Host environment holds a Telegram token, `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS` and `OPENAI_API_KEY`; a Claude job in `clean` mode sees none of them and still has `PATH`, `HOME` and its own listed secrets. A job in `inherit` mode is unchanged (golden) | M0 |
+| C56 | Clean environment | Host environment holds a Telegram token, `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS` and `OPENAI_API_KEY`; a Claude job in `clean` mode sees none of them (its `DBUS_SESSION_BUS_ADDRESS` is `disabled:`, not the host's bus address) and still has `PATH`, `HOME` and its own listed secrets. A job in `inherit` mode is unchanged (golden) | M0 |
 | C57 | Network reach | From the agent user a LAN address and a tailnet address are unreachable; the model provider is reachable | H (on-box) |
 | C58 | Locked after reboot | With the secret backend unavailable: the job records the disposition `deferred_secrets_locked`, no CLI is started, nothing falls back to another account or mode, health says "locked" | M0, H |
 | C59 | No write into another bot's private memory | A tool call naming another bot's id or handle is refused. A task result reaches the other bot only as a Kronloop-written note labelled `other_bot` and `external` | M3, M5 |
@@ -1932,6 +1932,8 @@ Replaces "copy everything" (`main.rs:226-231`, `spawn.rs:26-36`) for `env_mode =
 | The sign-in variables of the one runtime in use (for example `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CONFIG_DIR`; `OPENAI_API_KEY`, `CODEX_HOME`; `GEMINI_API_KEY`) | The sign-in variables of the other runtimes |
 | The job's own `env` and the secrets it lists (as today, audited) | Every other variable of the host |
 | `KRONLOOP_RUN_ID`, `KRONLOOP_MEMORY_SESSION`, `KRONLOOP_RUN_TRIGGER` | `KRONLOOP_DATA_DIR` overrides from the host |
+
+Clean mode also sets `DBUS_SESSION_BUS_ADDRESS=disabled:`, because D-Bus clients otherwise fall back to `$XDG_RUNTIME_DIR/bus` and reach the session bus anyway.
 
 Honest limit: this stops accidental inheritance. A process of the same user can still open that user's files. That is why the gateway's secrets live under another user.
 

@@ -17,6 +17,12 @@ use crate::runtime::RuntimeKind;
 /// edits, `set-file`) can refuse to run as if they were the owner.
 pub const RUN_ID_VAR: &str = "KRONLOOP_RUN_ID";
 
+/// D-Bus session bus address forced on every `clean` child. `XDG_RUNTIME_DIR`
+/// stays on the allowlist, and D-Bus clients fall back to
+/// `$XDG_RUNTIME_DIR/bus` when the address is unset, which would reach the
+/// session bus (and the keyring). A dead address stops that fallback.
+const CLEAN_DBUS_ADDRESS: &str = "disabled:";
+
 /// Host variables passed through in `clean` mode by exact name. `LC_*` is
 /// matched by prefix in [`child_env`], not listed here.
 const CLEAN_ALLOWLIST: &[&str] = &[
@@ -58,7 +64,9 @@ fn signin_vars(runtime: RuntimeKind) -> &'static [&'static str] {
 /// * `Inherit`: `host` with `job_env` layered on top (the pre-layout-2
 ///   behaviour).
 /// * `Clean`: only the Appendix H.3 allowlist drawn from `host` (`LC_*` by
-///   prefix, plus the sign-in variables of `runtime`), then `job_env` on top.
+///   prefix, plus the sign-in variables of `runtime`), plus
+///   `DBUS_SESSION_BUS_ADDRESS=disabled:` whatever the host had, then
+///   `job_env` on top.
 ///
 /// The `KRONLOOP_RUN_ID` / `KRONLOOP_RUN_TRIGGER` markers are added by the
 /// runner after this, in both modes; `clean` additionally clears the child's
@@ -84,6 +92,10 @@ pub fn child_env(
                     out.insert(key.clone(), value.clone());
                 }
             }
+            out.insert(
+                "DBUS_SESSION_BUS_ADDRESS".to_string(),
+                CLEAN_DBUS_ADDRESS.to_string(),
+            );
         }
     }
     if let Some(job_env) = job_env {
@@ -143,17 +155,18 @@ mod tests {
             RuntimeKind::Claude,
             Some(&job_env()),
         );
-        for dropped in [
-            "TELEGRAM_BOT_TOKEN",
-            "SSH_AUTH_SOCK",
-            "DBUS_SESSION_BUS_ADDRESS",
-            "OPENAI_API_KEY",
-        ] {
+        for dropped in ["TELEGRAM_BOT_TOKEN", "SSH_AUTH_SOCK", "OPENAI_API_KEY"] {
             assert!(
                 !out.contains_key(dropped),
                 "{dropped} leaked into clean env"
             );
         }
+        // The host bus address is replaced by a dead one, so D-Bus clients
+        // never fall back to $XDG_RUNTIME_DIR/bus.
+        assert_eq!(
+            out.get("DBUS_SESSION_BUS_ADDRESS").map(String::as_str),
+            Some("disabled:")
+        );
         assert_eq!(out.get("PATH").map(String::as_str), Some("/usr/bin:/bin"));
         assert_eq!(out.get("HOME").map(String::as_str), Some("/home/bot"));
         assert_eq!(out.get("LC_ALL").map(String::as_str), Some("en_US.UTF-8"));
@@ -161,6 +174,30 @@ mod tests {
         assert_eq!(
             out.get("ANTHROPIC_API_KEY").map(String::as_str),
             Some("sk-anthropic")
+        );
+    }
+
+    #[test]
+    fn clean_env_disables_dbus_when_host_has_none_or_empty() {
+        let mut unset = host();
+        unset.remove("DBUS_SESSION_BUS_ADDRESS");
+        unset.insert("XDG_RUNTIME_DIR".to_string(), "/run/user/1000".to_string());
+        let out = child_env(EnvMode::Clean, &unset, RuntimeKind::Claude, None);
+        assert_eq!(
+            out.get("DBUS_SESSION_BUS_ADDRESS").map(String::as_str),
+            Some("disabled:")
+        );
+        assert_eq!(
+            out.get("XDG_RUNTIME_DIR").map(String::as_str),
+            Some("/run/user/1000")
+        );
+
+        let mut empty = host();
+        empty.insert("DBUS_SESSION_BUS_ADDRESS".to_string(), String::new());
+        let out = child_env(EnvMode::Clean, &empty, RuntimeKind::Codex, None);
+        assert_eq!(
+            out.get("DBUS_SESSION_BUS_ADDRESS").map(String::as_str),
+            Some("disabled:")
         );
     }
 

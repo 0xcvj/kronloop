@@ -42,6 +42,7 @@ async fn migration_0011_tables_exist() {
         "memory_notes",
         "memory_proposals",
         "context_references",
+        "owner_profile_revisions",
         "memory_known_hosts",
         "memory_seen_hosts",
         "memory_check_stats",
