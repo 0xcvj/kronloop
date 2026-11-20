@@ -11,6 +11,9 @@
 #   FAKE_CLAUDE_STDIN_SINK: receive inherited stdin
 #   FAKE_CLAUDE_BACKGROUND_PID/SINK: background writer with redirected pipes
 #   FAKE_CLAUDE_ESCAPED_PID: setsid child retaining stdout/stderr
+#   FAKE_CLAUDE_WRITE_FILE/CONTENT: write CONTENT (default empty) to FILE
+#   FAKE_CLAUDE_SCRIPT: shell script sourced in a subshell of the fixture
+#                       (same cwd and env); a non-zero status fails the fixture
 #   FAKE_CLAUDE_EXIT:   exit code (default 0)
 set -eu
 if [[ -n "${FAKE_CLAUDE_ARGV_SINK:-}" ]]; then
@@ -29,6 +32,9 @@ if [[ -n "${FAKE_CLAUDE_SPAWN_GRANDCHILD:-}" ]]; then
 fi
 if [[ -n "${FAKE_CLAUDE_STDIN_SINK:-}" ]]; then
   cat > "$FAKE_CLAUDE_STDIN_SINK"
+fi
+if [[ -n "${FAKE_CLAUDE_SCRIPT:-}" ]]; then
+  ( . "$FAKE_CLAUDE_SCRIPT" )
 fi
 if [[ -n "${FAKE_CLAUDE_BACKGROUND_PID:-}" ]]; then
   bash -c 'printf "%s\n" "$$" > "$FAKE_CLAUDE_BACKGROUND_PID"; while true; do printf "tick\n" >> "$FAKE_CLAUDE_BACKGROUND_SINK"; sleep 0.2; done' >/dev/null 2>&1 &
