@@ -3,6 +3,7 @@
 //! `crate::kronbot::memory` and is not touched by this module.
 
 pub mod commit;
+pub mod digest;
 pub mod entity;
 pub mod frontmatter;
 pub mod fts;
@@ -22,6 +23,7 @@ pub mod rules;
 pub mod settings;
 pub mod shape;
 pub mod trust;
+pub mod upgrade;
 pub mod usage;
 
 use crate::errors::{CoreError, CoreResult};

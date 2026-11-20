@@ -126,3 +126,8 @@ Items surfaced by Fable-high verification that are deferred to a later task (not
 - [ ] `supersedes` is honoured only decision → decision; each counts toward the removal limit.
 - [ ] A retry of an unresolved put-back is recorded as `orphaned` even when the run did not crash. No retry cap yet (review item, routed to Task 14's strike handling).
 - [ ] Flaky under load: `bot_lock_tests::{manual_writer_waits_then_runs, escaped_stdout_holder_does_not_hang_runner}` and `concurrent_second_run_exits_5` (M0 runner tests with 3 s waits) fail when two workspace suites run at once; pass alone (39/39).
+
+## After Task 13 (merged)
+- [ ] **Task 11:** a layout 2 bot must never go through the layout 1 memory paths (`Dirs::ensure_kronbot`, `snapshot`, `commit_memory_changes`): they recreate empty `MEMORY.md` / `HISTORY.md`. `close_days` takes no lock (the runner holds the bot lock), returns paths relative to `memory/`, refuses layout 1.
+- [ ] **Task 15:** `memory revisions revert` must refuse a `migration` revision (the way back is `memory downgrade`); reverting it with the layout 1 revert would write a stray `MEMORY.md`.
+- [ ] Unsure for Jace: days in digests are UTC days; `close_days` looks back 31 days only; a late event rewrites the whole day digest (matters once sleep writes prose, M2); migration notes are kind `fact`; downgrade records a second `migration` revision.
