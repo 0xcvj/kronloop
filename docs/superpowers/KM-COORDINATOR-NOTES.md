@@ -81,3 +81,20 @@ Items surfaced by Fable-high verification that are deferred to a later task (not
 - [ ] Shape-rule false positives accepted for now: `git@github.com:…` reports `git` as a first-seen host; `… | grep python` fires `pipe-shell`; bare-host detection uses a TLD list. Emoji + variation selector (⚠️) firing `hidden` is being fixed in the T12 lane.
 - [ ] Owner profile: a hand-made `owner/profile.md` that was never saved through `memory owner edit` is moved to `profile.unapproved.md` by the pin check and not loaded.
 - [ ] Still open from M0: clean-env `DBUS_SESSION_BUS_ADDRESS=disabled:` (recommended, 1 line).
+
+## Decisions by Jace, 2026-11-20
+- [x] **Keyring block: yes.** Clean mode sets `DBUS_SESSION_BUS_ADDRESS=disabled:`. Dispatched as its own small lane (`km/dbus-block`).
+- [ ] **Path-scoped file tools for clean runs: yes, in Task 11.** When the runner pins a clean Claude run, the file tools on the allowlist are passed as rules scoped to the bot's own folder (`Read(<bot_dir>/**)`, `Edit(<bot_dir>/**)` …) so an absolute path outside it is refused by the CLI. Task 11 must check the exact permission-rule syntax for absolute paths against the Claude Code docs / `claude --help` (no model call), keep `trust.rs`'s clean check in step with the rules it emits, and add it to Jace's one real-CLI check in the M1 gate.
+
+## More merged
+- Task 12 `1960e44` (notes, drop file, owner profile, pins, identity proposals).
+
+## Unsure — for Jace (added after Task 12)
+- [ ] **Owner profile revisions live in their own table** (`owner_profile_revisions`, added to 0011), not in `kronbot_memory_revisions` as spec Appendix B implies: that table needs a bot id and the profile is shared. `save_owner_profile` returns `OwnerProfileRevision` and takes an `actor`.
+- [ ] **Note-made identity / owner-profile proposals append** to the existing text on approval (a note is ≤ 500 chars; replacing would wipe the identity or profile). Over 1,500 for the profile → approval refused, proposal stays open. `replace` mode exists for surfaces that send a full edited text.
+- [ ] An identity proposal can only propose `instructions` (not name, role or working style).
+- [ ] `verify_pins` returns an internal error if a stored owner-profile pin has no matching revision; Task 11 must log that and let the run continue as `exposed`, not block every run.
+
+## For Task 11 (added)
+- [ ] `verify_pins` errors other than `identity_row_tampered` never block a run (bookkeeping rule).
+- [ ] `intake_drop_file` renames the drop file to `notes.taken.md`; the rules text names `run/<id>/notes.md` as the notes file.
