@@ -228,7 +228,11 @@ pub async fn before_spawn(
         Some("off")
     );
     caps.loaded_external = block.loaded_external;
-    let pin = pin_on && pins.error.is_none() && qualifies_for_pin(&caps, &bot_dir);
+    // A pin mismatch or an incomplete pin check: never `clean`.
+    let pin = pin_on
+        && pins.error.is_none()
+        && pins.failed.is_empty()
+        && qualifies_for_pin(&caps, &bot_dir);
     let invocation = build_invocation_layout2(Layout2Input {
         job,
         task: task.to_string(),
@@ -426,11 +430,10 @@ pub async fn after_run(
         return;
     };
     let trust = prepared.trust;
-    // A run that cannot write memory hands in no notes either.
-    if !prepared.read_only {
-        if let Err(error) = repo.intake_drop_file(dirs, bot, run_id, trust).await {
-            fail(&mut lines, "notes", &error);
-        }
+    // Notes still work on a read-only run (spec §6.5); core files a
+    // quarantined bot's notes as `Quarantined` itself.
+    if let Err(error) = repo.intake_drop_file(dirs, bot, run_id, trust).await {
+        fail(&mut lines, "notes", &error);
     }
     if let Err(error) = repo.set_run_trust(run_id, trust.as_str()).await {
         fail(&mut lines, "trust", &error);

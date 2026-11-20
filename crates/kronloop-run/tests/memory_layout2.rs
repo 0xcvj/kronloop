@@ -388,8 +388,10 @@ fn helper_fact_survives_to_next_run() {
     let ctx = h.tmp.path().join("ctx2");
     let s = h.copy_context_script(&ctx);
     ok(&h.run(&job, &[("FAKE_CLAUDE_SCRIPT", s.to_str().unwrap())]));
-    // The next run has it: listed in its block, readable in its folder.
+    // The next run has it: listed in its block, readable in its folder,
+    // and the helper's note is in the block as a pending note.
     let text = std::fs::read_to_string(&ctx).unwrap();
+    assert!(text.contains("the staging key rotates monthly"), "{text}");
     assert!(text.contains("fct-release-cadence-0001"), "{text}");
     assert!(
         std::fs::read_to_string(h.mem().join("facts/release-cadence.md"))
@@ -855,4 +857,54 @@ fn before_spawn_failure_keeps_strikes_and_restores_changes() {
     assert_ne!(trust.as_deref(), Some("clean"));
     assert!(!h.mem().join("MEMORY.md").exists());
     assert!(!h.mem().join("HISTORY.md").exists());
+
+    // A pin mismatch on a run whose block builds: no pin flags, never clean,
+    // and its changes are held.
+    std::fs::write(h.dirs.kronbot_agent_path(&h.bot.id), "tampered again\n").unwrap();
+    ok(&h.run(
+        &job,
+        &[
+            ("FAKE_CLAUDE_SCRIPT", s.to_str().unwrap()),
+            ("FAKE_CLAUDE_ARGV_SINK", argv.to_str().unwrap()),
+        ],
+    ));
+    let (_, trust, _, log) = h.last_run("fallback");
+    assert_eq!(trust.as_deref(), Some("exposed"), "{log}");
+    let args = read_argv(&argv);
+    assert!(
+        !args.contains(&"--strict-mcp-config".to_string()),
+        "{args:?}"
+    );
+    assert!(args.contains(&"--append-system-prompt-file".to_string()));
+    assert!(!h.mem().join("facts/x.md").exists(), "{log}");
+}
+
+#[test]
+fn read_only_run_still_hands_in_its_notes() {
+    let h = H::new();
+    let job = h.job("reader", "Look only.");
+    h.sql("UPDATE jobs SET memory_access='read'");
+    let mut s = write_files_script(
+        &h.mem(),
+        &[(
+            "facts/x.md",
+            &fact_file("fct-x-0001", "X", "- written anyway\n"),
+        )],
+    );
+    s.push_str(&format!(
+        "printf 'READONLY-NOTE the printer is on floor two\\n' >> \"{}/run/$KRONLOOP_RUN_ID/notes.md\"\n",
+        h.bot_dir().display()
+    ));
+    let s = h.script("reader", &s);
+    ok(&h.run(&job, &[("FAKE_CLAUDE_SCRIPT", s.to_str().unwrap())]));
+    let (run, _, _, log) = h.last_run("reader");
+    assert!(log.contains("memory_read_only"), "{log}");
+    assert!(!h.mem().join("facts/x.md").exists(), "{log}");
+    assert_eq!(
+        h.count(&format!(
+            "SELECT count(*) FROM memory_notes WHERE run_id='{run}' AND text LIKE 'READONLY-NOTE%'"
+        )),
+        1,
+        "{log}"
+    );
 }
