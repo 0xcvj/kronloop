@@ -391,7 +391,12 @@ pub(crate) mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains(&a.id) && err.contains("unit is busy"), "{err}");
-        assert!(r.get_kronbot(&f.bot.id).await.unwrap().quarantined_at.is_some());
+        assert!(r
+            .get_kronbot(&f.bot.id)
+            .await
+            .unwrap()
+            .quarantined_at
+            .is_some());
         assert_eq!(*installer.uninstalled.lock().unwrap(), vec![b.id.clone()]);
         assert!(!r.get_job(&b.id).await.unwrap().enabled);
         // Its unit still fires, so the row says so.
@@ -401,7 +406,10 @@ pub(crate) mod tests {
                 .fetch_one(&r.pool)
                 .await
                 .unwrap();
-        assert!(detail.contains(&a.id) && detail.contains("unit is busy"), "{detail}");
+        assert!(
+            detail.contains(&a.id) && detail.contains("unit is busy"),
+            "{detail}"
+        );
     }
 
     pub(crate) async fn bot_job(f: &Fixture, name: &str, cron: &str, timeout: i64) -> Job {
@@ -565,6 +573,7 @@ pub(crate) mod tests {
                     trust: Trust::Exposed,
                     access: MemoryAccess::Write,
                     orphaned: false,
+                    hold_all: None,
                 },
             )
             .await

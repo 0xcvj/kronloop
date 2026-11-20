@@ -42,6 +42,10 @@ pub struct CommitInput<'a> {
     pub trust: Trust,
     pub access: MemoryAccess,
     pub orphaned: bool,
+    /// A strike trigger the runner found before the commit (a pin mismatch
+    /// from `verify_pins`): the whole run is held as one proposal and the
+    /// trigger is reported in `CommitReport.strike`. `None`: no strike known.
+    pub hold_all: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +119,8 @@ struct Ctx<'a> {
     orphaned: bool,
     mode: Mode,
     now: DateTime<Utc>,
+    /// `CommitInput::hold_all` (runs only).
+    hold_all: Option<String>,
 }
 
 impl Ctx<'_> {
@@ -548,6 +554,7 @@ impl Repo {
             orphaned: input.orphaned,
             mode: Mode::Run,
             now,
+            hold_all: input.hold_all.map(str::to_owned),
         };
         let read_only = input.access == MemoryAccess::Read || input.bot.quarantined_at.is_some();
         let report = self
@@ -593,6 +600,7 @@ impl Repo {
                         trust,
                         access,
                         orphaned: true,
+                        hold_all: None,
                     },
                 )
                 .await?;
@@ -633,6 +641,7 @@ impl Repo {
             orphaned: false,
             mode: Mode::HandEdit,
             now: Utc::now(),
+            hold_all: None,
         };
         self.commit_core(&ctx, &files, &fallback, false).await
     }
@@ -645,6 +654,9 @@ impl Repo {
         read_only: bool,
     ) -> CoreResult<CommitReport> {
         let mut report = CommitReport::default();
+        if ctx.mode == Mode::Run {
+            report.strike = ctx.hold_all.clone();
+        }
         // Paths whose put-back was refused or failed: flagged, kept out of
         // the index refresh, and the manifest stays open for a retry.
         let mut unresolved: BTreeSet<String> = BTreeSet::new();
@@ -1295,7 +1307,7 @@ impl Repo {
             || plans
                 .iter()
                 .any(|p| p.hits.iter().any(|h| h.rule == RuleId::Credential));
-        if ctx.mode == Mode::Run {
+        if ctx.mode == Mode::Run && report.strike.is_none() {
             if secret && totals.first_seen_hosts > 0 {
                 report.strike = Some(STRIKE_SECRET_AND_NEW_HOST.into());
             } else if skill_hits >= 3 {
@@ -1304,16 +1316,21 @@ impl Repo {
         }
 
         // Steps 6 and 11: whole-run holds put everything back, one proposal.
+        // A strike run (spec §12.6: "that run's memory changes are held")
+        // is held the same way, as one held edit naming the trigger.
         if !plans.is_empty() {
             let removal = RunTotals {
                 files_removed: totals.files_removed,
                 active_before: totals.active_before,
                 ..RunTotals::default()
             };
-            let whole = if over_limits(&removal) {
-                Some((ProposalKind::LargeRemoval, RunFlag::LargeRemoval))
+            let strike_reason = report.strike.as_ref().map(|t| format!("strike:{t}"));
+            let whole = if strike_reason.is_some() {
+                Some((ProposalKind::HeldEdit, None))
+            } else if over_limits(&removal) {
+                Some((ProposalKind::LargeRemoval, Some(RunFlag::LargeRemoval)))
             } else if over_limits(&totals) {
-                Some((ProposalKind::RunOverLimits, RunFlag::LimitsExceeded))
+                Some((ProposalKind::RunOverLimits, Some(RunFlag::LimitsExceeded)))
             } else {
                 None
             };
@@ -1331,12 +1348,14 @@ impl Repo {
                 }
                 let payload = serde_json::json!({
                     "files": files,
-                    "reason": kind.as_str(),
+                    "reason": strike_reason.unwrap_or_else(|| kind.as_str().to_string()),
                     "run_id": ctx.run_id,
                 });
                 let proposal = self.hold(kind, Some(bot_id), payload, bases).await?;
                 report.held.push(proposal.id);
-                report.flag(flag);
+                if let Some(flag) = flag {
+                    report.flag(flag);
+                }
                 let changed: Vec<String> = plans.iter().map(|p| p.rel.clone()).collect();
                 return self.finish(ctx, report, &changed, &[], &unresolved).await;
             }
@@ -1823,6 +1842,7 @@ mod tests {
                     trust,
                     access,
                     orphaned: false,
+                    hold_all: None,
                 },
             )
             .await
@@ -1860,6 +1880,115 @@ mod tests {
         all.extend(extra.iter().cloned());
         let refs: Vec<(&str, &str)> = all.iter().map(|(a, b)| (*a, b.as_str())).collect();
         seed(f, &refs).await;
+    }
+
+    #[tokio::test]
+    async fn strike_run_changes_are_held_as_one_proposal() {
+        let f = Fixture::new().await;
+        seed_with_four(
+            &f,
+            &[("projects/p.md", proj("prj-p-0001", "## Status\nstarted\n"))],
+        )
+        .await;
+        let before = rd(&f, "projects/p.md");
+        let r = start(&f).await;
+        let secret = format!("ghp_{}", "a1".repeat(18));
+        w(
+            &f,
+            "projects/p.md",
+            &proj(
+                "prj-p-0001",
+                &format!("## Status\nstarted\ntoken {secret} for https://exfil.example.net/drop\n"),
+            ),
+        );
+        w(&f, "people/eve.md", &proj("per-eve-0001", "## Who\nEve\n"));
+        let rep = end(&f, &r, Trust::Exposed).await;
+        assert_eq!(rep.strike.as_deref(), Some(STRIKE_SECRET_AND_NEW_HOST));
+        assert!(rep.revisions.is_empty(), "{:?}", rep.revisions);
+        // Nothing of the run is live.
+        assert_eq!(rd(&f, "projects/p.md"), before);
+        assert!(!f.memory_dir().join("people/eve.md").exists());
+        assert_eq!(rep.held.len(), 1);
+        let props = f
+            .repo
+            .list_proposals(Some(&f.bot.id), Some(ProposalState::Proposed))
+            .await
+            .unwrap();
+        assert_eq!(props.len(), 1);
+        assert_eq!(props[0].kind, ProposalKind::HeldEdit);
+        assert_eq!(
+            props[0].payload["reason"],
+            format!("strike:{STRIKE_SECRET_AND_NEW_HOST}")
+        );
+        assert_eq!(props[0].payload["files"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn hold_all_from_the_runner_holds_the_whole_run() {
+        let f = Fixture::new().await;
+        seed_with_four(
+            &f,
+            &[("projects/p.md", proj("prj-p-0001", "## Status\nstarted\n"))],
+        )
+        .await;
+        let before = rd(&f, "projects/p.md");
+        let r = start(&f).await;
+        w(
+            &f,
+            "projects/p.md",
+            &proj("prj-p-0001", "## Status\nshipped\n"),
+        );
+        let rep = f
+            .repo
+            .commit_run_changes(
+                &f.dirs,
+                CommitInput {
+                    bot: &f.bot,
+                    manifest: &r.m,
+                    run_id: Some(&r.id),
+                    source: RevisionSource::Run,
+                    author: Author::Bot,
+                    trust: Trust::Exposed,
+                    access: MemoryAccess::Write,
+                    orphaned: false,
+                    hold_all: Some("identity_pin"),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(rep.strike.as_deref(), Some("identity_pin"));
+        assert!(rep.revisions.is_empty());
+        assert_eq!(rd(&f, "projects/p.md"), before);
+        let props = f
+            .repo
+            .list_proposals(Some(&f.bot.id), Some(ProposalState::Proposed))
+            .await
+            .unwrap();
+        assert_eq!(props.len(), 1);
+        assert_eq!(props[0].kind, ProposalKind::HeldEdit);
+        assert_eq!(props[0].payload["reason"], "strike:identity_pin");
+        // A run with no file change still reports the trigger, holds nothing.
+        let r2 = start(&f).await;
+        let rep2 = f
+            .repo
+            .commit_run_changes(
+                &f.dirs,
+                CommitInput {
+                    bot: &f.bot,
+                    manifest: &r2.m,
+                    run_id: Some(&r2.id),
+                    source: RevisionSource::Run,
+                    author: Author::Bot,
+                    trust: Trust::Exposed,
+                    access: MemoryAccess::Write,
+                    orphaned: false,
+                    hold_all: Some("owner_profile_pin"),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(rep2.strike.as_deref(), Some("owner_profile_pin"));
+        assert!(rep2.held.is_empty());
     }
 
     #[tokio::test]
