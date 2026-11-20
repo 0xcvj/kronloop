@@ -4,7 +4,11 @@
 
 pub mod entity;
 pub mod frontmatter;
+pub mod fts;
+pub mod index;
 pub mod limits;
+pub mod links;
+pub mod usage;
 
 use crate::errors::{CoreError, CoreResult};
 use serde::{Deserialize, Serialize};
