@@ -23,3 +23,15 @@ Items surfaced by Fable-high verification that are deferred to a later task (not
 - [ ] Drain-timeout is silent (`spawn.rs:153`) — add a one-line log when post-exit output is cut.
 - [ ] Stale run id in the deferred detail within a ~11s window after a SIGKILLed predecessor (`lock.rs:91`) — cosmetic.
 - [ ] macOS/Windows process paths compile-checked only (not run here); `group_alive` returns false if native inspection fails, so a TERM-ignoring group may skip SIGKILL on non-Linux. Revisit if targeting mac/Windows runners.
+
+## For Jace / spec (decide before any Windows runner)
+- [ ] **Clean-env mode breaks on Windows.** Spec Appendix H.3 "Passed" is unix-only (`PATH` not `Path`; no `SystemRoot`/`USERPROFILE`/`APPDATA`/`TEMP`/`PATHEXT`). New jobs default to clean, so a new job's CLI on Windows would start with an almost-empty env. Kron targets Linux (grndlab) so this is not a current blocker. Decision needed: add a Windows row to H.3, or gate clean mode to unix (clean==inherit on Windows). (T4 verification.)
+
+## For Task 5 (add to the surfaces work)
+- [ ] **`KRONLOOP_DATA_DIR` is stripped in clean mode** (per H.3). An in-run `kronloopctl` call (e.g. the identity-refusal path, or anything under the preview's non-default data dir) would hit the DEFAULT data dir. When wiring in-run surfaces, either pass the data dir through the job env or add it to the clean allowlist for in-run tooling. (T4 verification.)
+
+## T4 residual nits (accepted; address if they surface)
+- [ ] Secrets deferral happens AFTER the bot lock is taken (`kronloop-run/src/main.rs:172-250` then ~268-295), so a run can wait the full lock timeout then defer for locked secrets. Bot lock is released by RAII on the early return. Consider checking secrets before taking the bot lock. (T4 verification.)
+- [ ] The lock-probe reads each secret unaudited (`main.rs:714-716`) then the audited read injects again (`:385`) — two reads/key; a backend that locks between them lets the run proceed half-configured (narrow window, the case C58 guards). Consider a single read. (T4 verification.)
+- [ ] Warnings collected before a deferral (e.g. "kronbot not found") are not written to the deferred run's log. (T4 verification.)
+- [ ] Lowercase `http_proxy`/`https_proxy`/`no_proxy` dropped in clean mode (exact to H.3); some CLIs only honour lowercase. Revisit if a runtime needs them. (T4 verification.)
