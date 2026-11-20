@@ -616,3 +616,674 @@ fn codex_job_with_tools_logs_ignored_line() {
 fn codex_kronbot_memory_revision_recorded() {
     runtime_run("codex", false, false, true);
 }
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+mod bot_lock_tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Stdio};
+    use std::time::{Duration, Instant};
+
+    struct Runner {
+        child: Child,
+        descendants: Vec<i32>,
+    }
+    impl Runner {
+        fn remember_descendants(&mut self) {
+            fn collect(pid: u32, out: &mut Vec<i32>) {
+                let path = format!("/proc/{pid}/task/{pid}/children");
+                for child in std::fs::read_to_string(path)
+                    .unwrap_or_default()
+                    .split_whitespace()
+                {
+                    let child: u32 = child.parse().unwrap();
+                    collect(child, out);
+                    out.push(child as i32);
+                }
+            }
+            collect(self.child.id(), &mut self.descendants);
+        }
+        fn signal(&mut self, signal: nix::sys::signal::Signal) {
+            self.remember_descendants();
+            nix::sys::signal::kill(nix::unistd::Pid::from_raw(self.child.id() as i32), signal)
+                .unwrap();
+        }
+        fn wait(&mut self) -> std::process::ExitStatus {
+            wait_for(|| self.child.try_wait().unwrap().is_some());
+            self.child.wait().unwrap()
+        }
+    }
+    impl Drop for Runner {
+        fn drop(&mut self) {
+            self.remember_descendants();
+            for pid in &self.descendants {
+                let _ = nix::sys::signal::kill(
+                    nix::unistd::Pid::from_raw(*pid),
+                    nix::sys::signal::Signal::SIGKILL,
+                );
+            }
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+    fn wait_for(mut condition: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !condition() {
+            assert!(Instant::now() < deadline, "condition did not become true");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    struct Fixture {
+        tmp: tempfile::TempDir,
+        path: String,
+        conn: rusqlite::Connection,
+    }
+    impl Fixture {
+        fn new() -> Self {
+            let tmp = tempfile::tempdir().unwrap();
+            bootstrap(tmp.path(), "first", "* * * * *", "task", 60, None, None);
+            let path = make_test_path(tmp.path());
+            assert!(Command::new(bin())
+                .env("KRONLOOP_DATA_DIR", tmp.path())
+                .env("PATH", &path)
+                .arg("first")
+                .status()
+                .unwrap()
+                .success());
+            let conn = rusqlite::Connection::open(tmp.path().join("kronloop.db")).unwrap();
+            conn.execute_batch("DELETE FROM runs;
+                INSERT INTO kronbots(id,name,slug,avatar_color,created_at,updated_at) VALUES('bot','Writer','writer','#CC3300',0,0);
+                UPDATE jobs SET kronbot_id='bot';
+                INSERT INTO jobs(id,name,cron,prompt_path,enabled,timeout_sec,created_at,updated_at,kronbot_id)
+                    SELECT 'second-id','second',cron,prompt_path,1,timeout_sec,created_at,updated_at,kronbot_id FROM jobs WHERE name='first';").unwrap();
+            Self { tmp, path, conn }
+        }
+        fn root(&self) -> &Path {
+            self.tmp.path()
+        }
+        fn runner(
+            &self,
+            name: &str,
+            sleep: &str,
+            wait_ms: &str,
+            grandchild: Option<&Path>,
+        ) -> Runner {
+            Runner {
+                child: self
+                    .command(name, sleep, wait_ms, grandchild)
+                    .spawn()
+                    .unwrap(),
+                descendants: vec![],
+            }
+        }
+        fn command(
+            &self,
+            name: &str,
+            sleep: &str,
+            wait_ms: &str,
+            grandchild: Option<&Path>,
+        ) -> Command {
+            let mut command = Command::new(bin());
+            command
+                .env("KRONLOOP_DATA_DIR", self.root())
+                .env("PATH", &self.path)
+                .env("KRONLOOP_BOT_LOCK_WAIT_MS", wait_ms)
+                .env("FAKE_CLAUDE_SLEEP", sleep)
+                .env(
+                    "FAKE_CLAUDE_ARGV_SINK",
+                    self.root().join(format!("{name}.argv")),
+                )
+                .stdout(Stdio::null())
+                .stderr(Stdio::inherit())
+                .arg(name);
+            if let Some(sink) = grandchild {
+                command.env("FAKE_CLAUDE_SPAWN_GRANDCHILD", sink);
+            }
+            command
+        }
+        fn started(&self, name: &str) {
+            wait_for(|| self.root().join(format!("{name}.argv")).exists());
+        }
+        fn run_times(&self, name: &str) -> (i64, i64, String) {
+            self.conn.query_row("SELECT started_at,ended_at,disposition FROM runs JOIN jobs ON jobs.id=runs.job_id WHERE jobs.name=?", [name], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap()
+        }
+        fn sink(&self) -> PathBuf {
+            self.root().join("grandchild")
+        }
+    }
+    #[test]
+    fn second_writer_waits_then_runs() {
+        let f = Fixture::new();
+        let mut first = f.runner("first", "1", "3000", None);
+        f.started("first");
+        let mut second = f.runner("second", "0", "3000", None);
+        assert!(first.wait().success());
+        assert!(second.wait().success());
+        let a = f.run_times("first");
+        let b = f.run_times("second");
+        assert_eq!(a.2, "executed");
+        assert_eq!(b.2, "executed");
+        assert!(b.0 >= a.1, "second started before first ended: {a:?} {b:?}");
+    }
+    #[test]
+    fn manual_writer_waits_then_runs() {
+        let f = Fixture::new();
+        let mut first = f.runner("first", "1", "3000", None);
+        f.started("first");
+        let mut command = f.command("second", "0", "3000", None);
+        command.env("KRONLOOP_RUN_TRIGGER", "manual");
+        let mut second = Runner {
+            child: command.spawn().unwrap(),
+            descendants: vec![],
+        };
+        assert!(first.wait().success());
+        assert!(second.wait().success());
+        assert!(f.run_times("second").0 >= f.run_times("first").1);
+        let trigger: String = f
+            .conn
+            .query_row(
+                "SELECT trigger FROM runs WHERE job_id='second-id'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(trigger, "manual");
+    }
+
+    #[test]
+    fn second_writer_deferred_after_wait() {
+        let f = Fixture::new();
+        let hook_sink = f.root().join("hook-sink");
+        f.conn
+            .execute(
+                "UPDATE jobs SET run_once=1,post_run_hook=?1,env=?2 WHERE name='second'",
+                rusqlite::params![
+                    fixture_fake_hook_path().to_string_lossy(),
+                    serde_json::json!({"FAKE_HOOK_SINK":hook_sink}).to_string()
+                ],
+            )
+            .unwrap();
+        let mut first = f.runner("first", "5", "1000", None);
+        f.started("first");
+        let mut second = f.runner("second", "0", "1000", None);
+        let started = Instant::now();
+        assert!(second.wait().success());
+        assert!(started.elapsed() >= Duration::from_millis(900));
+        let row:(String,Option<i32>,Option<i64>,String)=f.conn.query_row("SELECT disposition,exit_code,ended_at,disposition_detail FROM runs WHERE job_id='second-id'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+        assert_eq!(row.0, "deferred_bot_busy");
+        assert_eq!(row.1, None);
+        assert!(row.2.is_some());
+        let started_at: i64 = f
+            .conn
+            .query_row(
+                "SELECT started_at FROM runs WHERE job_id='second-id'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(row.2, Some(started_at));
+        assert!(row.3.starts_with("bot busy:"));
+        assert!(row.3.contains("held by run"));
+        assert!(!hook_sink.exists());
+        assert!(!f.root().join("second.argv").exists());
+        assert!(first.wait().success());
+    }
+    #[test]
+    fn two_read_only_jobs_run_together() {
+        let f = Fixture::new();
+        f.conn
+            .execute("UPDATE jobs SET memory_access='read'", [])
+            .unwrap();
+        let mut first = f.runner("first", "1", "1000", None);
+        f.started("first");
+        let mut second = f.runner("second", "1", "1000", None);
+        f.started("second");
+        assert!(first.wait().success());
+        assert!(second.wait().success());
+        let a = f.run_times("first");
+        let b = f.run_times("second");
+        assert!(b.0 < a.1);
+    }
+    fn signal_cleanup(signal: nix::sys::signal::Signal) {
+        let f = Fixture::new();
+        let sink = f.sink();
+        let mut first = f.runner("first", "60", "1000", Some(&sink));
+        wait_for(|| std::fs::metadata(&sink).is_ok_and(|m| m.len() > 0));
+        first.signal(signal);
+        let status = first.wait();
+        if signal != nix::sys::signal::Signal::SIGKILL {
+            assert_eq!(status.code(), Some(128 + signal as i32));
+        }
+        if signal == nix::sys::signal::Signal::SIGTERM {
+            let size = std::fs::metadata(&sink).unwrap().len();
+            std::thread::sleep(Duration::from_millis(450));
+            assert_eq!(
+                std::fs::metadata(&sink).unwrap().len(),
+                size,
+                "grandchild survived SIGTERM"
+            );
+        }
+        let started = Instant::now();
+        let mut second = f.runner("second", "0.5", "0", None);
+        f.started("second");
+        let at_spawn = std::fs::metadata(&sink).unwrap().len();
+        assert!(second.wait().success());
+        assert_eq!(
+            std::fs::metadata(&sink).unwrap().len(),
+            at_spawn,
+            "old group wrote during the next CLI"
+        );
+        assert!(started.elapsed() < Duration::from_secs(12));
+        let size = std::fs::metadata(&sink).unwrap().len();
+        std::thread::sleep(Duration::from_millis(450));
+        assert_eq!(
+            std::fs::metadata(&sink).unwrap().len(),
+            size,
+            "old group survived next runner"
+        );
+    }
+    #[test]
+    fn sigterm_stops_grandchild_before_lock_release() {
+        signal_cleanup(nix::sys::signal::Signal::SIGTERM);
+    }
+    #[test]
+    fn sigkilled_runner_leftover_group_is_stopped_by_next_runner() {
+        signal_cleanup(nix::sys::signal::Signal::SIGKILL);
+    }
+    #[test]
+    fn sigint_stops_grandchild_before_lock_release() {
+        signal_cleanup(nix::sys::signal::Signal::SIGINT);
+    }
+
+    #[test]
+    fn normal_completion_stops_grandchild() {
+        let f = Fixture::new();
+        let sink = f.sink();
+        let mut first = f.runner("first", "0.4", "1000", Some(&sink));
+        wait_for(|| std::fs::metadata(&sink).is_ok_and(|m| m.len() > 0));
+        assert!(first.wait().success());
+        let size = std::fs::metadata(&sink).unwrap().len();
+        std::thread::sleep(Duration::from_millis(450));
+        assert_eq!(std::fs::metadata(&sink).unwrap().len(), size);
+    }
+
+    #[test]
+    fn timeout_stops_grandchild() {
+        let f = Fixture::new();
+        let sink = f.sink();
+        f.conn
+            .execute("UPDATE jobs SET timeout_sec=1 WHERE name='first'", [])
+            .unwrap();
+        let mut first = f.runner("first", "60", "1000", Some(&sink));
+        wait_for(|| std::fs::metadata(&sink).is_ok_and(|m| m.len() > 0));
+        assert_eq!(first.wait().code(), Some(124));
+        let size = std::fs::metadata(&sink).unwrap().len();
+        std::thread::sleep(Duration::from_millis(450));
+        assert_eq!(std::fs::metadata(&sink).unwrap().len(), size);
+        let timed_out: bool = f
+            .conn
+            .query_row(
+                "SELECT timed_out FROM runs WHERE job_id='first-id'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(timed_out);
+    }
+
+    #[test]
+    fn killed_reader_leftover_group_is_stopped_by_next_runner() {
+        let f = Fixture::new();
+        let sink = f.sink();
+        f.conn
+            .execute("UPDATE jobs SET memory_access='read'", [])
+            .unwrap();
+        let mut first = f.runner("first", "60", "1000", Some(&sink));
+        wait_for(|| std::fs::metadata(&sink).is_ok_and(|m| m.len() > 0));
+        first.signal(nix::sys::signal::Signal::SIGKILL);
+        let _ = first.wait();
+        let mut second = f.runner("second", "0", "0", None);
+        assert!(second.wait().success());
+        let size = std::fs::metadata(&sink).unwrap().len();
+        std::thread::sleep(Duration::from_millis(450));
+        assert_eq!(std::fs::metadata(&sink).unwrap().len(), size);
+    }
+
+    #[test]
+    fn unreadable_bot_lock_logs_once_and_preserves_exit_code() {
+        let f = Fixture::new();
+        std::fs::create_dir_all(f.root().join("locks/bot-bot.lock")).unwrap();
+        let out = Command::new(bin())
+            .env("KRONLOOP_DATA_DIR", f.root())
+            .env("PATH", &f.path)
+            .env("FAKE_CLAUDE_EXIT", "7")
+            .arg("first")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(7));
+        let log: String = f
+            .conn
+            .query_row(
+                "SELECT log_path FROM runs WHERE job_id='first-id'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let log = std::fs::read_to_string(log).unwrap();
+        assert_eq!(log.matches("Kronbot lock bookkeeping failed").count(), 1);
+        assert_eq!(
+            f.conn
+                .query_row(
+                    "SELECT exit_code FROM runs WHERE job_id='first-id'",
+                    [],
+                    |r| r.get::<_, i32>(0)
+                )
+                .unwrap(),
+            7
+        );
+    }
+
+    // These processes are launched only by the fixture above; keep teardown
+    // independent of the runner so regressions never leave a test process alive.
+    struct FixtureProcess {
+        pid: i32,
+        group: bool,
+    }
+    impl Drop for FixtureProcess {
+        fn drop(&mut self) {
+            let target = if self.group { -self.pid } else { self.pid };
+            let _ = nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(target),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
+    }
+    fn fixture_process(path: &Path, group: bool) -> FixtureProcess {
+        wait_for(|| std::fs::read_to_string(path).is_ok_and(|s| s.trim().parse::<i32>().is_ok()));
+        FixtureProcess {
+            pid: std::fs::read_to_string(path)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap(),
+            group,
+        }
+    }
+    fn start_ticks(pid: u32) -> i64 {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .unwrap()
+            .rsplit_once(") ")
+            .unwrap()
+            .1
+            .split_whitespace()
+            .nth(19)
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+    fn lock_record(f: &Fixture) -> serde_json::Value {
+        let path = f.root().join("locks/bot-bot.lock");
+        wait_for(|| {
+            std::fs::read(&path)
+                .is_ok_and(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).is_ok())
+        });
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn stale_exclusive_record_does_not_signal_unrelated_group() {
+        use std::os::unix::process::CommandExt;
+        for unverified_start in [None, Some(-1_i64)] {
+            let f = Fixture::new();
+            let mut unrelated = Runner {
+                child: Command::new("/bin/sleep")
+                    .arg("60")
+                    .process_group(0)
+                    .spawn()
+                    .unwrap(),
+                descendants: vec![],
+            };
+            let pgid = unrelated.child.id() as i32;
+            let record = serde_json::json!({"runner_pid":2147483647_u32,"runner_started_at":1,"child_pgid":pgid,"child_started_at":unverified_start,"run_id":"old-run"});
+            std::fs::create_dir_all(f.root().join("locks")).unwrap();
+            std::fs::write(f.root().join("locks/bot-bot.lock"), record.to_string()).unwrap();
+            let started = Instant::now();
+            let mut next = f.runner("second", "0", "0", None);
+            assert!(next.wait().success());
+            assert!(
+                unrelated.child.try_wait().unwrap().is_none(),
+                "unrelated process group was signalled"
+            );
+            assert!(started.elapsed() < Duration::from_secs(2));
+        }
+    }
+
+    #[test]
+    fn child_creation_identity_is_recorded() {
+        let f = Fixture::new();
+        let mut first = f.runner("first", "60", "0", None);
+        f.started("first");
+        let record = lock_record(&f);
+        let pid = record["child_pgid"].as_u64().unwrap() as u32;
+        assert_eq!(record["child_started_at"].as_i64(), Some(start_ticks(pid)));
+        first.signal(nix::sys::signal::Signal::SIGTERM);
+        assert_eq!(first.wait().code(), Some(143));
+    }
+
+    #[test]
+    fn completed_runs_erase_exclusive_child_record() {
+        for mode in ["normal", "timeout", "term", "int"] {
+            let f = Fixture::new();
+            if mode == "timeout" {
+                f.conn
+                    .execute("UPDATE jobs SET timeout_sec=1 WHERE name='first'", [])
+                    .unwrap();
+            }
+            let mut first = f.runner(
+                "first",
+                if mode == "normal" { "0.1" } else { "60" },
+                "0",
+                None,
+            );
+            f.started("first");
+            if mode == "term" {
+                first.signal(nix::sys::signal::Signal::SIGTERM);
+            }
+            if mode == "int" {
+                first.signal(nix::sys::signal::Signal::SIGINT);
+            }
+            let _ = first.wait();
+            assert_eq!(
+                std::fs::read(f.root().join("locks/bot-bot.lock")).unwrap(),
+                b"",
+                "{mode} left a stale exclusive record"
+            );
+        }
+    }
+
+    #[test]
+    fn escaped_stdout_holder_does_not_hang_runner() {
+        let f = Fixture::new();
+        let pid_file = f.root().join("escaped.pid");
+        let mut command = f.command("first", "0.1", "0", None);
+        command
+            .env("FAKE_CLAUDE_ESCAPED_PID", &pid_file)
+            .env("FAKE_CLAUDE_STDOUT", "normal stdout")
+            .env("FAKE_CLAUDE_STDERR", "normal stderr");
+        let mut first = Runner {
+            child: command.spawn().unwrap(),
+            descendants: vec![],
+        };
+        let _escaped = fixture_process(&pid_file, true);
+        let started = Instant::now();
+        wait_for(|| {
+            first.child.try_wait().unwrap().is_some() || started.elapsed() > Duration::from_secs(3)
+        });
+        assert!(
+            first.child.try_wait().unwrap().is_some(),
+            "runner hung draining inherited stdout"
+        );
+        assert!(first.wait().success());
+        let log: String = f
+            .conn
+            .query_row(
+                "SELECT log_path FROM runs WHERE job_id='first-id'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let log = std::fs::read_to_string(log).unwrap();
+        assert!(log.contains("normal stdout") && log.contains("normal stderr"));
+    }
+
+    #[test]
+    fn deferral_write_failure_warns_once_and_exits_zero() {
+        let f = Fixture::new();
+        f.conn.execute_batch("CREATE TRIGGER reject_deferral BEFORE INSERT ON runs WHEN NEW.disposition='deferred_bot_busy' BEGIN SELECT RAISE(FAIL,'test deferral failure'); END;").unwrap();
+        let mut first = f.runner("first", "1", "0", None);
+        f.started("first");
+        let out = f
+            .command("second", "0", "0", None)
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr)
+                .matches("deferral bookkeeping failed")
+                .count(),
+            1
+        );
+        assert!(!f.root().join("second.argv").exists());
+        assert!(first.wait().success());
+    }
+
+    #[test]
+    fn reader_deferral_detail_does_not_name_stale_exclusive_run() {
+        let f = Fixture::new();
+        f.conn
+            .execute(
+                "UPDATE jobs SET memory_access='read' WHERE name='first'",
+                [],
+            )
+            .unwrap();
+        std::fs::create_dir_all(f.root().join("locks")).unwrap();
+        std::fs::write(f.root().join("locks/bot-bot.lock"),serde_json::json!({"runner_pid":2147483647_u32,"runner_started_at":1,"child_pgid":null,"run_id":"stale-exclusive"}).to_string()).unwrap();
+        let mut first = f.runner("first", "1", "0", None);
+        f.started("first");
+        let mut second = f.runner("second", "0", "0", None);
+        assert!(second.wait().success());
+        let detail: String = f
+            .conn
+            .query_row(
+                "SELECT disposition_detail FROM runs WHERE job_id='second-id'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(detail.starts_with("bot busy:"), "{detail}");
+        assert!(
+            !detail.contains("waiting") && !detail.contains("stale-exclusive"),
+            "{detail}"
+        );
+        assert!(first.wait().success());
+    }
+
+    #[test]
+    fn plain_and_memory_disabled_jobs_inherit_stdin() {
+        use std::io::Write;
+        for disabled in [false, true] {
+            let f = Fixture::new();
+            if disabled {
+                f.conn
+                    .execute("UPDATE kronbots SET memory_enabled=0", [])
+                    .unwrap();
+            } else {
+                f.conn
+                    .execute("UPDATE jobs SET kronbot_id=NULL", [])
+                    .unwrap();
+            }
+            let sink = f.root().join("stdin");
+            let mut child = f
+                .command("first", "0", "0", None)
+                .env("FAKE_CLAUDE_STDIN_SINK", &sink)
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(b"inherited input\n")
+                .unwrap();
+            let mut first = Runner {
+                child,
+                descendants: vec![],
+            };
+            assert!(first.wait().success());
+            assert_eq!(std::fs::read_to_string(sink).unwrap(), "inherited input\n");
+        }
+    }
+
+    #[test]
+    fn plain_and_memory_disabled_jobs_leave_background_process_alive() {
+        for disabled in [false, true] {
+            let f = Fixture::new();
+            if disabled {
+                f.conn
+                    .execute("UPDATE kronbots SET memory_enabled=0", [])
+                    .unwrap();
+            } else {
+                f.conn
+                    .execute("UPDATE jobs SET kronbot_id=NULL", [])
+                    .unwrap();
+            }
+            let pid_file = f.root().join("background.pid");
+            let sink = f.root().join("background.sink");
+            let child = f
+                .command("first", "0.3", "0", None)
+                .env("FAKE_CLAUDE_BACKGROUND_PID", &pid_file)
+                .env("FAKE_CLAUDE_BACKGROUND_SINK", &sink)
+                .spawn()
+                .unwrap();
+            let _background = fixture_process(&pid_file, false);
+            let mut first = Runner {
+                child,
+                descendants: vec![],
+            };
+            assert!(first.wait().success());
+            let size = std::fs::metadata(&sink).unwrap().len();
+            std::thread::sleep(Duration::from_millis(450));
+            assert!(
+                std::fs::metadata(&sink).unwrap().len() > size,
+                "plain job stopped its background process"
+            );
+        }
+    }
+
+    #[test]
+    fn plain_job_takes_no_bot_lock() {
+        let f = Fixture::new();
+        f.conn
+            .execute("UPDATE jobs SET kronbot_id=NULL", [])
+            .unwrap();
+        let mut plain = f.runner("first", "0", "0", None);
+        assert!(plain.wait().success());
+        assert!(!f.root().join("locks").exists());
+        f.conn
+            .execute("UPDATE jobs SET kronbot_id='bot'", [])
+            .unwrap();
+        f.conn
+            .execute("UPDATE kronbots SET memory_enabled=0", [])
+            .unwrap();
+        let mut disabled = f.runner("second", "0", "0", None);
+        assert!(disabled.wait().success());
+        assert!(!f.root().join("locks").exists());
+        assert!(!f.root().join("kronbots/bot/bot.lock").exists());
+    }
+}

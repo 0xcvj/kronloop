@@ -6,6 +6,10 @@
 #   FAKE_CLAUDE_STDOUT: string printed to stdout
 #   FAKE_CLAUDE_STDERR: string printed to stderr
 #   FAKE_CLAUDE_SLEEP:  seconds to sleep before exiting (default 0)
+#   FAKE_CLAUDE_SPAWN_GRANDCHILD: sink appended to every 0.2 s
+#   FAKE_CLAUDE_STDIN_SINK: receive inherited stdin
+#   FAKE_CLAUDE_BACKGROUND_PID/SINK: background writer with redirected pipes
+#   FAKE_CLAUDE_ESCAPED_PID: setsid child retaining stdout/stderr
 #   FAKE_CLAUDE_EXIT:   exit code (default 0)
 set -eu
 if [[ -n "${FAKE_CLAUDE_ARGV_SINK:-}" ]]; then
@@ -15,6 +19,18 @@ if [[ -n "${FAKE_CLAUDE_STDOUT:-}" ]]; then printf '%s\n' "$FAKE_CLAUDE_STDOUT";
 if [[ -n "${FAKE_CLAUDE_STDERR:-}" ]]; then printf '%s\n' "$FAKE_CLAUDE_STDERR" 1>&2; fi
 if [[ -n "${FAKE_CLAUDE_WRITE_FILE:-}" ]]; then
   printf '%s' "${FAKE_CLAUDE_WRITE_CONTENT:-}" > "$FAKE_CLAUDE_WRITE_FILE"
+fi
+if [[ -n "${FAKE_CLAUDE_SPAWN_GRANDCHILD:-}" ]]; then
+  bash -c 'while true; do printf "tick\n" >> "$FAKE_CLAUDE_SPAWN_GRANDCHILD"; sleep 0.2; done' &
+fi
+if [[ -n "${FAKE_CLAUDE_STDIN_SINK:-}" ]]; then
+  cat > "$FAKE_CLAUDE_STDIN_SINK"
+fi
+if [[ -n "${FAKE_CLAUDE_BACKGROUND_PID:-}" ]]; then
+  bash -c 'printf "%s\n" "$$" > "$FAKE_CLAUDE_BACKGROUND_PID"; while true; do printf "tick\n" >> "$FAKE_CLAUDE_BACKGROUND_SINK"; sleep 0.2; done' >/dev/null 2>&1 &
+fi
+if [[ -n "${FAKE_CLAUDE_ESCAPED_PID:-}" ]]; then
+  setsid bash -c 'printf "%s\n" "$$" > "$FAKE_CLAUDE_ESCAPED_PID"; sleep 60' &
 fi
 sleep "${FAKE_CLAUDE_SLEEP:-0}"
 exit "${FAKE_CLAUDE_EXIT:-0}"

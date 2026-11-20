@@ -12,6 +12,7 @@ chrono.workspace = true
 cron.workspace = true
 directories.workspace = true
 garde.workspace = true
+fs2 = "0.4"
 serde.workspace = true
 serde_json.workspace = true
 shlex = "1"

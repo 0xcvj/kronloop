@@ -153,21 +153,14 @@ async fn run(selector: &JobSelector) -> Result<i32> {
         Ok("manual") => Trigger::Manual,
         _ => Trigger::Scheduled,
     };
-    let run_row = repo.start_run(&dirs, &job.id, trigger).await?;
-    let log_path = PathBuf::from(&run_row.log_path);
+    let mut warnings = Vec::new();
 
     let prompt = std::fs::read_to_string(&prompt_path).context("read prompt")?;
     let kronbot = if let Some(id) = &job.kronbot_id {
         match repo.get_kronbot(id).await {
             Ok(bot) => Some(bot),
             Err(error) if kronloop_core::kronbot::invocation::is_kronbot_not_found(&error) => {
-                let mut writer = log_writer::TimestampingWriter::open(&log_path).await?;
-                writer
-                    .write_line(
-                        format!("kronbot {id} not found; running as a plain job").as_bytes(),
-                        log_writer::Stream::Stderr,
-                    )
-                    .await?;
+                warnings.push(format!("kronbot {id} not found; running as a plain job"));
                 None
             }
             Err(error) => return Err(error.into()),
@@ -175,6 +168,100 @@ async fn run(selector: &JobSelector) -> Result<i32> {
     } else {
         None
     };
+    // Lock order: job -> (host upkeep for upkeep only) -> bot -> DB write.
+    // There is no in-flight run row and no write transaction while waiting.
+    let bot_lock = if let Some(bot) = kronbot.as_ref().filter(|bot| bot.memory_enabled) {
+        use kronloop_core::lock::{BotLock, LockAttempt, LockMode};
+        let mode = if job.memory_access == kronloop_core::job::MemoryAccess::Read {
+            LockMode::Shared
+        } else {
+            LockMode::Exclusive
+        };
+        let attempt = match BotLock::try_acquire(&dirs, &bot.id, mode) {
+            Ok(LockAttempt::Busy(record)) => {
+                let detail = bot_busy_detail(&bot.name, record.as_ref());
+                tracing::info!("{detail}");
+                warnings.push(detail);
+                BotLock::acquire_within(&dirs, &bot.id, mode, bot_lock_wait()).await
+            }
+            result => result,
+        };
+        match attempt {
+            Ok(LockAttempt::Acquired(lock)) => {
+                // A killed runner's child may still be writing. Stop it before
+                // taking a snapshot, creating a row or starting another CLI.
+                if let Some(previous) = lock.previous_record() {
+                    recover_group(previous).await;
+                }
+                match lock.previous_readers() {
+                    Ok(records) => {
+                        for record in records {
+                            if timeout::recorded_runner_is_dead(&record) {
+                                recover_group(&record).await;
+                                if let Err(error) = lock.clear_reader(&record) {
+                                    warnings
+                                        .push(format!("Kronbot lock bookkeeping failed: {error}"));
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        warnings.push(format!("Kronbot lock bookkeeping failed: {error}"))
+                    }
+                }
+                Some(std::sync::Arc::new(lock))
+            }
+            Ok(LockAttempt::Busy(record)) => {
+                let detail = deferred_bot_detail(&bot.name, record.as_ref());
+                let deferred = repo
+                    .record_deferred_run(
+                        &dirs,
+                        trigger,
+                        &kronloop_core::run::RunOrigin::Job {
+                            job_id: job.id.clone(),
+                        },
+                        Some(&bot.id),
+                        kronloop_core::run::Disposition::DeferredBotBusy,
+                        &detail,
+                    )
+                    .await;
+                match deferred {
+                    Ok(deferred) => {
+                        if let Ok(mut writer) = log_writer::TimestampingWriter::open(
+                            std::path::Path::new(&deferred.log_path),
+                        )
+                        .await
+                        {
+                            let _ = writer
+                                .write_line(detail.as_bytes(), log_writer::Stream::Stderr)
+                                .await;
+                        }
+                    }
+                    Err(error) => tracing::warn!("Kronbot deferral bookkeeping failed: {error}"),
+                }
+                return Ok(0);
+            }
+            Err(error) => {
+                warnings.push(format!(
+                    "Kronbot lock bookkeeping failed; proceeding without bot lock: {error}"
+                ));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let run_row = repo.start_run(&dirs, &job.id, trigger).await?;
+    let log_path = PathBuf::from(&run_row.log_path);
+    if !warnings.is_empty() {
+        if let Ok(mut writer) = log_writer::TimestampingWriter::open(&log_path).await {
+            for warning in &warnings {
+                let _ = writer
+                    .write_line(warning.as_bytes(), log_writer::Stream::Stderr)
+                    .await;
+            }
+        }
+    }
     let memory_dir = kronbot.as_ref().map(|bot| dirs.kronbot_memory_dir(&bot.id));
     let invocation = kronloop_core::kronbot::invocation::build_invocation(
         &job,
@@ -265,8 +352,41 @@ async fn run(selector: &JobSelector) -> Result<i32> {
         env,
         log_path: log_path.clone(),
         timeout: Duration::from_secs(job.timeout_sec as u64),
+        manage_process_group: kronbot.as_ref().is_some_and(|bot| bot.memory_enabled),
+        stdin: None,
+        on_spawn: bot_lock.as_ref().map(|lock| {
+            let lock = std::sync::Arc::clone(lock);
+            let run_id = run_row.id.clone();
+            let log_path = log_path.clone();
+            let runner_pid = std::process::id();
+            let runner_started_at = timeout::process_start_time(runner_pid).unwrap_or(0);
+            Box::new(move |pgid| {
+                let record = kronloop_core::lock::LockRecord {
+                    runner_pid,
+                    runner_started_at,
+                    child_pgid: Some(pgid),
+                    child_started_at: timeout::process_start_time(pgid as u32),
+                    run_id: Some(run_id),
+                };
+                if let Err(error) = lock.track_child(&record) {
+                    // The callback is synchronous and cannot replace the CLI's exit code.
+                    use std::io::Write;
+                    if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(log_path) {
+                        let _ = writeln!(file, "Kronbot lock bookkeeping failed: {error}");
+                    }
+                }
+            }) as Box<dyn FnOnce(i32) + Send>
+        }),
     })
-    .await?;
+    .await;
+    // spawn_and_stream stops the group even on a stream/wait failure. Forget
+    // its identity while still holding the bot lock, including error returns.
+    if let Some(lock) = bot_lock.as_ref() {
+        if let Err(error) = lock.clear_child_record() {
+            tracing::warn!("Kronbot lock bookkeeping failed: {error}");
+        }
+    }
+    let outcome = outcome?;
 
     repo.finish_run(
         &run_row.id,
@@ -319,6 +439,9 @@ async fn run(selector: &JobSelector) -> Result<i32> {
         }
     }
 
+    // The memory commit is complete; hooks do not extend the bot lock span.
+    drop(bot_lock);
+
     if let Some(hook_path) = job.post_run_hook.as_deref() {
         let duration_sec = (outcome.duration_ms / 1000).max(0) as u64;
         let hook_env: BTreeMap<String, String> = job
@@ -338,6 +461,42 @@ async fn run(selector: &JobSelector) -> Result<i32> {
     }
 
     Ok(outcome.exit_code)
+}
+
+fn bot_lock_wait() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Ok(value) = std::env::var("KRONLOOP_BOT_LOCK_WAIT_MS") {
+        if let Ok(ms) = value.parse::<u64>() {
+            return Duration::from_millis(ms);
+        }
+    }
+    kronloop_core::lock::BOT_LOCK_WAIT
+}
+
+fn bot_busy_detail(bot: &str, record: Option<&kronloop_core::lock::LockRecord>) -> String {
+    format!(
+        "waiting for {bot} (held by run {})",
+        record
+            .and_then(|r| r.run_id.as_deref())
+            .unwrap_or("unknown")
+    )
+}
+
+fn deferred_bot_detail(bot: &str, record: Option<&kronloop_core::lock::LockRecord>) -> String {
+    match record.and_then(|r| r.run_id.as_deref()) {
+        Some(run_id) => format!("bot busy: {bot} held by run {run_id}"),
+        None => format!("bot busy: {bot}; holder could not be determined"),
+    }
+}
+
+async fn recover_group(record: &kronloop_core::lock::LockRecord) {
+    #[cfg(unix)]
+    if timeout::recorded_runner_is_dead(record) {
+        timeout::stop_recorded_group(record, Duration::from_secs(10)).await;
+    }
+    // Windows' kill-on-close job object stops the group when its runner dies.
+    #[cfg(windows)]
+    let _ = record;
 }
 
 async fn lookup_job(
@@ -543,6 +702,9 @@ mod spawn_tests {
         env.insert("FAKE_CLAUDE_EXIT".into(), "7".into());
 
         let outcome = spawn_and_stream(SpawnSpec {
+            manage_process_group: false,
+            stdin: None,
+            on_spawn: None,
             program: fixture_sh(),
             args: vec!["-p".into(), "noop".into()],
             cwd: None,
@@ -580,6 +742,9 @@ mod timeout_tests {
         env.insert("FAKE_CLAUDE_SLEEP".into(), "10".into());
 
         let outcome = spawn_and_stream(SpawnSpec {
+            manage_process_group: false,
+            stdin: None,
+            on_spawn: None,
             program: fixture_sh(),
             args: vec![],
             cwd: None,
