@@ -133,8 +133,8 @@ export interface HealthReport {
   keyring: HealthSegment;
   scheduler: HealthSegment;
   runner: HealthSegment;
-  /** Kronbot memory: the worst level across bots; names quarantined bots. Always sent by `health_check`; optional so older fixtures still type. */
-  memory?: HealthSegment;
+  /** Kronbot memory: the worst level across bots; names quarantined bots. Always sent by `health_check`. */
+  memory: HealthSegment;
   next_fire_ms: number | null;
   version: string;
   kronbot_ready: boolean;
