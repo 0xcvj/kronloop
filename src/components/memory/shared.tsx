@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { leaveRow, lineIn, useMotion, captureRows, flipFrom } from "@/lib/motion";
 import { useGSAP } from "@gsap/react";
-import type { Flip } from "@/lib/motion";
 
 // Shared by the Memory tab parts and the Owner page. Every action follows
 // D23: call the backend, refetch, show what came back (never the optimistic
@@ -26,7 +25,7 @@ export function useMemoryAction(scope: RefObject<HTMLElement | null>, rowsKey = 
   const { reduced } = useMotion(scope);
   const [pending, setPending] = useState<string | null>(null);
   const [message, setMessage] = useState<ActionMessage | null>(null);
-  const flip = useRef<Flip.FlipState | null>(null);
+  const flip = useRef<ReturnType<typeof captureRows>>(null);
 
   // After a refetch changed the rows, close (or open) the gap.
   useGSAP(() => {
