@@ -278,6 +278,12 @@ async fn write_block(
     let memory_dir = dirs.kronbot_memory_dir(&bot.id);
     let run_dir = dirs.kronbot_run_dir(&bot.id, run_id);
     let notes_file = run_dir.join("notes.md");
+    // Test hook (debug builds only, like `KRONLOOP_BOT_LOCK_WAIT_MS`): the
+    // block fails after the manifest was opened.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("KRONLOOP_TEST_FAIL_MEMORY_BLOCK").is_some() {
+        anyhow::bail!("test hook: the memory block failed");
+    }
     let mut ctx = repo.build_context(dirs, bot, Some(job), task).await?;
     ctx.rules = memory_rules(&memory_dir, &notes_file);
     let text = ctx.render();
