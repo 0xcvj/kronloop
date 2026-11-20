@@ -584,9 +584,11 @@ impl Repo {
                 .decide(proposal, ProposalState::Superseded, decided_by)
                 .await;
         }
-        // Blocked: where an owner revision is stored (see the lane report).
-        let _ = (dirs, payload);
-        Err(invalid("an `owner_profile` proposal is not applied yet"))
+        // The approval was already checked for "inside a run" by the caller.
+        self.save_owner_profile_as(dirs, &payload.text, "approval", Some(&proposal.id), false)
+            .await?;
+        self.decide(proposal, ProposalState::Approved, decided_by)
+            .await
     }
 
     /// The owner says no. Nothing is written to any file.
