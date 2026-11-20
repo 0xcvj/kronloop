@@ -9,6 +9,14 @@ use std::collections::BTreeSet;
 
 pub async fn run(rt: &Runtime, args: JobUpdate, json: bool) -> anyhow::Result<()> {
     let j = job_by_ident(&rt.repo, &args.ident).await?;
+    // `--kronbot` attaches (or with `none` detaches) a bot: either way a
+    // Kronbot's job before or after the change.
+    let attaches = args.kronbot.as_deref().filter(|s| *s != "none");
+    crate::memory_ops::refuse_bot_job_here(
+        j.kronbot_id.as_deref(),
+        attaches,
+        "changing a Kronbot's job",
+    )?;
     let mut changed: BTreeSet<&'static str> = BTreeSet::new();
     let mut patch = JobPatch::default();
 
@@ -63,6 +71,8 @@ pub async fn run(rt: &Runtime, args: JobUpdate, json: bool) -> anyhow::Result<()
         let _ = rt.scheduler.uninstall(&updated.id);
         rt.scheduler.install(&updated, &rt.runner_path)?;
     }
+
+    super::memory_common::warn_collisions(rt, &updated.id).await;
 
     let fields: Vec<&str> = changed.iter().copied().collect();
     job_events::emit_job_update(&*rt.audit_sink, &updated.id, &fields, &rt.ctx);

@@ -1,0 +1,977 @@
+//! Layout 2 memory for the desktop: one command per core method, the same
+//! steps as `kronloopctl memory` (both use `memory_ops`). Writes never wait
+//! for the bot lock: while a run holds it they return that error at once.
+//! Every write is refused inside a run.
+//!
+//! Each command is a thin wrapper over a plain `async fn` taking the repo,
+//! the folders and `in_run`, so the in-module tests drive the same code.
+
+use super::jobs::ApiError;
+use super::memory_ops;
+use crate::state::{AppState, SchedulerInstaller};
+use kronloop_core::db::Repo;
+use kronloop_core::job_install::JobInstaller;
+use kronloop_core::kronbot::memory::Revision;
+use kronloop_core::kronbot::Kronbot;
+use kronloop_core::memory::health::{BotMemoryHealth, Collision};
+use kronloop_core::memory::notes::{NewNote, Note, NoteKind, NoteOrigin, NoteState};
+use kronloop_core::memory::owner::OwnerProfileRevision;
+use kronloop_core::memory::proposals::{Proposal, ProposalState};
+use kronloop_core::memory::{limits, Author, Rank, Trust};
+use kronloop_core::paths::Dirs;
+use kronloop_core::{CoreError, CoreResult};
+use serde_json::{json, Value};
+
+type Res<T> = Result<T, ApiError>;
+
+fn in_run() -> bool {
+    kronloop_core::env_mode::in_run()
+}
+
+fn ms_rfc3339(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        .unwrap_or_else(|| ms.to_string())
+}
+
+// ---- reads ----
+
+pub(crate) async fn context_preview(
+    repo: &Repo,
+    dirs: &Dirs,
+    bot: &str,
+    job: Option<&str>,
+) -> CoreResult<Value> {
+    let (bot, ctx) = memory_ops::context_preview(repo, dirs, bot, job).await?;
+    let budget = repo.memory_settings(&bot.id).await?.budget_chars;
+    Ok(memory_ops::context_json(&ctx, budget))
+}
+
+pub(crate) async fn list_entities(repo: &Repo, bot: &str) -> CoreResult<Vec<Value>> {
+    let bot = memory_ops::layout2_bot(repo, bot).await?;
+    let list = repo.list_entities(&bot.id, None, false).await?;
+    Ok(list.iter().map(memory_ops::entity_json).collect())
+}
+
+pub(crate) async fn get_entity(
+    repo: &Repo,
+    dirs: &Dirs,
+    bot: &str,
+    target: &str,
+) -> CoreResult<Value> {
+    let bot = memory_ops::layout2_bot(repo, bot).await?;
+    let rel = memory_ops::resolve_rel(repo, &bot, target).await?;
+    let text = std::fs::read_to_string(dirs.kronbot_memory_dir(&bot.id).join(&rel))?;
+    let entity = repo
+        .list_entities(&bot.id, None, true)
+        .await?
+        .into_iter()
+        .find(|e| e.path == rel);
+    Ok(json!({
+        "path": rel, "text": text, "entity": entity.as_ref().map(memory_ops::entity_json),
+    }))
+}
+
+pub(crate) async fn related(repo: &Repo, bot: &str, id: &str) -> CoreResult<Value> {
+    let bot = memory_ops::layout2_bot(repo, bot).await?;
+    if repo.get_entity(&bot.id, id).await?.is_none() {
+        return Err(memory_ops::invalid("id", format!("no memory entry `{id}`")));
+    }
+    Ok(memory_ops::related_json(&repo.related(&bot.id, id).await?))
+}
+
+pub(crate) async fn list_revisions(
+    repo: &Repo,
+    bot: &str,
+    overrides: bool,
+) -> CoreResult<Vec<Revision>> {
+    let bot = memory_ops::bot(repo, bot).await?;
+    Ok(repo
+        .list_memory_revisions(&bot.id, 1000)
+        .await?
+        .into_iter()
+        .filter(|r| !overrides || r.r#override)
+        .collect())
+}
+
+pub(crate) async fn list_notes(
+    repo: &Repo,
+    bot: &str,
+    state: Option<&str>,
+) -> CoreResult<Vec<Note>> {
+    let bot = memory_ops::bot(repo, bot).await?;
+    let state = match state {
+        None => None,
+        Some(s) => Some(
+            NoteState::parse(s)
+                .ok_or_else(|| memory_ops::invalid("state", format!("unknown note state `{s}`")))?,
+        ),
+    };
+    repo.list_notes(&bot.id, state).await
+}
+
+pub(crate) async fn review_list(repo: &Repo, bot: &str) -> CoreResult<Value> {
+    let bot = memory_ops::bot(repo, bot).await?;
+    let (revisions, proposals) = memory_ops::review_list(repo, &bot).await?;
+    Ok(json!({ "revisions": revisions, "proposals": proposals }))
+}
+
+pub(crate) async fn list_proposals(repo: &Repo, bot: Option<&str>) -> CoreResult<Vec<Proposal>> {
+    let bot_id = match bot {
+        Some(b) => Some(memory_ops::bot(repo, b).await?.id),
+        None => None,
+    };
+    repo.list_proposals(bot_id.as_deref(), Some(ProposalState::Proposed))
+        .await
+}
+
+pub(crate) async fn owner_profile(repo: &Repo) -> CoreResult<Value> {
+    let approved = repo.list_owner_profile_revisions(1).await?.pop();
+    let text = approved
+        .as_ref()
+        .map(|r| r.after_text.clone())
+        .unwrap_or_default();
+    Ok(json!({
+        "chars": text.chars().count(), "text": text,
+        "limit": limits::OWNER_PROFILE_CHARS, "revision": approved,
+    }))
+}
+
+pub(crate) async fn health(
+    repo: &Repo,
+    dirs: &Dirs,
+    bot: Option<&str>,
+) -> CoreResult<Vec<BotMemoryHealth>> {
+    let bot_id = match bot {
+        Some(b) => Some(memory_ops::bot(repo, b).await?.id),
+        None => None,
+    };
+    repo.memory_health(
+        dirs,
+        bot_id.as_deref(),
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .await
+}
+
+pub(crate) async fn job_collisions(repo: &Repo, job: &str) -> CoreResult<Vec<Collision>> {
+    let job = memory_ops::job(repo, job).await?;
+    repo.job_collisions(&job.id, chrono::Utc::now().timestamp_millis())
+        .await
+}
+
+// ---- writes (each refused inside a run; the lock is never waited for) ----
+
+pub(crate) async fn save_entity(
+    repo: &Repo,
+    dirs: &Dirs,
+    bot: &str,
+    target: &str,
+    text: &str,
+    in_run: bool,
+) -> CoreResult<Value> {
+    let saved = memory_ops::save_entity(repo, dirs, bot, target, text, in_run).await?;
+    Ok(json!({
+        "path": saved.path, "text": saved.text, "revision": saved.revision,
+        "flags": saved.report.flags, "held": saved.report.held,
+    }))
+}
+
+pub(crate) async fn add_note(repo: &Repo, bot: &str, text: &str, in_run: bool) -> CoreResult<Note> {
+    memory_ops::refuse_in_run(in_run, "adding an owner note")?;
+    let bot = memory_ops::bot(repo, bot).await?;
+    let note = repo
+        .add_note(NewNote {
+            bot_id: &bot.id,
+            kind: NoteKind::Fact,
+            text: text.trim_end_matches('\n'),
+            about: None,
+            author: Author::Owner,
+            rank: Rank::Owner,
+            trust: Trust::Owner,
+            origin: NoteOrigin::Owner,
+            run_id: None,
+        })
+        .await?;
+    repo.list_notes(&bot.id, None)
+        .await?
+        .into_iter()
+        .find(|n| n.id == note.id)
+        .ok_or_else(|| memory_ops::invalid("note", "the note was not stored"))
+}
+
+/// A stale proposal comes back with state `superseded` (nothing written).
+pub(crate) async fn approve_proposal(
+    repo: &Repo,
+    dirs: &Dirs,
+    id: &str,
+    in_run: bool,
+) -> CoreResult<Proposal> {
+    memory_ops::refuse_in_run(in_run, "approving a proposal")?;
+    repo.approve_proposal(dirs, id, "gui").await
+}
+
+pub(crate) async fn reject_proposal(repo: &Repo, id: &str, in_run: bool) -> CoreResult<Proposal> {
+    memory_ops::refuse_in_run(in_run, "rejecting a proposal")?;
+    repo.reject_proposal(id, "gui").await
+}
+
+pub(crate) async fn save_owner_profile(
+    repo: &Repo,
+    dirs: &Dirs,
+    text: &str,
+    in_run: bool,
+) -> CoreResult<OwnerProfileRevision> {
+    memory_ops::refuse_in_run(in_run, "saving the owner profile")?;
+    let saved = repo.save_owner_profile(dirs, text, "gui").await?;
+    repo.list_owner_profile_revisions(1)
+        .await?
+        .pop()
+        .filter(|r| r.id == saved.id)
+        .ok_or_else(|| memory_ops::invalid("owner_profile", "the owner profile was not stored"))
+}
+
+pub(crate) async fn upgrade(
+    repo: &Repo,
+    dirs: &Dirs,
+    bot: &str,
+    in_run: bool,
+) -> CoreResult<Value> {
+    memory_ops::refuse_in_run(in_run, "upgrading memory")?;
+    let bot = memory_ops::bot(repo, bot).await?;
+    let report = repo.upgrade_to_layout2(dirs, &bot).await?;
+    let after = repo.get_kronbot(&bot.id).await?;
+    Ok(json!({ "memory_layout": after.memory_layout, "report": report }))
+}
+
+pub(crate) async fn downgrade(
+    repo: &Repo,
+    dirs: &Dirs,
+    bot: &str,
+    in_run: bool,
+) -> CoreResult<Value> {
+    memory_ops::refuse_in_run(in_run, "downgrading memory")?;
+    let bot = memory_ops::bot(repo, bot).await?;
+    repo.downgrade_to_layout1(dirs, &bot).await?;
+    let after = repo.get_kronbot(&bot.id).await?;
+    Ok(json!({ "memory_layout": after.memory_layout }))
+}
+
+pub(crate) async fn dismiss_legacy(repo: &Repo, bot: &str, in_run: bool) -> CoreResult<Value> {
+    memory_ops::refuse_in_run(in_run, "dismissing the legacy block")?;
+    let bot = memory_ops::layout2_bot(repo, bot).await?;
+    repo.dismiss_legacy_block(&bot.id).await?;
+    let on = repo.memory_settings(&bot.id).await?.legacy_block;
+    Ok(json!({ "legacy_block": on }))
+}
+
+pub(crate) async fn quarantine(
+    repo: &Repo,
+    dirs: &Dirs,
+    bot: &str,
+    reason: Option<&str>,
+    stop_jobs: bool,
+    installer: &dyn JobInstaller,
+    in_run: bool,
+) -> CoreResult<Kronbot> {
+    memory_ops::refuse_in_run(in_run, "quarantining a bot")?;
+    let bot = memory_ops::bot(repo, bot).await?;
+    let reason = reason
+        .filter(|r| !r.trim().is_empty())
+        .unwrap_or("quarantined by the owner");
+    repo.quarantine(dirs, &bot.id, reason, stop_jobs, installer)
+        .await?;
+    repo.get_kronbot(&bot.id).await
+}
+
+pub(crate) async fn release(repo: &Repo, bot: &str, in_run: bool) -> CoreResult<Kronbot> {
+    memory_ops::refuse_in_run(in_run, "releasing a quarantine")?;
+    let bot = memory_ops::bot(repo, bot).await?;
+    repo.release_quarantine(&bot.id, "gui").await?;
+    repo.get_kronbot(&bot.id).await
+}
+
+pub(crate) async fn restore_at(
+    repo: &Repo,
+    dirs: &Dirs,
+    bot: &str,
+    at: &str,
+    in_run: bool,
+) -> CoreResult<Value> {
+    memory_ops::refuse_in_run(in_run, "restoring memory")?;
+    let at_ms = chrono::DateTime::parse_from_rfc3339(at)
+        .map_err(|e| memory_ops::invalid("at", format!("`{at}` is not an RFC 3339 time: {e}")))?
+        .timestamp_millis();
+    let bot = memory_ops::layout2_bot(repo, bot).await?;
+    let report = repo.restore_at(dirs, &bot, at_ms).await?;
+    Ok(json!({
+        "at": ms_rfc3339(report.at),
+        "undo_at": report.undo_at.map(ms_rfc3339),
+        "report": report,
+    }))
+}
+
+fn api<T>(r: CoreResult<T>) -> Res<T> {
+    r.map_err(|e: CoreError| e.into())
+}
+
+// ---- Tauri commands ----
+
+#[tauri::command]
+pub async fn memory_context_preview(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+    job: Option<String>,
+) -> Res<Value> {
+    api(context_preview(&state.repo, &state.dirs, &bot, job.as_deref()).await)
+}
+
+#[tauri::command]
+pub async fn memory_list_entities(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+) -> Res<Vec<Value>> {
+    api(list_entities(&state.repo, &bot).await)
+}
+
+#[tauri::command]
+pub async fn memory_get_entity(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+    target: String,
+) -> Res<Value> {
+    api(get_entity(&state.repo, &state.dirs, &bot, &target).await)
+}
+
+#[tauri::command]
+pub async fn memory_save_entity(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+    target: String,
+    text: String,
+) -> Res<Value> {
+    api(save_entity(&state.repo, &state.dirs, &bot, &target, &text, in_run()).await)
+}
+
+#[tauri::command]
+pub async fn memory_related(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+    id: String,
+) -> Res<Value> {
+    api(related(&state.repo, &bot, &id).await)
+}
+
+#[tauri::command]
+pub async fn memory_list_revisions(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+    overrides: Option<bool>,
+) -> Res<Vec<Revision>> {
+    api(list_revisions(&state.repo, &bot, overrides.unwrap_or(false)).await)
+}
+
+#[tauri::command]
+pub async fn memory_revert_revision(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+    revision: String,
+) -> Res<Revision> {
+    api(memory_ops::revert_revision(&state.repo, &state.dirs, &bot, &revision, in_run()).await)
+}
+
+#[tauri::command]
+pub async fn memory_trust_revision(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+    revision: String,
+) -> Res<Revision> {
+    api(memory_ops::trust_revision(&state.repo, &bot, &revision, in_run()).await)
+}
+
+#[tauri::command]
+pub async fn memory_clear_host(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+    host: String,
+) -> Res<bool> {
+    api(memory_ops::clear_host(&state.repo, &bot, &host, in_run()).await)
+}
+
+#[tauri::command]
+pub async fn memory_list_notes(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+    note_state: Option<String>,
+) -> Res<Vec<Note>> {
+    api(list_notes(&state.repo, &bot, note_state.as_deref()).await)
+}
+
+#[tauri::command]
+pub async fn memory_add_note(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+    text: String,
+) -> Res<Note> {
+    api(add_note(&state.repo, &bot, &text, in_run()).await)
+}
+
+#[tauri::command]
+pub async fn memory_review_list(state: tauri::State<'_, AppState>, bot: String) -> Res<Value> {
+    api(review_list(&state.repo, &bot).await)
+}
+
+#[tauri::command]
+pub async fn memory_list_proposals(
+    state: tauri::State<'_, AppState>,
+    bot: Option<String>,
+) -> Res<Vec<Proposal>> {
+    api(list_proposals(&state.repo, bot.as_deref()).await)
+}
+
+#[tauri::command]
+pub async fn memory_approve_proposal(
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Res<Proposal> {
+    api(approve_proposal(&state.repo, &state.dirs, &id, in_run()).await)
+}
+
+#[tauri::command]
+pub async fn memory_reject_proposal(
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Res<Proposal> {
+    api(reject_proposal(&state.repo, &id, in_run()).await)
+}
+
+#[tauri::command]
+pub async fn owner_profile_get(state: tauri::State<'_, AppState>) -> Res<Value> {
+    api(owner_profile(&state.repo).await)
+}
+
+#[tauri::command]
+pub async fn owner_profile_save(
+    state: tauri::State<'_, AppState>,
+    text: String,
+) -> Res<OwnerProfileRevision> {
+    api(save_owner_profile(&state.repo, &state.dirs, &text, in_run()).await)
+}
+
+#[tauri::command]
+pub async fn memory_upgrade(state: tauri::State<'_, AppState>, bot: String) -> Res<Value> {
+    api(upgrade(&state.repo, &state.dirs, &bot, in_run()).await)
+}
+
+#[tauri::command]
+pub async fn memory_downgrade(state: tauri::State<'_, AppState>, bot: String) -> Res<Value> {
+    api(downgrade(&state.repo, &state.dirs, &bot, in_run()).await)
+}
+
+#[tauri::command]
+pub async fn memory_dismiss_legacy(state: tauri::State<'_, AppState>, bot: String) -> Res<Value> {
+    api(dismiss_legacy(&state.repo, &bot, in_run()).await)
+}
+
+#[tauri::command]
+pub async fn memory_quarantine(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+    reason: Option<String>,
+    stop_jobs: Option<bool>,
+) -> Res<Kronbot> {
+    let installer = SchedulerInstaller(state.scheduler.as_ref());
+    api(quarantine(
+        &state.repo,
+        &state.dirs,
+        &bot,
+        reason.as_deref(),
+        stop_jobs.unwrap_or(false),
+        &installer,
+        in_run(),
+    )
+    .await)
+}
+
+#[tauri::command]
+pub async fn memory_release(state: tauri::State<'_, AppState>, bot: String) -> Res<Kronbot> {
+    api(release(&state.repo, &bot, in_run()).await)
+}
+
+#[tauri::command]
+pub async fn memory_restore_at(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+    at: String,
+) -> Res<Value> {
+    api(restore_at(&state.repo, &state.dirs, &bot, &at, in_run()).await)
+}
+
+#[tauri::command]
+pub async fn memory_health(
+    state: tauri::State<'_, AppState>,
+    bot: Option<String>,
+) -> Res<Vec<BotMemoryHealth>> {
+    api(health(&state.repo, &state.dirs, bot.as_deref()).await)
+}
+
+#[tauri::command]
+pub async fn memory_job_collisions(
+    state: tauri::State<'_, AppState>,
+    job: String,
+) -> Res<Vec<Collision>> {
+    api(job_collisions(&state.repo, &job).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kronloop_core::kronbot::NewKronbot;
+    use kronloop_core::memory::proposals::ProposalKind;
+    use std::collections::BTreeMap;
+
+    struct NoInstaller;
+    impl JobInstaller for NoInstaller {
+        fn install(&self, _: &kronloop_core::job::Job, _: &std::path::Path) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn uninstall(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct Fx {
+        root: std::path::PathBuf,
+        dirs: Dirs,
+        repo: Repo,
+        bot: String,
+    }
+    impl Drop for Fx {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// A temp data dir with one Kronbot (`bot`), on layout 1 or 2.
+    async fn fx(layout2: bool) -> Fx {
+        let root = std::env::temp_dir().join(format!("kronloop-memcmd-{}", uuid::Uuid::new_v4()));
+        let dirs = Dirs {
+            data: root.clone(),
+            prompts: root.join("prompts"),
+            logs: root.join("logs"),
+            runs: root.join("runs"),
+            backups: root.join("backups"),
+            kronbots: root.join("kronbots"),
+        };
+        dirs.ensure().unwrap();
+        let repo = Repo::open_file(&dirs.db_path()).await.unwrap();
+        let bot = repo
+            .create_kronbot(
+                &dirs,
+                NewKronbot {
+                    name: "Bot".into(),
+                    role: "Writer".into(),
+                    instructions: "Write clearly.".into(),
+                    working_style: String::new(),
+                    default_runtime: None,
+                    default_model: None,
+                    default_tools: None,
+                    default_secret_keys: vec![],
+                    default_cwd: None,
+                    memory_enabled: None,
+                    memory_char_limit: None,
+                },
+            )
+            .await
+            .unwrap();
+        let f = Fx {
+            root,
+            dirs,
+            repo,
+            bot: bot.id,
+        };
+        if layout2 {
+            upgrade(&f.repo, &f.dirs, "bot", false).await.unwrap();
+        }
+        f
+    }
+
+    fn skill(body: &str) -> String {
+        format!("---\nid: hooks\nkind: skill\ntitle: Hooks\nrecorded_at: 2026-11-20T09:00:00Z\n---\n{body}")
+    }
+
+    fn read(f: &Fx, rel: &str) -> Option<String> {
+        std::fs::read_to_string(f.dirs.kronbot_memory_dir(&f.bot).join(rel)).ok()
+    }
+
+    async fn saved_rev(f: &Fx, body: &str) -> String {
+        let v = save_entity(
+            &f.repo,
+            &f.dirs,
+            "bot",
+            "skills/hooks.md",
+            &skill(body),
+            false,
+        )
+        .await
+        .unwrap();
+        v["revision"]["id"].as_str().unwrap().to_string()
+    }
+
+    fn msg(e: CoreError) -> String {
+        e.to_string()
+    }
+
+    #[tokio::test]
+    async fn save_entity_writes_owner_revision_and_refuses_over_limit() {
+        let f = fx(true).await;
+        let v = save_entity(
+            &f.repo,
+            &f.dirs,
+            "bot",
+            "skills/hooks.md",
+            &skill("Hi.\n"),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(v["revision"]["author"], "owner");
+        let file = get_entity(&f.repo, &f.dirs, "bot", "skills/hooks.md")
+            .await
+            .unwrap();
+        assert!(file["text"].as_str().unwrap().contains("Hi."));
+        let before = read(&f, "skills/hooks.md");
+        let err = save_entity(
+            &f.repo,
+            &f.dirs,
+            "bot",
+            "skills/hooks.md",
+            &skill(&"x".repeat(2_600)),
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(msg(err).contains("at most 2500"));
+        let err = save_entity(
+            &f.repo,
+            &f.dirs,
+            "bot",
+            "skills/hooks.md",
+            "---\nid: x\nbroken\n",
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(msg(err).contains("nothing was changed"));
+        assert_eq!(read(&f, "skills/hooks.md"), before);
+    }
+
+    #[tokio::test]
+    async fn revert_revision_restores_and_reports_conflict() {
+        let f = fx(true).await;
+        saved_rev(&f, "One.\n").await;
+        let two = saved_rev(&f, "Two.\n").await;
+        let r = memory_ops::revert_revision(&f.repo, &f.dirs, "bot", &two, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            r.source,
+            kronloop_core::kronbot::memory::RevisionSource::Revert
+        );
+        assert!(read(&f, "skills/hooks.md").unwrap().contains("One."));
+        saved_rev(&f, "Three.\n").await;
+        let err = memory_ops::revert_revision(&f.repo, &f.dirs, "bot", &two, false)
+            .await
+            .unwrap_err();
+        assert!(msg(err).contains("changed since that revision"));
+        assert!(read(&f, "skills/hooks.md").unwrap().contains("Three."));
+    }
+
+    #[tokio::test]
+    async fn trust_revision_clears_label_and_refuses_unknown_id() {
+        let f = fx(true).await;
+        saved_rev(&f, "Owner.\n").await;
+        std::fs::write(
+            f.dirs.kronbot_memory_dir(&f.bot).join("skills/hooks.md"),
+            skill("By hand.\n"),
+        )
+        .unwrap();
+        let bot = f.repo.get_kronbot(&f.bot).await.unwrap();
+        f.repo.commit_hand_edits(&f.dirs, &bot).await.unwrap();
+        let review = review_list(&f.repo, "bot").await.unwrap();
+        let id = review["revisions"][0]["id"].as_str().unwrap().to_string();
+        let r = memory_ops::trust_revision(&f.repo, "bot", &id, false)
+            .await
+            .unwrap();
+        assert!(r.trust_cleared_at.is_some());
+        let err = memory_ops::trust_revision(&f.repo, "bot", "nope", false)
+            .await
+            .unwrap_err();
+        assert!(msg(err).contains("no revision"));
+    }
+
+    #[tokio::test]
+    async fn clear_host_makes_host_known_and_refuses_empty() {
+        let f = fx(true).await;
+        assert!(memory_ops::clear_host(&f.repo, "bot", "Example.com", false)
+            .await
+            .unwrap());
+        assert!(memory_ops::clear_host(&f.repo, "bot", "  ", false)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn add_note_stores_owner_note_and_refuses_over_500() {
+        let f = fx(true).await;
+        let n = add_note(&f.repo, "bot", "Posts go out at 9.\n", false)
+            .await
+            .unwrap();
+        assert_eq!(n.rank, Rank::Owner);
+        assert_eq!(n.text, "Posts go out at 9.");
+        assert_eq!(list_notes(&f.repo, "bot", None).await.unwrap().len(), 1);
+        assert!(add_note(&f.repo, "bot", &"x".repeat(501), false)
+            .await
+            .is_err());
+        assert_eq!(list_notes(&f.repo, "bot", None).await.unwrap().len(), 1);
+    }
+
+    async fn hold(f: &Fx, rel: &str, base: Option<String>, after: &str) -> String {
+        f.repo
+            .hold(
+                ProposalKind::HeldEdit,
+                Some(&f.bot),
+                json!({"files": [{"path": rel, "after": after}]}),
+                BTreeMap::from([(rel.to_string(), base)]),
+            )
+            .await
+            .unwrap()
+            .id
+    }
+
+    #[tokio::test]
+    async fn approve_proposal_applies_and_stale_is_superseded() {
+        let f = fx(true).await;
+        let after = skill("Approved.\n");
+        let p = hold(&f, "skills/new.md", None, &after).await;
+        let out = approve_proposal(&f.repo, &f.dirs, &p, false).await.unwrap();
+        assert_eq!(out.state, ProposalState::Approved);
+        assert_eq!(read(&f, "skills/new.md").as_deref(), Some(after.as_str()));
+
+        let stale = hold(&f, "skills/late.md", None, &skill("Bot.\n")).await;
+        std::fs::write(
+            f.dirs.kronbot_memory_dir(&f.bot).join("skills/late.md"),
+            "mine",
+        )
+        .unwrap();
+        let out = approve_proposal(&f.repo, &f.dirs, &stale, false)
+            .await
+            .unwrap();
+        assert_eq!(out.state, ProposalState::Superseded);
+        assert_eq!(read(&f, "skills/late.md").as_deref(), Some("mine"));
+    }
+
+    #[tokio::test]
+    async fn reject_proposal_writes_nothing_and_refuses_twice() {
+        let f = fx(true).await;
+        let p = hold(&f, "skills/new.md", None, &skill("No.\n")).await;
+        assert_eq!(
+            reject_proposal(&f.repo, &p, false).await.unwrap().state,
+            ProposalState::Rejected
+        );
+        assert_eq!(read(&f, "skills/new.md"), None);
+        assert!(reject_proposal(&f.repo, &p, false).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn owner_profile_save_reads_back_and_refuses_over_1500() {
+        let f = fx(false).await;
+        let r = save_owner_profile(&f.repo, &f.dirs, "Short sentences.\n", false)
+            .await
+            .unwrap();
+        assert_eq!(r.actor, "gui");
+        let shown = owner_profile(&f.repo).await.unwrap();
+        assert_eq!(shown["text"], "Short sentences.\n");
+        assert!(
+            save_owner_profile(&f.repo, &f.dirs, &"x".repeat(1_501), false)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            owner_profile(&f.repo).await.unwrap()["text"],
+            "Short sentences.\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn upgrade_downgrade_roundtrip_and_refusals() {
+        let f = fx(false).await;
+        assert_eq!(
+            upgrade(&f.repo, &f.dirs, "bot", false).await.unwrap()["memory_layout"],
+            2
+        );
+        assert!(
+            msg(upgrade(&f.repo, &f.dirs, "bot", false).await.unwrap_err())
+                .contains("already on layout 2")
+        );
+        assert_eq!(
+            downgrade(&f.repo, &f.dirs, "bot", false).await.unwrap()["memory_layout"],
+            1
+        );
+        assert!(downgrade(&f.repo, &f.dirs, "bot", false).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn dismiss_legacy_turns_block_off_and_refuses_when_off() {
+        let f = fx(false).await;
+        let memory_md = f.dirs.kronbot_memory_dir(&f.bot).join("MEMORY.md");
+        let long: String = (0..60)
+            .map(|i| format!("- fact {i}: posts about hooks do well on weekday mornings\n"))
+            .collect();
+        std::fs::write(&memory_md, long).unwrap();
+        upgrade(&f.repo, &f.dirs, "bot", false).await.unwrap();
+        assert_eq!(
+            dismiss_legacy(&f.repo, "bot", false).await.unwrap()["legacy_block"],
+            false
+        );
+        assert!(dismiss_legacy(&f.repo, "bot", false).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn quarantine_release_and_already_in_that_state() {
+        let f = fx(true).await;
+        let b = quarantine(&f.repo, &f.dirs, "bot", None, false, &NoInstaller, false)
+            .await
+            .unwrap();
+        assert!(b.quarantined_at.is_some());
+        let h = health(&f.repo, &f.dirs, Some("bot")).await.unwrap();
+        assert_eq!(h[0].level, kronloop_core::health::Level::Error);
+        assert!(
+            quarantine(&f.repo, &f.dirs, "bot", None, false, &NoInstaller, false)
+                .await
+                .is_err()
+        );
+        assert!(release(&f.repo, "bot", false)
+            .await
+            .unwrap()
+            .quarantined_at
+            .is_none());
+        assert!(msg(release(&f.repo, "bot", false).await.unwrap_err()).contains("not quarantined"));
+    }
+
+    #[tokio::test]
+    async fn quarantine_does_not_wait_for_the_bot_lock() {
+        let f = fx(true).await;
+        let _lock = match kronloop_core::lock::BotLock::try_acquire(
+            &f.dirs,
+            &f.bot,
+            kronloop_core::lock::LockMode::Exclusive,
+        )
+        .unwrap()
+        {
+            kronloop_core::lock::LockAttempt::Acquired(l) => l,
+            _ => panic!("busy"),
+        };
+        let started = std::time::Instant::now();
+        let err = quarantine(&f.repo, &f.dirs, "bot", None, false, &NoInstaller, false)
+            .await
+            .unwrap_err();
+        assert!(memory_ops::is_lock_busy(&err), "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn restore_at_and_undo_and_refuses_before_first_revision() {
+        let f = fx(true).await;
+        saved_rev(&f, "Early.\n").await;
+        tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+        let at = chrono::Utc::now().to_rfc3339();
+        tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+        saved_rev(&f, "Late.\n").await;
+        let r = restore_at(&f.repo, &f.dirs, "bot", &at, false)
+            .await
+            .unwrap();
+        assert!(read(&f, "skills/hooks.md").unwrap().contains("Early."));
+        let undo = r["undo_at"].as_str().unwrap().to_string();
+        restore_at(&f.repo, &f.dirs, "bot", &undo, false)
+            .await
+            .unwrap();
+        assert!(read(&f, "skills/hooks.md").unwrap().contains("Late."));
+        assert!(
+            restore_at(&f.repo, &f.dirs, "bot", "2001-01-01T00:00:00Z", false)
+                .await
+                .is_err()
+        );
+        assert!(read(&f, "skills/hooks.md").unwrap().contains("Late."));
+    }
+
+    #[tokio::test]
+    async fn context_preview_totals_and_refuses_unknown_job() {
+        let f = fx(true).await;
+        saved_rev(&f, "Hooks.\n").await;
+        let v = context_preview(&f.repo, &f.dirs, "bot", None)
+            .await
+            .unwrap();
+        assert!(v["total_chars"].as_u64().unwrap() <= v["budget_chars"].as_u64().unwrap());
+        assert!(context_preview(&f.repo, &f.dirs, "bot", Some("nope"))
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn every_write_is_refused_inside_a_run() {
+        let f = fx(true).await;
+        let p = hold(&f, "skills/new.md", None, &skill("x\n")).await;
+        let rev = saved_rev(&f, "x\n").await;
+        let errs: Vec<CoreError> = vec![
+            save_entity(
+                &f.repo,
+                &f.dirs,
+                "bot",
+                "skills/hooks.md",
+                &skill("y\n"),
+                true,
+            )
+            .await
+            .unwrap_err(),
+            memory_ops::revert_revision(&f.repo, &f.dirs, "bot", &rev, true)
+                .await
+                .unwrap_err(),
+            memory_ops::trust_revision(&f.repo, "bot", &rev, true)
+                .await
+                .unwrap_err(),
+            memory_ops::clear_host(&f.repo, "bot", "a.com", true)
+                .await
+                .unwrap_err(),
+            add_note(&f.repo, "bot", "x", true).await.unwrap_err(),
+            approve_proposal(&f.repo, &f.dirs, &p, true)
+                .await
+                .unwrap_err(),
+            reject_proposal(&f.repo, &p, true).await.unwrap_err(),
+            save_owner_profile(&f.repo, &f.dirs, "x", true)
+                .await
+                .unwrap_err(),
+            upgrade(&f.repo, &f.dirs, "bot", true).await.unwrap_err(),
+            downgrade(&f.repo, &f.dirs, "bot", true).await.unwrap_err(),
+            dismiss_legacy(&f.repo, "bot", true).await.unwrap_err(),
+            quarantine(&f.repo, &f.dirs, "bot", None, false, &NoInstaller, true)
+                .await
+                .unwrap_err(),
+            release(&f.repo, "bot", true).await.unwrap_err(),
+            restore_at(&f.repo, &f.dirs, "bot", "2026-11-20T00:00:00Z", true)
+                .await
+                .unwrap_err(),
+        ];
+        for e in errs {
+            assert!(msg(e).contains("refused inside a run"));
+        }
+        assert!(read(&f, "skills/hooks.md").unwrap().contains("x"));
+        assert!(f
+            .repo
+            .get_kronbot(&f.bot)
+            .await
+            .unwrap()
+            .quarantined_at
+            .is_none());
+    }
+}

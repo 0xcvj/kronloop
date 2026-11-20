@@ -11,6 +11,11 @@ pub async fn run(rt: &Runtime, args: JobDelete) -> anyhow::Result<()> {
         )));
     }
     let j = job_by_ident(&rt.repo, &args.ident).await?;
+    crate::memory_ops::refuse_bot_job_here(
+        j.kronbot_id.as_deref(),
+        None,
+        "deleting a Kronbot's job",
+    )?;
     let _ = rt.scheduler.uninstall(&j.id);
     rt.repo.soft_delete_job(&rt.dirs, &j.id).await?;
     job_events::emit_job_delete(&*rt.audit_sink, &j.id, &j.name, &rt.ctx);

@@ -18,6 +18,21 @@ pub async fn run(rt: &Runtime, args: KronbotUpdate, json: bool) -> anyhow::Resul
         }
         .into());
     }
+    // Nor grant itself tools or secrets, or change its runtime or cwd.
+    let touches_capabilities = st.tools.is_some()
+        || st.secrets.is_some()
+        || st.cwd.is_some()
+        || st.runtime.runtime.is_some()
+        || st.runtime.codex_profile.is_some()
+        || st.runtime.local_provider.is_some();
+    if touches_capabilities && kronloop_core::env_mode::in_run() {
+        return Err(kronloop_core::CoreError::Validation {
+            field: "capabilities".into(),
+            message: "secret keys, tools, runtime and cwd cannot be changed from inside a run"
+                .into(),
+        }
+        .into());
+    }
 
     let bot = rt.repo.get_kronbot(&args.slug).await?;
     let patch = KronbotPatch {
