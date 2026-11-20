@@ -49,6 +49,16 @@ pub fn refuse_here(what: &str) -> CoreResult<()> {
     refuse_in_run(kronloop_core::env_mode::in_run(), what)
 }
 
+/// Job commands inside a run: a job that runs as a Kronbot (before or after
+/// the change) is the bot's own configuration, so changing it from inside a
+/// run is refused like an owner write. Plain jobs are left alone.
+pub fn refuse_bot_job_here(before: Option<&str>, after: Option<&str>, what: &str) -> CoreResult<()> {
+    if before.is_some() || after.is_some() {
+        return refuse_here(what);
+    }
+    Ok(())
+}
+
 /// The error a core owner method gives when a run (or sleep) holds the bot
 /// lock. The core methods never wait; the CLI retries on exactly this.
 pub fn is_lock_busy(e: &CoreError) -> bool {
