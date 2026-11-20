@@ -19,6 +19,9 @@ impl JobInstaller for SchedulerInstaller<'_> {
     ) -> anyhow::Result<()> {
         self.0.install(job, runner_path)
     }
+    fn uninstall(&self, job_id: &str) -> anyhow::Result<()> {
+        self.0.uninstall(job_id)
+    }
 }
 use std::path::PathBuf;
 use std::sync::Arc;

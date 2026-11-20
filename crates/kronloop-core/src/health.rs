@@ -32,6 +32,8 @@ pub struct HealthReport {
     pub keyring: Segment,
     pub scheduler: Segment,
     pub runner: Segment,
+    /// Kronbot memory: the worst level across bots; names quarantined bots.
+    pub memory: Segment,
     pub next_fire_ms: Option<i64>,
     pub version: String,
     pub kronbot_ready: bool,
@@ -57,6 +59,7 @@ pub struct ProbeInputs {
     pub scheduler: ProbeResult<usize>,
     pub enabled_jobs: usize,
     pub runner: RunnerLocation,
+    pub memory: Segment,
     pub next_fire_ms: Option<i64>,
     pub version: String,
 }
@@ -179,6 +182,7 @@ pub fn summarize(i: ProbeInputs) -> HealthReport {
         keyring,
         scheduler,
         runner,
+        memory: i.memory,
         next_fire_ms: i.next_fire_ms,
         version: i.version,
         kronbot_ready,
@@ -435,6 +439,31 @@ pub async fn run_probes(
     let runner = locate_runner_default().unwrap_or_else(|_| RunnerLocation::Missing {
         expected: "kronloop-run".into(),
     });
+    let memory = match crate::paths::Dirs::resolve() {
+        Ok(dirs) => match tokio::time::timeout(
+            Duration::from_secs(3),
+            repo.memory_health(&dirs, None, now.timestamp_millis()),
+        )
+        .await
+        {
+            Ok(Ok(all)) => crate::memory::health::memory_segment(&all),
+            Ok(Err(e)) => segment(
+                Level::Warn,
+                "Memory health unavailable",
+                Some(e.to_string()),
+            ),
+            Err(_) => segment(
+                Level::Warn,
+                "Memory health unavailable",
+                Some("Probe timed out after 3 seconds".into()),
+            ),
+        },
+        Err(e) => segment(
+            Level::Warn,
+            "Memory health unavailable",
+            Some(e.to_string()),
+        ),
+    };
     summarize(ProbeInputs {
         used_runtimes,
         codex_path,
@@ -449,6 +478,7 @@ pub async fn run_probes(
         scheduler,
         enabled_jobs,
         runner,
+        memory,
         next_fire_ms,
         version: version.into(),
     })
@@ -472,9 +502,22 @@ mod tests {
             scheduler: ProbeResult::Ok(3),
             enabled_jobs: 3,
             runner: RunnerLocation::Found("runner".into()),
+            memory: segment(Level::Ok, "Memory", None),
             next_fire_ms: Some(123),
             version: "0.5.1".into(),
         }
+    }
+    #[test]
+    fn memory_segment_reaches_the_report() {
+        let mut i = inputs();
+        i.memory = segment(
+            Level::Error,
+            "Memory: bot quarantined",
+            Some("scout is quarantined: x".into()),
+        );
+        let r = summarize(i);
+        assert_eq!(r.memory.level, Level::Error);
+        assert_eq!(r.memory.detail.as_deref(), Some("scout is quarantined: x"));
     }
     #[test]
     fn all_ok_is_ok() {
