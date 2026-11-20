@@ -384,7 +384,7 @@ impl Repo {
             return Err(e);
         }
 
-        for (rel, path, before, after) in &applied {
+        for (rel, _, before, after) in &applied {
             let recorded = self
                 .record_revision(
                     dirs,
@@ -411,7 +411,6 @@ impl Repo {
                 for (_, path, before, _) in applied.iter().rev() {
                     put_back(path, before.as_deref());
                 }
-                let _ = path;
                 return Err(e);
             }
         }
