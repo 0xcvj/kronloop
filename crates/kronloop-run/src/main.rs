@@ -175,8 +175,10 @@ async fn run(selector: &JobSelector) -> Result<i32> {
     // There is no in-flight run row and no write transaction while waiting.
     let bot_lock = if let Some(bot) = kronbot.as_ref().filter(|bot| bot.memory_enabled) {
         use kronloop_core::lock::{BotLock, LockAttempt, LockMode};
+        // Layout 2 (M1): always exclusive, read-only runs included, so two
+        // runs never hold open manifests at once.
         let mode = if job.memory_access == kronloop_core::job::MemoryAccess::Read
-            || (memory_run::is_layout2(bot) && memory_run::reads_only(&job, bot))
+            && !memory_run::is_layout2(bot)
         {
             LockMode::Shared
         } else {
@@ -399,11 +401,11 @@ async fn run(selector: &JobSelector) -> Result<i32> {
     if let (Some(bot), Some(task)) = (layout2, task_text.as_deref()) {
         match memory_run::before_spawn(&repo, &dirs, &job, bot, &run_row.id, task, &log_path).await
         {
-            Ok(memory_run::Before::Run(p)) => {
+            memory_run::Before::Run(p) => {
                 invocation = p.invocation.clone();
                 prepared = Some(*p);
             }
-            Ok(memory_run::Before::Refuse(detail)) => {
+            memory_run::Before::Refuse(detail) => {
                 tracing::warn!("{detail}");
                 memory_run::write_lines(&log_path, &[detail]).await;
                 repo.finish_run(
@@ -416,22 +418,6 @@ async fn run(selector: &JobSelector) -> Result<i32> {
                 )
                 .await?;
                 return Ok(EXIT_IDENTITY_REFUSED as i32);
-            }
-            Err(error) => {
-                // No manifest or no block: run with identity only, no memory.
-                memory_run::write_lines(
-                    &log_path,
-                    &[format!(
-                        "Kronbot memory bookkeeping failed; running without memory: {error}"
-                    )],
-                )
-                .await;
-                invocation = kronloop_core::kronbot::invocation::build_invocation(
-                    &job,
-                    task.to_string(),
-                    Some(bot),
-                    None,
-                );
             }
         }
     }
