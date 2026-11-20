@@ -759,10 +759,11 @@ impl Repo {
                 Some(Content::Unreadable(_)) => {
                     // Never lose a readable file to an unreadable one.
                     report.flag(RunFlag::OddFile(rel.clone()));
-                    if ctx.mode == Mode::Run && before.is_some() {
-                        if !self.restore(ctx, &canon, &rel, before_hash.as_deref())? {
-                            report.flag(RunFlag::OddFile((rel).to_string()));
-                        }
+                    if ctx.mode == Mode::Run
+                        && before.is_some()
+                        && !self.restore(ctx, &canon, &rel, before_hash.as_deref())?
+                    {
+                        report.flag(RunFlag::OddFile(rel.to_string()));
                     }
                     continue;
                 }
