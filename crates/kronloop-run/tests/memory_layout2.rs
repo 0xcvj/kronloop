@@ -404,12 +404,10 @@ fn helper_fact_survives_to_next_run() {
 fn skill_learned_monday_primed_wednesday() {
     let h = H::new();
     let job = h.job("weekly-notes", "Write this week's notes.");
-    let skill = format!(
-        "---\nid: skl-release-notes-4d10\nkind: skill\ntitle: Release notes\napplies_to: [job:weekly-notes]\n---\n## When to use\nEvery week.\n## Steps\n1. SKILL-MARKER collect.\n2. Write.\n"
-    );
+    let skill = "---\nid: skl-release-notes-4d10\nkind: skill\ntitle: Release notes\napplies_to: [job:weekly-notes]\n---\n## When to use\nEvery week.\n## Steps\n1. SKILL-MARKER collect.\n2. Write.\n";
     let s = h.script(
         "monday",
-        &write_files_script(&h.mem(), &[("skills/release-notes.md", &skill)]),
+        &write_files_script(&h.mem(), &[("skills/release-notes.md", skill)]),
     );
     ok(&h.run(&job, &[("FAKE_CLAUDE_SCRIPT", s.to_str().unwrap())]));
     assert!(h.mem().join("skills/release-notes.md").exists());
