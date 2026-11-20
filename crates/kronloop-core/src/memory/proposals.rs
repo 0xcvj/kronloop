@@ -139,6 +139,44 @@ pub struct FileChange {
     pub after: Option<String>,
 }
 
+/// The payload of an `Identity` proposal: the instructions the bot proposes.
+/// Base hash key `agent.md`: SHA-256 of `render_agent_md(bot)` when held
+/// (the identity pin). Approval goes through `update_kronbot(actor =
+/// "approval")`, which writes the identity revision and refreshes the pin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentityPayload {
+    pub instructions: String,
+    /// The note that proposed it, when it came from a note.
+    #[serde(default)]
+    pub note_id: Option<String>,
+}
+
+/// The payload of an `OwnerProfile` proposal: the full new profile text.
+/// Base hash key `owner/profile.md`: `settings.owner_profile_hash` when held
+/// (`None`: no approved profile yet). Approval goes through the owner path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerProfilePayload {
+    pub text: String,
+    #[serde(default)]
+    pub note_id: Option<String>,
+}
+
+/// Key of the identity pin in an `Identity` proposal's base hashes.
+pub const IDENTITY_BASE_KEY: &str = "agent.md";
+/// Key of the owner-profile pin in an `OwnerProfile` proposal's base hashes.
+pub const OWNER_PROFILE_BASE_KEY: &str = "owner/profile.md";
+
+/// A bot inside a run cannot approve a proposal or save the owner profile.
+pub(crate) fn refuse_in_run(in_run: bool, what: &str) -> CoreResult<()> {
+    if in_run {
+        return Err(CoreError::Validation {
+            field: "run".into(),
+            message: format!("{what} is refused inside a run; the owner does this"),
+        });
+    }
+    Ok(())
+}
+
 pub(crate) fn sha256_hex(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
@@ -329,18 +367,43 @@ impl Repo {
     /// if any file differs from its base hash, the proposal becomes
     /// `Superseded` and nothing is written. Applied files are recorded as
     /// revisions with author, rank and trust `owner`.
+    ///
+    /// `Identity` and `OwnerProfile` proposals compare their pin instead of
+    /// file hashes and apply through `update_kronbot` / the owner path.
+    /// Refused inside a run (a bot cannot approve its own proposal).
     pub async fn approve_proposal(
         &self,
         dirs: &Dirs,
         id: &str,
         decided_by: &str,
     ) -> CoreResult<Proposal> {
+        self.approve_proposal_as(dirs, id, decided_by, crate::env_mode::in_run())
+            .await
+    }
+
+    pub(crate) async fn approve_proposal_as(
+        &self,
+        dirs: &Dirs,
+        id: &str,
+        decided_by: &str,
+        in_run: bool,
+    ) -> CoreResult<Proposal> {
+        refuse_in_run(in_run, "approving a proposal")?;
         let proposal = self.get_proposal(id).await?;
         if proposal.state != ProposalState::Proposed {
             return Err(invalid(format!(
                 "the proposal is {}",
                 proposal.state.as_str()
             )));
+        }
+        match proposal.kind {
+            ProposalKind::Identity => {
+                return self.approve_identity(dirs, proposal, decided_by).await
+            }
+            ProposalKind::OwnerProfile => {
+                return self.approve_owner_profile(dirs, proposal, decided_by).await
+            }
+            _ => {}
         }
         if !proposal.kind.applies_files() {
             return Err(invalid(format!(
@@ -466,6 +529,64 @@ impl Repo {
         }
         self.decide(proposal, ProposalState::Approved, decided_by)
             .await
+    }
+
+    async fn approve_identity(
+        &self,
+        dirs: &Dirs,
+        proposal: Proposal,
+        decided_by: &str,
+    ) -> CoreResult<Proposal> {
+        let bot_id = proposal
+            .bot_id
+            .clone()
+            .ok_or_else(|| invalid("the proposal has no bot"))?;
+        let payload: IdentityPayload = serde_json::from_value(proposal.payload.clone())
+            .map_err(|e| invalid(format!("payload: {e}")))?;
+        let Some(Some(base)) = proposal.base_hashes.get(IDENTITY_BASE_KEY) else {
+            return Err(invalid(format!("`{IDENTITY_BASE_KEY}` has no base hash")));
+        };
+        let bot = self.get_kronbot(&bot_id).await?;
+        if super::notes::identity_pin_basis(&bot) != *base {
+            return self
+                .decide(proposal, ProposalState::Superseded, decided_by)
+                .await;
+        }
+        self.update_kronbot(
+            dirs,
+            &bot.id,
+            crate::kronbot::KronbotPatch {
+                instructions: Some(payload.instructions),
+                ..Default::default()
+            },
+            "approval",
+        )
+        .await?;
+        self.decide(proposal, ProposalState::Approved, decided_by)
+            .await
+    }
+
+    async fn approve_owner_profile(
+        &self,
+        dirs: &Dirs,
+        proposal: Proposal,
+        decided_by: &str,
+    ) -> CoreResult<Proposal> {
+        let payload: OwnerProfilePayload = serde_json::from_value(proposal.payload.clone())
+            .map_err(|e| invalid(format!("payload: {e}")))?;
+        let Some(base) = proposal.base_hashes.get(OWNER_PROFILE_BASE_KEY) else {
+            return Err(invalid(format!(
+                "`{OWNER_PROFILE_BASE_KEY}` has no base hash"
+            )));
+        };
+        if self.owner_profile_hash().await? != *base {
+            return self
+                .decide(proposal, ProposalState::Superseded, decided_by)
+                .await;
+        }
+        // Blocked: where an owner revision is stored (see the lane report).
+        let _ = (dirs, payload);
+        Err(invalid("an `owner_profile` proposal is not applied yet"))
     }
 
     /// The owner says no. Nothing is written to any file.
