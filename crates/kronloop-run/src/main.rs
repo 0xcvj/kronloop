@@ -1,6 +1,7 @@
 mod hook;
 mod lock;
 mod log_writer;
+mod memory_run;
 mod spawn;
 mod timeout;
 
@@ -17,6 +18,8 @@ const EXIT_PROMPT_MISSING: u8 = 3;
 #[allow(dead_code)]
 const EXIT_LOG_UNWRITABLE: u8 = 4;
 const EXIT_ALREADY_RUNNING: u8 = 5;
+/// Layout 2: the identity row does not match its pin; no CLI was started.
+const EXIT_IDENTITY_REFUSED: u8 = 6;
 const EXIT_CLAUDE_NOT_FOUND: u8 = 127;
 
 fn usage() -> ! {
@@ -172,7 +175,9 @@ async fn run(selector: &JobSelector) -> Result<i32> {
     // There is no in-flight run row and no write transaction while waiting.
     let bot_lock = if let Some(bot) = kronbot.as_ref().filter(|bot| bot.memory_enabled) {
         use kronloop_core::lock::{BotLock, LockAttempt, LockMode};
-        let mode = if job.memory_access == kronloop_core::job::MemoryAccess::Read {
+        let mode = if job.memory_access == kronloop_core::job::MemoryAccess::Read
+            || (memory_run::is_layout2(bot) && memory_run::reads_only(&job, bot))
+        {
             LockMode::Shared
         } else {
             LockMode::Exclusive
@@ -252,7 +257,11 @@ async fn run(selector: &JobSelector) -> Result<i32> {
         None
     };
     let memory_dir = kronbot.as_ref().map(|bot| dirs.kronbot_memory_dir(&bot.id));
-    let invocation = kronloop_core::kronbot::invocation::build_invocation(
+    // Layout 2 builds its own invocation once the run row exists; this one
+    // still decides the secret keys and the missing-binary check.
+    let layout2 = kronbot.as_ref().filter(|bot| memory_run::is_layout2(bot));
+    let task_text = layout2.map(|_| prompt.clone());
+    let mut invocation = kronloop_core::kronbot::invocation::build_invocation(
         &job,
         prompt,
         kronbot.as_ref(),
@@ -385,9 +394,52 @@ async fn run(selector: &JobSelector) -> Result<i32> {
         inject_secrets(&mut env, &invocation.secret_keys, &backend, &ctx);
     }
 
+    // Layout 2: steps 1-5 (pins, recovery, manifest, block, invocation).
+    let mut prepared = None;
+    if let (Some(bot), Some(task)) = (layout2, task_text.as_deref()) {
+        match memory_run::before_spawn(&repo, &dirs, &job, bot, &run_row.id, task, &log_path).await
+        {
+            Ok(memory_run::Before::Run(p)) => {
+                invocation = p.invocation.clone();
+                prepared = Some(*p);
+            }
+            Ok(memory_run::Before::Refuse(detail)) => {
+                tracing::warn!("{detail}");
+                memory_run::write_lines(&log_path, &[detail]).await;
+                repo.finish_run(
+                    &run_row.id,
+                    EXIT_IDENTITY_REFUSED as i32,
+                    0,
+                    false,
+                    None,
+                    None,
+                )
+                .await?;
+                return Ok(EXIT_IDENTITY_REFUSED as i32);
+            }
+            Err(error) => {
+                // No manifest or no block: run with identity only, no memory.
+                memory_run::write_lines(
+                    &log_path,
+                    &[format!(
+                        "Kronbot memory bookkeeping failed; running without memory: {error}"
+                    )],
+                )
+                .await;
+                invocation = kronloop_core::kronbot::invocation::build_invocation(
+                    &job,
+                    task.to_string(),
+                    Some(bot),
+                    None,
+                );
+            }
+        }
+    }
+
+    // Layout 1 only: layout 2 must never recreate MEMORY.md / HISTORY.md.
     let memory_before = kronbot
         .as_ref()
-        .filter(|bot| bot.memory_enabled)
+        .filter(|bot| bot.memory_enabled && !memory_run::is_layout2(bot))
         .map(|bot| kronloop_core::kronbot::memory::snapshot(&dirs, &bot.id))
         .transpose()?;
 
@@ -400,7 +452,7 @@ async fn run(selector: &JobSelector) -> Result<i32> {
         timeout: Duration::from_secs(job.timeout_sec as u64),
         manage_process_group: kronbot.as_ref().is_some_and(|bot| bot.memory_enabled),
         clear_env: job.env_mode == kronloop_core::job::EnvMode::Clean,
-        stdin: None,
+        stdin: invocation.stdin.clone(),
         on_spawn: bot_lock.as_ref().map(|lock| {
             let lock = std::sync::Arc::clone(lock);
             let run_id = run_row.id.clone();
@@ -444,6 +496,22 @@ async fn run(selector: &JobSelector) -> Result<i32> {
         None,
     )
     .await?;
+
+    if let (Some(bot), Some(prepared)) = (layout2, prepared) {
+        // Step 6; logs its own errors and never changes the exit code.
+        memory_run::after_run(
+            &repo,
+            &dirs,
+            &job,
+            bot,
+            &run_row.id,
+            trigger,
+            outcome.exit_code,
+            prepared,
+            &log_path,
+        )
+        .await;
+    }
 
     if let (Some(bot), Some(before)) = (kronbot.as_ref(), memory_before.as_ref()) {
         use kronloop_core::audit::{AuditSink, SqliteAuditSink};
