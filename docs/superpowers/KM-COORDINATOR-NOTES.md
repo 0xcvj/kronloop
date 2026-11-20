@@ -16,3 +16,10 @@ Items surfaced by Fable-high verification that are deferred to a later task (not
 - Secret rule: keyword match is substring (`sha` matches "share"); exemption is whole-token only, so `run_id=<uuid>` as one token is still flagged. Matches the plan's literal wording; revisit only if a C22 test fails.
 - Historical runs' `kronbot_id` backfilled from the job's current bot (T1); spec silent.
 - Revert of a non-MEMORY.md file errors if its parent dir is gone (layout 2 only) — revisit in Task 7.
+
+## T3 residual nits (accepted; address only if they surface)
+- [ ] Plain-job output drain now ends at child-exit + 1s cap (not pipe-EOF/timeout) even for plain jobs (`kronloop-run/src/spawn.rs:95,153`); a plain job that leaves a background process holding stdout drops late output instead of logging to EOF. Edge case; gate on `manage_process_group` if it ever matters.
+- [ ] A leftover process group whose leader already died is NOT recovered (`timeout.rs:229-230`) — fail-safe (never signals a reused pgid) but can leave an orphan grandchild. Deliberate trade-off.
+- [ ] Drain-timeout is silent (`spawn.rs:153`) — add a one-line log when post-exit output is cut.
+- [ ] Stale run id in the deferred detail within a ~11s window after a SIGKILLed predecessor (`lock.rs:91`) — cosmetic.
+- [ ] macOS/Windows process paths compile-checked only (not run here); `group_alive` returns false if native inspection fails, so a TERM-ignoring group may skip SIGKILL on non-Linux. Revisit if targeting mac/Windows runners.
