@@ -16,7 +16,9 @@ pub async fn run(rt: &Runtime, args: MemConfig, json: bool) -> anyhow::Result<()
     }
     let (block, pin) = memory_ops::claude_config(&rt.repo).await?;
     if json {
-        return print_json(&serde_json::json!({ "claude_block_via": block, "claude_pin_settings": pin }));
+        return print_json(
+            &serde_json::json!({ "claude_block_via": block, "claude_pin_settings": pin }),
+        );
     }
     println!("{BLOCK_VIA_KEY} = {block}");
     println!("{PIN_SETTINGS_KEY} = {pin}");

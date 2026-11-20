@@ -15,7 +15,12 @@ pub async fn run(rt: &Runtime, args: MemReview, json: bool) -> anyhow::Result<()
             return print_json(&serde_json::to_value(&r)?);
         }
         match r.trust_cleared_at {
-            Some(at) => println!("trusted {} ({}); label cleared at {}", r.id, r.file, time(at)),
+            Some(at) => println!(
+                "trusted {} ({}); label cleared at {}",
+                r.id,
+                r.file,
+                time(at)
+            ),
             None => anyhow::bail!("the label of {} was not cleared", r.id),
         }
         return Ok(());

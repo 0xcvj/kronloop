@@ -52,7 +52,11 @@ pub fn refuse_here(what: &str) -> CoreResult<()> {
 /// Job commands inside a run: a job that runs as a Kronbot (before or after
 /// the change) is the bot's own configuration, so changing it from inside a
 /// run is refused like an owner write. Plain jobs are left alone.
-pub fn refuse_bot_job_here(before: Option<&str>, after: Option<&str>, what: &str) -> CoreResult<()> {
+pub fn refuse_bot_job_here(
+    before: Option<&str>,
+    after: Option<&str>,
+    what: &str,
+) -> CoreResult<()> {
     if before.is_some() || after.is_some() {
         return refuse_here(what);
     }
@@ -73,7 +77,9 @@ pub fn exclusive(dirs: &Dirs, bot_id: &str, what: &str) -> CoreResult<BotLock> {
         LockAttempt::Acquired(lock) => Ok(lock),
         LockAttempt::Busy(_) => Err(invalid(
             "kronbot_id",
-            format!("the bot is busy (a run or sleep holds its lock); {what} again when it has ended"),
+            format!(
+                "the bot is busy (a run or sleep holds its lock); {what} again when it has ended"
+            ),
         )),
     }
 }
@@ -144,12 +150,8 @@ pub async fn resolve_rel(repo: &Repo, bot: &Kronbot, target: &str) -> CoreResult
 pub fn check_text(rel: &str, text: &str) -> CoreResult<()> {
     let kind = kind_of_path(rel)
         .ok_or_else(|| invalid("path", format!("`{rel}` is not a knowledge file")))?;
-    let (_, body) = frontmatter::parse(text).map_err(|e| {
-        invalid(
-            "frontmatter",
-            format!("{rel}: {e}; nothing was changed"),
-        )
-    })?;
+    let (_, body) = frontmatter::parse(text)
+        .map_err(|e| invalid("frontmatter", format!("{rel}: {e}; nothing was changed")))?;
     let lim = limits::limit(kind);
     let chars = body.chars().count();
     if chars > lim.chars {
@@ -194,7 +196,10 @@ pub fn check_text(rel: &str, text: &str) -> CoreResult<()> {
 /// next to its target and renamed over it.
 fn write_rel(root: &Path, rel: &str, text: Option<&str>) -> CoreResult<()> {
     if !plain_rel(rel) {
-        return Err(invalid("path", format!("`{rel}` is not a plain relative path")));
+        return Err(invalid(
+            "path",
+            format!("`{rel}` is not a plain relative path"),
+        ));
     }
     let path = root.join(rel);
     let mut dir = root.to_path_buf();
@@ -341,9 +346,18 @@ pub async fn save_entity(
     let rel = resolve_rel(repo, &bot, target).await?;
     check_text(&rel, text)?;
     let _lock = exclusive(dirs, &bot.id, "save")?;
-    let report = owner_commit(repo, dirs, &bot, &rel, Some(text), RevisionSource::Manual, None).await?;
-    let on_disk = std::fs::read_to_string(dirs.kronbot_memory_dir(&bot.id).join(&rel))
-        .unwrap_or_default();
+    let report = owner_commit(
+        repo,
+        dirs,
+        &bot,
+        &rel,
+        Some(text),
+        RevisionSource::Manual,
+        None,
+    )
+    .await?;
+    let on_disk =
+        std::fs::read_to_string(dirs.kronbot_memory_dir(&bot.id).join(&rel)).unwrap_or_default();
     let revision = report.revisions.iter().find(|r| r.file == rel).cloned();
     if revision.is_none() && !report.held.is_empty() {
         return Err(invalid(
@@ -404,12 +418,13 @@ pub async fn revert_revision(
             format!("`{}` is not a knowledge file", rev.file),
         ));
     }
-    let before = match &rev.before_hash {
-        Some(sha) => Some(manifest::read_object(dirs, &bot.id, sha)?.ok_or_else(|| {
-            invalid("revision", "the before-copy of this revision is missing")
-        })?),
-        None => None,
-    };
+    let before =
+        match &rev.before_hash {
+            Some(sha) => Some(manifest::read_object(dirs, &bot.id, sha)?.ok_or_else(|| {
+                invalid("revision", "the before-copy of this revision is missing")
+            })?),
+            None => None,
+        };
     let _lock = exclusive(dirs, &bot.id, "revert")?;
     let report = owner_commit(
         repo,
@@ -455,7 +470,10 @@ pub async fn context_preview(
         }
         None => None,
     };
-    let task = job.as_ref().map(|j| job_task_text(dirs, j)).unwrap_or_default();
+    let task = job
+        .as_ref()
+        .map(|j| job_task_text(dirs, j))
+        .unwrap_or_default();
     let ctx = repo.build_context(dirs, &bot, job.as_ref(), &task).await?;
     Ok((bot, ctx))
 }
@@ -489,7 +507,9 @@ pub async fn review_list(
         .filter(|r| {
             r.trust_cleared_at.is_none()
                 && r.purged_at.is_none()
-                && (!r.suspect.is_empty() || r.source_trust == "exposed" || r.source_trust == "external")
+                && (!r.suspect.is_empty()
+                    || r.source_trust == "exposed"
+                    || r.source_trust == "external")
         })
         .collect();
     let proposals = repo
@@ -527,7 +547,12 @@ pub async fn trust_revision(
 
 /// `memory review --clear-host` / `memory_clear_host`: returns whether the
 /// host is now known for the bot (read back).
-pub async fn clear_host(repo: &Repo, bot_ident: &str, host: &str, in_run: bool) -> CoreResult<bool> {
+pub async fn clear_host(
+    repo: &Repo,
+    bot_ident: &str,
+    host: &str,
+    in_run: bool,
+) -> CoreResult<bool> {
     refuse_in_run(in_run, "clearing a host")?;
     let bot = bot(repo, bot_ident).await?;
     if host.trim().is_empty() {

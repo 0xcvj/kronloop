@@ -19,7 +19,10 @@ pub async fn run(rt: &Runtime, args: MemHealth, json: bool) -> anyhow::Result<()
         None => None,
     };
     let now = chrono::Utc::now().timestamp_millis();
-    let all = rt.repo.memory_health(&rt.dirs, bot_id.as_deref(), now).await?;
+    let all = rt
+        .repo
+        .memory_health(&rt.dirs, bot_id.as_deref(), now)
+        .await?;
     let worst = all.iter().map(|h| exit_code(&h.level)).max().unwrap_or(0);
     if json {
         print_json(&serde_json::to_value(&all)?)?;

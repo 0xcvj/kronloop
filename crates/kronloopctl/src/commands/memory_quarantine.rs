@@ -22,7 +22,11 @@ pub async fn quarantine(rt: &Runtime, args: MemQuarantine, json: bool) -> anyhow
             "{} quarantined at {}{}",
             after.slug,
             time(at),
-            if args.stop_jobs { "; its jobs are stopped" } else { "" }
+            if args.stop_jobs {
+                "; its jobs are stopped"
+            } else {
+                ""
+            }
         ),
         None => anyhow::bail!("{} is not quarantined", after.slug),
     }

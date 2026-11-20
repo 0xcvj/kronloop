@@ -36,8 +36,8 @@ pub fn line(r: &Revision) -> String {
 
 pub async fn revert(rt: &Runtime, bot: &str, rev: &str, json: bool) -> anyhow::Result<()> {
     owner_only("reverting memory")?;
-    let r = retry_on_busy(|| memory_ops::revert_revision(&rt.repo, &rt.dirs, bot, rev, false))
-        .await?;
+    let r =
+        retry_on_busy(|| memory_ops::revert_revision(&rt.repo, &rt.dirs, bot, rev, false)).await?;
     if json {
         return print_json(&serde_json::to_value(&r)?);
     }

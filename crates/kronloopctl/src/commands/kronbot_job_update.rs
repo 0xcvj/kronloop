@@ -12,7 +12,11 @@ pub async fn run(rt: &Runtime, args: JobUpdate, json: bool) -> anyhow::Result<()
     // `--kronbot` attaches (or with `none` detaches) a bot: either way a
     // Kronbot's job before or after the change.
     let attaches = args.kronbot.as_deref().filter(|s| *s != "none");
-    crate::memory_ops::refuse_bot_job_here(j.kronbot_id.as_deref(), attaches, "changing a Kronbot's job")?;
+    crate::memory_ops::refuse_bot_job_here(
+        j.kronbot_id.as_deref(),
+        attaches,
+        "changing a Kronbot's job",
+    )?;
     let mut changed: BTreeSet<&'static str> = BTreeSet::new();
     let mut patch = JobPatch::default();
 

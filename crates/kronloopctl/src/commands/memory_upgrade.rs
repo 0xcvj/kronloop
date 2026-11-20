@@ -16,7 +16,10 @@ pub async fn upgrade(rt: &Runtime, args: MemUpgrade, json: bool) -> anyhow::Resu
         if on {
             anyhow::bail!("the legacy block is still on");
         }
-        println!("legacy block dismissed for {}; legacy/MEMORY.md is no longer loaded", bot.slug);
+        println!(
+            "legacy block dismissed for {}; legacy/MEMORY.md is no longer loaded",
+            bot.slug
+        );
         return Ok(());
     }
     owner_only("upgrading memory")?;
@@ -24,7 +27,9 @@ pub async fn upgrade(rt: &Runtime, args: MemUpgrade, json: bool) -> anyhow::Resu
     let report = retry_on_busy(|| rt.repo.upgrade_to_layout2(&rt.dirs, &bot)).await?;
     let after = rt.repo.get_kronbot(&bot.id).await?;
     if json {
-        return print_json(&serde_json::json!({ "memory_layout": after.memory_layout, "report": report }));
+        return print_json(
+            &serde_json::json!({ "memory_layout": after.memory_layout, "report": report }),
+        );
     }
     println!("upgraded {} to layout {}", after.slug, after.memory_layout);
     if report.playbook_seeded {

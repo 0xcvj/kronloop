@@ -8,7 +8,10 @@ pub async fn run(rt: &Runtime, cmd: OwnerCmd, json: bool) -> anyhow::Result<()> 
     match cmd {
         OwnerCmd::Show => {
             let approved = rt.repo.list_owner_profile_revisions(1).await?.pop();
-            let text = approved.as_ref().map(|r| r.after_text.clone()).unwrap_or_default();
+            let text = approved
+                .as_ref()
+                .map(|r| r.after_text.clone())
+                .unwrap_or_default();
             let chars = text.chars().count();
             if json {
                 return print_json(&serde_json::json!({

@@ -103,7 +103,12 @@ async fn context(rt: &Runtime, bot: &str, job: Option<&str>, json: bool) -> anyh
         );
     }
     for p in &ctx.primed {
-        println!("primed\t{}\treason: {}\t{} chars", p.entity_id, p.reason.as_str(), p.chars);
+        println!(
+            "primed\t{}\treason: {}\t{} chars",
+            p.entity_id,
+            p.reason.as_str(),
+            p.chars
+        );
     }
     println!("total\t{}/{} chars", ctx.total_chars, budget);
     if ctx.loaded_external {

@@ -32,9 +32,7 @@ where
     let deadline = tokio::time::Instant::now() + lock_wait();
     loop {
         match f().await {
-            Err(e)
-                if memory_ops::is_lock_busy(&e) && tokio::time::Instant::now() < deadline =>
-            {
+            Err(e) if memory_ops::is_lock_busy(&e) && tokio::time::Instant::now() < deadline => {
                 tokio::time::sleep(LOCK_POLL).await;
             }
             other => return other.map_err(Into::into),
