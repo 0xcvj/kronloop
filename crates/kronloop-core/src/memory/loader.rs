@@ -152,7 +152,9 @@ pub(crate) fn mask_secrets(text: &str) -> String {
         let mut any = false;
         let mut rest = bare;
         while !rest.is_empty() {
-            let ws = rest.find(|c: char| !c.is_whitespace()).unwrap_or(rest.len());
+            let ws = rest
+                .find(|c: char| !c.is_whitespace())
+                .unwrap_or(rest.len());
             masked.push_str(&rest[..ws]);
             rest = &rest[ws..];
             let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
@@ -221,16 +223,50 @@ fn clean(text: &str) -> String {
 }
 
 /// The loaded copy of one knowledge file: trimmed frontmatter, hidden
-/// characters stripped, secrets masked, cut at `file_limit` with
-/// `cut_line`, then labelled. A file without `source_trust` counts as
-/// `external` (as in the index: unlabelled content is never clean).
-pub(crate) fn file_copy(fm: &Frontmatter, body: &str, file_limit: usize, cut_line: &str) -> String {
+/// characters stripped, secrets masked, then labelled. A copy over
+/// `file_limit` is cut with [`CUT_FILE`]; the labelled result is also kept
+/// within `framed_max` (cut with [`CUT_CAP`] when only that is exceeded).
+/// A file without `source_trust` counts as `external` (as in the index:
+/// unlabelled content is never treated as clean).
+pub(crate) fn file_copy(
+    fm: &Frontmatter,
+    body: &str,
+    file_limit: usize,
+    framed_max: usize,
+) -> String {
     let copy = clean(&frontmatter::loaded_copy(fm, body));
-    let (copy, _) = cut_to(&copy, file_limit, cut_line);
     let trust = fm.source_trust.unwrap_or(Trust::External);
     let who = fm.rank.unwrap_or(Rank::OtherBot).as_str();
     let date = fm.updated_at.or(fm.recorded_at).map(|d| d.date_naive());
-    frame(&label(who, trust.as_str(), date), trust == Trust::External, &copy)
+    framed(
+        &label(who, trust.as_str(), date),
+        trust == Trust::External,
+        &copy,
+        file_limit,
+        framed_max,
+    )
+}
+
+/// Frames `copy`, cut so the copy stays within `file_limit` and the framed
+/// text within `framed_max`.
+fn framed(lbl: &str, external: bool, copy: &str, file_limit: usize, framed_max: usize) -> String {
+    let overhead = chars(&frame(lbl, external, ""));
+    let room = file_limit.min(framed_max.saturating_sub(overhead));
+    let line = if chars(copy) > file_limit {
+        CUT_FILE
+    } else {
+        CUT_CAP
+    };
+    let (copy, _) = cut_to(copy, room, line);
+    if copy.trim().is_empty() {
+        return String::new();
+    }
+    frame(lbl, external, &copy)
+}
+
+/// Room for a framed copy inside a text block of `cap` with `heading`.
+fn room_in(cap: usize, heading: &str) -> usize {
+    cap.saturating_sub(chars(heading) + 2)
 }
 
 /// Reads a regular file of at most `MAX_FILE_BYTES` as UTF-8. Links,
@@ -274,15 +310,15 @@ fn latest_md(dir: &Path) -> Option<(String, String)> {
 }
 
 /// A Kronloop-written file (digest): trimmed when it has frontmatter.
-fn kronloop_copy(text: &str, stem: &str, file_limit: usize) -> String {
+fn kronloop_copy(text: &str, stem: &str, file_limit: usize, framed_max: usize) -> String {
     let (copy, trust) = match frontmatter::parse(text) {
         Ok((fm, body)) => (frontmatter::loaded_copy(&fm, &body), fm.source_trust),
         Err(_) => (text.to_string(), None),
     };
-    let (copy, _) = cut_to(&clean(&copy), file_limit, CUT_FILE);
     let external = trust == Some(Trust::External);
     let trust = trust.map(Trust::as_str).unwrap_or("digest");
-    frame(&format!("[kronloop · {trust} · {stem}]"), external, &copy)
+    let lbl = format!("[kronloop · {trust} · {stem}]");
+    framed(&lbl, external, &clean(&copy), file_limit, framed_max)
 }
 
 // ------------------------------------------------------------- blocks
@@ -308,7 +344,13 @@ struct Part {
 }
 
 impl Part {
-    fn new(name: &'static str, cap: usize, heading: &str, body: Body, text_cut: &'static str) -> Part {
+    fn new(
+        name: &'static str,
+        cap: usize,
+        heading: &str,
+        body: Body,
+        text_cut: &'static str,
+    ) -> Part {
         let mut part = Part {
             name,
             cap,
@@ -444,16 +486,18 @@ impl Repo {
 
         // 2. Owner profile.
         let owner = read_text_file(&dirs.owner_profile_path()).unwrap_or_default();
-        let owner = if owner.trim().is_empty() {
-            String::new()
-        } else {
-            let (copy, _) = cut_to(&clean(&owner), OWNER_PROFILE_CHARS, CUT_FILE);
-            frame(&label("owner", "owner", None), false, &copy)
-        };
+        let owner_heading = "## Owner profile";
+        let owner = framed(
+            &label("owner", "owner", None),
+            false,
+            &clean(&owner),
+            OWNER_PROFILE_CHARS,
+            room_in(OWNER_PROFILE_CHARS, owner_heading),
+        );
         let owner = Part::new(
             OWNER_PROFILE,
             OWNER_PROFILE_CHARS,
-            "## Owner profile",
+            owner_heading,
             Body::Text(owner),
             CUT_CAP,
         );
@@ -461,11 +505,23 @@ impl Repo {
         // 4. Playbook.
         let playbook = read_text_file(&memory_dir.join("playbook.md"))
             .map(|text| {
-                let (fm, body) = frontmatter::parse(&text).unwrap_or((Frontmatter::default(), text));
-                file_copy(&fm, &body, limit(Kind::Playbook).chars, CUT_FILE)
+                let (fm, body) =
+                    frontmatter::parse(&text).unwrap_or((Frontmatter::default(), text));
+                file_copy(
+                    &fm,
+                    &body,
+                    limit(Kind::Playbook).chars,
+                    room_in(PLAYBOOK_CAP, "## Playbook"),
+                )
             })
             .unwrap_or_default();
-        let playbook = Part::new(PLAYBOOK, PLAYBOOK_CAP, "## Playbook", Body::Text(playbook), CUT_CAP);
+        let playbook = Part::new(
+            PLAYBOOK,
+            PLAYBOOK_CAP,
+            "## Playbook",
+            Body::Text(playbook),
+            CUT_CAP,
+        );
 
         // Legacy block while an upgrade's notes are pending (spec §11.1).
         let legacy = if settings.legacy_block {
@@ -476,7 +532,13 @@ impl Repo {
         } else {
             String::new()
         };
-        let legacy = Part::new(LEGACY, LEGACY_CAP, "## Legacy memory", Body::Text(legacy), CUT_LEGACY);
+        let legacy = Part::new(
+            LEGACY,
+            LEGACY_CAP,
+            "## Legacy memory",
+            Body::Text(legacy),
+            CUT_LEGACY,
+        );
 
         // 5. Primed.
         let primed_heading = "## Primed for this task";
@@ -525,11 +587,13 @@ impl Repo {
         // 7. Recent: current week digest, then the latest day digest.
         let mut recent = String::new();
         let digests = memory_dir.join("digests");
+        let recent_room = room_in(RECENT_CAP, "## Recent");
         if let Some((stem, text)) = latest_md(&digests.join("week")) {
-            recent.push_str(&kronloop_copy(&text, &stem, DIGEST_WEEK));
+            recent.push_str(&kronloop_copy(&text, &stem, DIGEST_WEEK, recent_room));
         }
         if let Some((stem, text)) = latest_md(&digests.join("day")) {
-            recent.push_str(&kronloop_copy(&text, &stem, DIGEST_DAY));
+            let room = recent_room.saturating_sub(chars(&recent));
+            recent.push_str(&kronloop_copy(&text, &stem, DIGEST_DAY, room));
         }
         let recent = Part::new(RECENT, RECENT_CAP, "## Recent", Body::Text(recent), CUT_CAP);
 
@@ -537,8 +601,12 @@ impl Repo {
         let mut notes = Vec::new();
         let mut used = 0;
         for note in self.list_notes(&bot.id, Some(NoteState::Pending)).await? {
-            let text = clean(&note.text).split_whitespace().collect::<Vec<_>>().join(" ");
-            let date = chrono::DateTime::from_timestamp_millis(note.created_at).map(|d| d.date_naive());
+            let text = clean(&note.text)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let date =
+                chrono::DateTime::from_timestamp_millis(note.created_at).map(|d| d.date_naive());
             let lbl = label(note.rank.as_str(), note.trust.as_str(), date);
             let line = if note.trust == Trust::External {
                 format!("- {lbl} {UNREVIEWED} {text} {UNREVIEWED_END}\n")
@@ -567,12 +635,19 @@ impl Repo {
             if now <= budget {
                 break;
             }
-            let part = parts.iter_mut().find(|p| p.name == name).expect("known block");
+            let part = parts
+                .iter_mut()
+                .find(|p| p.name == name)
+                .expect("known block");
             if part.text.is_empty() {
                 continue;
             }
             let allowed = part.len().saturating_sub(now - budget);
-            let text_cut = if name == LEGACY { CUT_LEGACY } else { CUT_BUDGET };
+            let text_cut = if name == LEGACY {
+                CUT_LEGACY
+            } else {
+                CUT_BUDGET
+            };
             let (text, _, kept) = part.render(allowed.min(part.cap), text_cut);
             part.text = text;
             part.cut = true;

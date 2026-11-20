@@ -5,7 +5,7 @@ use super::entity::split_sections;
 use super::frontmatter::Frontmatter;
 use super::index::{is_valid_id, read_knowledge, Entity};
 use super::limits::limit;
-use super::loader::{file_copy, CUT_FILE};
+use super::loader::file_copy;
 use super::{Kind, Status};
 use crate::db::Repo;
 use crate::errors::{CoreError, CoreResult};
@@ -191,7 +191,14 @@ impl Repo {
             take_group(&entities, &mut seen, &mut chosen, ids, Reason::Pin, true);
         }
         // 2. Ids written in the task text.
-        take_group(&entities, &mut seen, &mut chosen, ids_in(task_text), Reason::Id, true);
+        take_group(
+            &entities,
+            &mut seen,
+            &mut chosen,
+            ids_in(task_text),
+            Reason::Id,
+            true,
+        );
         // 3. Titles and aliases of active things, whole words, 4+ letters.
         let task_words = words(task_text);
         let titled: Vec<String> = entities
@@ -203,7 +210,14 @@ impl Repo {
             })
             .map(|e| e.id.clone())
             .collect();
-        take_group(&entities, &mut seen, &mut chosen, titled, Reason::Title, false);
+        take_group(
+            &entities,
+            &mut seen,
+            &mut chosen,
+            titled,
+            Reason::Title,
+            false,
+        );
         // 4. One link step from 1–3.
         let projects: Vec<String> = chosen
             .iter()
@@ -221,7 +235,14 @@ impl Repo {
                 }
             }
         }
-        take_group(&entities, &mut seen, &mut chosen, linked, Reason::Link, false);
+        take_group(
+            &entities,
+            &mut seen,
+            &mut chosen,
+            linked,
+            Reason::Link,
+            false,
+        );
         let mut targets: Vec<String> = projects.clone();
         if let Some(job) = job {
             targets.push(format!("job:{}", job.name));
@@ -232,7 +253,14 @@ impl Repo {
             .filter(|e| e.kind == Kind::Skill && e.applies_to.iter().any(|a| targets.contains(a)))
             .map(|e| e.id.clone())
             .collect();
-        take_group(&entities, &mut seen, &mut chosen, skills, Reason::Skill, false);
+        take_group(
+            &entities,
+            &mut seen,
+            &mut chosen,
+            skills,
+            Reason::Skill,
+            false,
+        );
         // 5. FTS over projects, decisions and skills: top 3 new ones above the floor.
         let hits = self
             .fts_search(&bot.id, task_text, &PRIMED_KINDS, 50)
@@ -267,8 +295,8 @@ impl Repo {
                 continue;
             }
             let file_limit = limit(p.kind).chars;
-            let whole = file_copy(&p.fm, &p.body, file_limit, CUT_FILE);
-            let short = || file_copy(&p.fm, &short_body(&p.fm, &p.body), file_limit, CUT_FILE);
+            let whole = file_copy(&p.fm, &p.body, file_limit, usize::MAX);
+            let short = || file_copy(&p.fm, &short_body(&p.fm, &p.body), file_limit, usize::MAX);
             let text = if used + whole.chars().count() <= cap {
                 whole
             } else {
@@ -290,5 +318,301 @@ impl Repo {
             });
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::index::test_support::{fm, ms, Fixture};
+    use crate::memory::settings::tests::make_job;
+    use crate::memory::settings::JobPins;
+
+    const REC: &str = "2026-11-18T09:00:00Z";
+    const NOW: &str = "2026-11-19T12:00:00Z";
+    const CLEAN: &str = "source_trust: clean\nrank: bot\n";
+
+    fn ids(primed: &[Primed]) -> Vec<(&str, Reason)> {
+        primed
+            .iter()
+            .map(|p| (p.entity_id.as_str(), p.reason))
+            .collect()
+    }
+
+    /// A project linking two decisions, one unlinked decision, a skill for
+    /// the project and one for another project.
+    async fn project_folder(f: &Fixture, filler: usize) {
+        let pad = |n: usize| "Steady progress on the scheduler.\n".repeat(n);
+        f.write(
+            "projects/kronloop.md",
+            &fm("prj-kronloop-7f3a", "project", "Kronloop", REC, &format!("{CLEAN}summary: The scheduler app.\n")),
+            &format!(
+                "## State\n{}See [[dec-telegram-first-3c1a]] and [[dec-file-block-1b2c]].\n## Next\n- ship\n",
+                pad(filler)
+            ),
+        );
+        for (rel, id, title) in [
+            (
+                "decisions/telegram.md",
+                "dec-telegram-first-3c1a",
+                "Telegram first",
+            ),
+            (
+                "decisions/file-block.md",
+                "dec-file-block-1b2c",
+                "Block travels by file",
+            ),
+            (
+                "decisions/unrelated.md",
+                "dec-unrelated-9d9d",
+                "Unrelated choice",
+            ),
+        ] {
+            f.write(
+                rel,
+                &fm(id, "decision", title, REC, CLEAN),
+                &format!("## Decision\nWe do it.\n## Why\n{}", pad(filler / 2)),
+            );
+        }
+        f.write(
+            "skills/release-notes.md",
+            &fm(
+                "skl-release-notes-4d10",
+                "skill",
+                "Release notes",
+                REC,
+                &format!("{CLEAN}applies_to: [prj-kronloop-7f3a]\n"),
+            ),
+            &format!(
+                "## When to use\nAt a release.\n## Steps\n1. Collect.\n{}",
+                pad(filler / 2)
+            ),
+        );
+        f.write(
+            "skills/other.md",
+            &fm(
+                "skl-other-5e5e",
+                "skill",
+                "Other work",
+                REC,
+                &format!("{CLEAN}applies_to: [prj-elsewhere-0000]\n"),
+            ),
+            "## When to use\nElsewhere.\n",
+        );
+        f.refresh(
+            &[
+                "projects/kronloop.md".into(),
+                "decisions/telegram.md".into(),
+                "decisions/file-block.md".into(),
+                "decisions/unrelated.md".into(),
+                "skills/release-notes.md".into(),
+                "skills/other.md".into(),
+            ],
+            ms(NOW),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn pinned_project_primes_decisions_and_skills_in_order_within_5000() {
+        let f = Fixture::new().await;
+        project_folder(&f, 20).await;
+        let job = make_job(&f.repo, &f.dirs, "nightly").await;
+        f.repo
+            .set_job_pins(
+                &job.id,
+                &JobPins {
+                    project_id: Some("prj-kronloop-7f3a".into()),
+                    pinned_ids: vec![],
+                },
+            )
+            .await
+            .unwrap();
+        let primed = f
+            .repo
+            .prime(&f.dirs, &f.bot, Some(&job), "Nightly round.", PRIMED_CAP)
+            .await
+            .unwrap();
+        let got = ids(&primed);
+        assert_eq!(got.len(), 4, "{got:?}");
+        assert_eq!(got[0], ("prj-kronloop-7f3a", Reason::Pin));
+        let mut links: Vec<&str> = got[1..3]
+            .iter()
+            .map(|(id, r)| {
+                assert_eq!(*r, Reason::Link);
+                *id
+            })
+            .collect();
+        links.sort();
+        assert_eq!(links, ["dec-file-block-1b2c", "dec-telegram-first-3c1a"]);
+        assert_eq!(got[3], ("skl-release-notes-4d10", Reason::Skill));
+        let total: usize = primed.iter().map(|p| p.chars).sum();
+        assert!(total <= PRIMED_CAP, "{total}");
+        for p in &primed {
+            assert_eq!(p.chars, p.text.chars().count());
+            assert_eq!(p.revision_hash.len(), 64);
+            assert!(p.text.starts_with("[bot · clean · "), "{}", p.text);
+        }
+
+        // Large files: still within the cap, still in priority order, the
+        // ones that do not fit whole are shortened.
+        let f = Fixture::new().await;
+        project_folder(&f, 80).await;
+        let job = make_job(&f.repo, &f.dirs, "nightly").await;
+        f.repo
+            .set_job_pins(
+                &job.id,
+                &JobPins {
+                    project_id: Some("prj-kronloop-7f3a".into()),
+                    pinned_ids: vec![],
+                },
+            )
+            .await
+            .unwrap();
+        let primed = f
+            .repo
+            .prime(&f.dirs, &f.bot, Some(&job), "Nightly round.", PRIMED_CAP)
+            .await
+            .unwrap();
+        let total: usize = primed.iter().map(|p| p.chars).sum();
+        assert!(total <= PRIMED_CAP, "{total}");
+        assert_eq!(primed[0].reason, Reason::Pin);
+        let reasons: Vec<Reason> = primed.iter().map(|p| p.reason).collect();
+        let mut sorted = reasons.clone();
+        sorted.sort_by_key(|r| {
+            [Reason::Pin, Reason::Link, Reason::Skill]
+                .iter()
+                .position(|x| x == r)
+        });
+        assert_eq!(reasons, sorted);
+        assert!(
+            primed.iter().any(|p| p.text.contains(READ_THE_REST)),
+            "a shortened copy: {:?}",
+            primed
+                .iter()
+                .map(|p| (&p.entity_id, p.chars, p.text.contains(READ_THE_REST)))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[tokio::test]
+    async fn title_in_task_primes() {
+        let f = Fixture::new().await;
+        f.write(
+            "projects/release.md",
+            &fm(
+                "prj-release-process-0b22",
+                "project",
+                "Release process",
+                REC,
+                &format!("{CLEAN}aliases: [api]\n"),
+            ),
+            "## State\nSigned on macOS.\n",
+        );
+        f.write(
+            "decisions/old.md",
+            &fm(
+                "dec-old-telegram-plan-1111",
+                "decision",
+                "Old Telegram plan",
+                REC,
+                &format!("{CLEAN}status: superseded\n"),
+            ),
+            "## Decision\nOld.\n",
+        );
+        f.write(
+            "decisions/gateway.md",
+            &fm(
+                "dec-gateway-2222",
+                "decision",
+                "Gateway",
+                REC,
+                &format!("{CLEAN}aliases: [telegram-gateway]\n"),
+            ),
+            "## Decision\nYes.\n",
+        );
+        f.refresh(
+            &[
+                "projects/release.md".into(),
+                "decisions/old.md".into(),
+                "decisions/gateway.md".into(),
+            ],
+            ms(NOW),
+        )
+        .await;
+        let prime = |task: &'static str| {
+            let f = &f;
+            async move {
+                f.repo
+                    .prime(&f.dirs, &f.bot, None, task, PRIMED_CAP)
+                    .await
+                    .unwrap()
+            }
+        };
+        let got =
+            prime("Please update the RELEASE process, and check the old telegram plan.").await;
+        assert_eq!(ids(&got), [("prj-release-process-0b22", Reason::Title)]);
+        // An alias as whole words; a 3-letter alias does not prime.
+        let got = prime("Look at the Telegram-Gateway logs").await;
+        assert_eq!(ids(&got), [("dec-gateway-2222", Reason::Title)]);
+        assert!(prime("Fix the api")
+            .await
+            .iter()
+            .all(|p| p.reason != Reason::Title));
+        // Part of a word is not a whole word.
+        assert!(prime("Gatewayless setup").await.is_empty());
+        // An id in the task primes even a superseded-free dormant thing; a
+        // superseded one never.
+        let got = prime("See dec-old-telegram-plan-1111 and prj-release-process-0b22.").await;
+        assert_eq!(ids(&got), [("prj-release-process-0b22", Reason::Id)]);
+    }
+
+    #[tokio::test]
+    async fn skill_applies_to_job_is_primed_with_reason_skill() {
+        let f = Fixture::new().await;
+        f.write(
+            "skills/release-notes.md",
+            &fm(
+                "skl-release-notes-4d10",
+                "skill",
+                "Writing summaries",
+                REC,
+                &format!("{CLEAN}applies_to: [job:weekly-notes]\n"),
+            ),
+            "## When to use\nEvery week.\n## Steps\n1. Collect.\n2. Write.\n",
+        );
+        f.refresh(&["skills/release-notes.md".into()], ms(NOW))
+            .await;
+        let job = make_job(&f.repo, &f.dirs, "weekly-notes").await;
+        let primed = f
+            .repo
+            .prime(&f.dirs, &f.bot, Some(&job), "Run it.", PRIMED_CAP)
+            .await
+            .unwrap();
+        assert_eq!(ids(&primed), [("skl-release-notes-4d10", Reason::Skill)]);
+        // Another job does not get it.
+        let other = make_job(&f.repo, &f.dirs, "other").await;
+        let primed = f
+            .repo
+            .prime(&f.dirs, &f.bot, Some(&other), "Run it.", PRIMED_CAP)
+            .await
+            .unwrap();
+        assert!(primed.is_empty());
+        // The ledger row carries the reason (C31).
+        let ctx = f
+            .repo
+            .build_context(&f.dirs, &f.bot, Some(&job), "Run it.")
+            .await
+            .unwrap();
+        f.repo.record_context("run-1", &ctx).await.unwrap();
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT ref_id, reason FROM context_references WHERE run_id = 'run-1'")
+                .fetch_all(&f.repo.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            rows,
+            [("skl-release-notes-4d10".to_string(), "skill".to_string())]
+        );
     }
 }
