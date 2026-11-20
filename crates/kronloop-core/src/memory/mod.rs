@@ -5,6 +5,8 @@
 pub mod entity;
 pub mod frontmatter;
 pub mod limits;
+pub mod notes;
+pub mod owner;
 pub mod proposals;
 pub mod shape;
 pub mod trust;
