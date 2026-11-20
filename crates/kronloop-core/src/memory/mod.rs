@@ -8,6 +8,7 @@ pub mod fts;
 pub mod index;
 pub mod limits;
 pub mod links;
+pub mod manifest;
 pub mod notes;
 pub mod owner;
 pub mod proposals;
