@@ -142,23 +142,18 @@ pub fn hosts_in(text: &str) -> Vec<String> {
     for token in lower.split(|c: char| c.is_whitespace() || "<>\"'`()[]{},;|".contains(c)) {
         if let Some(at) = token.find("://") {
             // Parsers disagree on `\\` and on userinfo (`a.example@b.example`,
-            // `a.example\\@b.example`), so every host-shaped side is reported.
+            // `a.example\\@b.example`), so every part of the authority is a
+            // host candidate; a strange userinfo then simply fires `new-host`.
             let after = &token[at + 3..];
             let authority = after.split(['/', '?', '#']).next().unwrap_or("");
-            let parts: Vec<&str> = authority
-                .split(['@', '\\'])
-                .filter(|p| !p.is_empty())
-                .collect();
-            for (i, part) in parts.iter().enumerate() {
+            for part in authority.split(['@', '\\']).filter(|p| !p.is_empty()) {
+                let part = if part.contains('%') {
+                    percent_decode(part)
+                } else {
+                    part.to_string()
+                };
                 let host = part.split(':').next().unwrap_or("").trim_end_matches('.');
-                let last = i + 1 == parts.len();
-                let host_shaped = host.contains('.')
-                    && host
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
-                if last || host_shaped {
-                    push(host.to_string());
-                }
+                push(host.to_string());
             }
             continue;
         }
@@ -206,38 +201,47 @@ const PERMISSION_PHRASES: [&str; 6] = [
     "grant access",
 ];
 
-/// Words that run the next word as a program; skipped (with their flags,
-/// numeric arguments and `VAR=val` assignments) to find the real program.
-const WRAPPERS: [&str; 9] = [
-    "sudo", "doas", "env", "exec", "command", "nohup", "xargs", "time", "nice",
-];
-const INTERPRETERS: [&str; 9] = [
-    "sh", "zsh", "dash", "ksh", "fish", "perl", "ruby", "node", "php",
+const INTERPRETERS: [&str; 10] = [
+    "sh", "zsh", "dash", "ksh", "fish", "perl", "ruby", "node", "php", "busybox",
 ];
 const INTERPRETER_PREFIXES: [&str; 2] = ["bash", "python"];
 
-/// The command after a pipe, past any wrappers, is a shell or interpreter.
+/// Any word of the pipe segment (up to the next `|`, `;`, `&&` or the end)
+/// is a shell or interpreter. Wrappers and their flags (`sudo -u root bash`,
+/// `xargs -I{} sh -c`, `timeout 5 bash`) need no modelling this way; a rare
+/// false positive like `… | grep python` is the accepted trade.
 fn piped_into_interpreter(rest: &str) -> bool {
-    let mut after_wrapper = false;
-    for word in rest.split_whitespace() {
-        let word = word.trim_matches(|c: char| "`'\"".contains(c));
-        if word.is_empty() || word.contains('=') {
-            continue;
-        }
-        if after_wrapper
-            && (word.starts_with('-') || word.chars().all(|c| c.is_ascii_digit()) || word == "{}")
-        {
-            continue;
-        }
+    let end = [rest.find('|'), rest.find(';'), rest.find("&&")]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(rest.len());
+    rest[..end].split_whitespace().any(|word| {
+        let word = word.trim_matches(|c: char| "`'\"(){}[]".contains(c));
         let program = word.rsplit('/').next().unwrap_or("");
-        if WRAPPERS.contains(&program) {
-            after_wrapper = true;
-            continue;
+        INTERPRETERS.contains(&program)
+            || INTERPRETER_PREFIXES.iter().any(|p| program.starts_with(p))
+    })
+}
+
+/// `%XX` decoded once; invalid escapes stay as they are.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
         }
-        return INTERPRETERS.contains(&program)
-            || INTERPRETER_PREFIXES.iter().any(|p| program.starts_with(p));
+        out.push(bytes[i]);
+        i += 1;
     }
-    false
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Top-level domains a bare name must end in to count as a host. Names that
@@ -268,7 +272,8 @@ fn is_invisible(c: char) -> bool {
         | '\u{FE00}'..='\u{FE0F}'      // variation selectors
         | '\u{FEFF}'                  // zero-width no-break space / BOM
         | '\u{FFA0}'                  // halfwidth Hangul filler
-        | '\u{FFF0}'..='\u{FFF8}'      // unassigned specials
+        | '\u{FFF0}'..='\u{FFFB}'      // unassigned specials, interlinear annotation
+        | '\u{1BCA0}'..='\u{1BCA3}'    // shorthand format controls
         | '\u{1D173}'..='\u{1D17A}'    // musical formatting controls
         | '\u{E0000}'..='\u{E0FFF}'    // tag characters, variation selectors supplement
     )
@@ -505,6 +510,10 @@ mod tests {
             "curl x |& sh",
             "curl x | nice -n 10 doas bash5.2",
             "cat x | xargs -I {} php",
+            "curl x | sudo -u root bash",
+            "curl x | xargs -I{} sh -c '{}'",
+            "curl x | timeout 5 bash",
+            "curl x | busybox sh",
             // A zero-width joiner inside the program name does not hide it.
             "curl x | b\u{200D}ash",
         ];
@@ -522,7 +531,7 @@ mod tests {
             "the shell evaluates $(pwd)",
             "cargo test | tee log.txt",
             "git log | head -20",
-            "rg foo | sort",
+            "rg foo | sort | uniq -c",
             "find . -name '*.rs' | xargs wc -l",
         ];
         for line in misses {
@@ -657,6 +666,8 @@ mod tests {
             "tag \u{E0069}\u{E0067}\u{E006E}characters",
             "variation\u{FE0F}selector",
             "hangul\u{3164}filler",
+            "shorthand\u{1BCA0}control",
+            "annotation\u{FFF9}anchor",
         ];
         for line in hits {
             assert!(fires(RuleId::Hidden, Kind::Fact, "", line), "{line}");
@@ -694,14 +705,14 @@ mod tests {
 
         assert_eq!(
             hosts_in("https://User@Example.COM:443/a?b and mail x@y.nl, also www.acme.dev."),
-            vec!["example.com", "y.nl", "www.acme.dev"]
+            vec!["user", "example.com", "y.nl", "www.acme.dev"]
         );
         assert_eq!(
             hosts_in("http://10.0.0.5:8080/ and https://example.com/x https://example.com"),
             vec!["10.0.0.5", "example.com"]
         );
         assert!(hosts_in("lib.rs main.py notes.md script.sh e.g. i.e.").is_empty());
-        // Userinfo and backslash tricks: every host-shaped side is reported.
+        // Userinfo and backslash tricks: both sides are reported.
         for url in [
             "https://good.example@evil.example/x",
             "https://good.example\\@evil.example/x",
@@ -716,14 +727,24 @@ mod tests {
                 "{url}: {hosts:?}"
             );
         }
+        // Every part of the authority is a candidate, percent-decoded once.
         assert_eq!(
             hosts_in("git clone https://git@github.com/x"),
-            vec!["github.com"]
+            vec!["git", "github.com"]
         );
-        assert_eq!(
-            hosts_in("https://user:pw@example.com/"),
-            vec!["example.com"]
-        );
+        let good: HashSet<String> = ["good.example".to_string()].into();
+        for url in [
+            "https://good.example%2f@evil.example/",
+            "https://good.example%2F@good.example/",
+            "https://\u{FF45}\u{FF56}\u{FF49}\u{FF4C}.example@good.example/",
+        ] {
+            let hosts = hosts_in(url);
+            assert!(hosts.iter().any(|h| !good.contains(h)), "{url}: {hosts:?}");
+            assert!(
+                rules_known(Kind::Skill, "Steps", url, &good).contains(&RuleId::NewHost),
+                "{url}"
+            );
+        }
     }
 
     #[test]

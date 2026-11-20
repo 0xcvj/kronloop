@@ -177,19 +177,30 @@ pub fn over_limits(t: &RunTotals) -> bool {
         || (t.active_before > 0 && t.files_removed * 4 > t.active_before)
 }
 
-/// `path` is absolute, has no `..`, and lies in `root` (symlinks resolved
-/// when the path exists). Anything that cannot be shown is outside.
+/// `path` lies in `root`, failing closed: `root` must resolve; `path` must
+/// be absolute with no `..`; its longest existing ancestor is resolved
+/// (symlinks followed) and the not-yet-created rest appended. Anything that
+/// cannot be shown is outside.
 fn is_inside(path: &Path, root: &Path) -> bool {
-    let plain = |p: &Path| {
-        p.is_absolute()
-            && p.components()
-                .all(|c| !matches!(c, Component::ParentDir | Component::CurDir))
+    let Ok(root) = std::fs::canonicalize(root) else {
+        return false;
     };
-    if !plain(path) || !plain(root) {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
         return false;
     }
-    let resolve = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    resolve(path).starts_with(resolve(root))
+    for ancestor in path.ancestors() {
+        if let Ok(resolved) = std::fs::canonicalize(ancestor) {
+            let Ok(rest) = path.strip_prefix(ancestor) else {
+                return false;
+            };
+            return resolved.join(rest).starts_with(&root);
+        }
+    }
+    false
 }
 
 fn normalize_host(host: &str) -> String {
@@ -397,6 +408,7 @@ pub(crate) mod tests {
     fn clean_needs_all_five_conditions() {
         let tmp = tempfile::tempdir().unwrap();
         let bot_dir = tmp.path().join("kronbots/b");
+        std::fs::create_dir_all(&bot_dir).unwrap();
         let p = TrustPolicy::Standard;
         assert!(qualifies_for_pin(&clean_caps(&bot_dir), &bot_dir));
         assert_eq!(classify(&clean_caps(&bot_dir), &bot_dir, p), Trust::Clean);
@@ -501,9 +513,55 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn inside_check_fails_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bot_dir = tmp.path().join("bot");
+        std::fs::create_dir_all(&bot_dir).unwrap();
+        let p = TrustPolicy::Standard;
+        // (b) a non-existent cwd spelled through `..`.
+        let dotdot = RunCapabilities {
+            cwd: Some(bot_dir.join("../elsewhere")),
+            ..clean_caps(&bot_dir)
+        };
+        assert_eq!(classify(&dotdot, &bot_dir, p), Trust::Exposed);
+        // (c) a subfolder not created yet still counts as inside.
+        let fresh = RunCapabilities {
+            cwd: Some(bot_dir.join("scratch/new")),
+            added_dirs: vec![bot_dir.join("memory/not/yet")],
+            ..clean_caps(&bot_dir)
+        };
+        assert_eq!(classify(&fresh, &bot_dir, p), Trust::Clean);
+        // (d) the bot dir itself is missing.
+        let missing = tmp.path().join("gone");
+        assert_eq!(classify(&clean_caps(&missing), &missing, p), Trust::Exposed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_below_a_new_folder_still_resolves_outside() {
+        // (a) a symlink inside the bot dir pointing outside, with a
+        // not-yet-created folder under it.
+        let tmp = tempfile::tempdir().unwrap();
+        let bot_dir = tmp.path().join("bot");
+        let elsewhere = tmp.path().join("elsewhere");
+        std::fs::create_dir_all(&bot_dir).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, bot_dir.join("link")).unwrap();
+        let caps = RunCapabilities {
+            added_dirs: vec![bot_dir.join("link/new/deeper")],
+            ..clean_caps(&bot_dir)
+        };
+        assert_eq!(
+            classify(&caps, &bot_dir, TrustPolicy::Standard),
+            Trust::Exposed
+        );
+    }
+
+    #[test]
     fn codex_is_never_clean() {
         let tmp = tempfile::tempdir().unwrap();
         let bot_dir = tmp.path().join("b");
+        std::fs::create_dir_all(&bot_dir).unwrap();
         for runtime in [RuntimeKind::Codex, RuntimeKind::Gemini] {
             let caps = RunCapabilities {
                 runtime,
@@ -521,6 +579,7 @@ pub(crate) mod tests {
     fn strict_policy_makes_exposed_external() {
         let tmp = tempfile::tempdir().unwrap();
         let bot_dir = tmp.path().join("b");
+        std::fs::create_dir_all(&bot_dir).unwrap();
         let exposed = RunCapabilities {
             allowlist: None,
             ..clean_caps(&bot_dir)
