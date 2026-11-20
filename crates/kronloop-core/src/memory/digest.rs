@@ -399,7 +399,7 @@ impl Repo {
         to: i64,
     ) -> CoreResult<BTreeMap<NaiveDate, DayEvents>> {
         let mut days: BTreeMap<NaiveDate, DayEvents> = BTreeMap::new();
-        let mut touch = |days: &mut BTreeMap<NaiveDate, DayEvents>, day_ms: i64, at: i64| {
+        let touch = |days: &mut BTreeMap<NaiveDate, DayEvents>, day_ms: i64, at: i64| {
             let day = utc_day(day_ms)?;
             let e = days.entry(day).or_default();
             e.covered_until = e.covered_until.max(at);
