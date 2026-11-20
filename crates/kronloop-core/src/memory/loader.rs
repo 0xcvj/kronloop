@@ -217,9 +217,107 @@ fn frame(label: &str, external: bool, copy: &str) -> String {
     }
 }
 
-/// Hidden characters stripped, suspected secrets masked.
+/// Hidden characters stripped, suspected secrets masked. For the owner
+/// profile and the generated index.
 fn clean(text: &str) -> String {
     mask_secrets(&strip_hidden(text))
+}
+
+/// [`clean`], then [`neutralize_framing`]: for every other loaded content.
+fn clean_content(text: &str) -> String {
+    neutralize_framing(&clean(text))
+}
+
+/// Block headings the loader writes (and the rules heading).
+const HEADINGS: [&str; 9] = [
+    "## Owner profile",
+    RULES_HEADING,
+    "## Playbook",
+    "## Legacy memory",
+    "## Primed for this task",
+    "## Index",
+    "## Recent",
+    "## Due and pending",
+    "[kronloop · generated]",
+];
+
+/// Content may not imitate the loader's framing: the wrapper markers are
+/// removed, a line shaped like a provenance label (`[a · b …]`, after
+/// optional whitespace or a list dash) gets `(`…`)` instead of `[`…`]`, and
+/// a line equal to a block heading is indented by two spaces.
+pub(crate) fn neutralize_framing(text: &str) -> String {
+    let mut text = text.to_string();
+    while text.contains(UNREVIEWED) || text.contains(UNREVIEWED_END) {
+        text = text.replace(UNREVIEWED, "").replace(UNREVIEWED_END, "");
+    }
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let (bare, nl) = match line.strip_suffix('\n') {
+            Some(b) => (b, "\n"),
+            None => (line, ""),
+        };
+        if HEADINGS.contains(&bare.trim()) {
+            out.push_str("  ");
+            out.push_str(bare);
+            out.push_str(nl);
+            continue;
+        }
+        let after_ws = bare.trim_start();
+        let after_dash = after_ws
+            .strip_prefix("- ")
+            .or_else(|| after_ws.strip_prefix("* "))
+            .unwrap_or(after_ws)
+            .trim_start();
+        let start = bare.len() - after_dash.len();
+        let label_shaped = after_dash.starts_with('[')
+            && after_dash
+                .find(']')
+                .is_some_and(|close| after_dash[..close].contains('·'));
+        if label_shaped {
+            let close = start + after_dash.find(']').expect("checked");
+            out.push_str(&bare[..start]);
+            out.push('(');
+            out.push_str(&bare[start + 1..close]);
+            out.push(')');
+            out.push_str(&bare[close + 1..]);
+        } else {
+            out.push_str(bare);
+        }
+        out.push_str(nl);
+    }
+    out
+}
+
+/// Wrapper lines opened and not yet closed in `text`.
+fn open_wrappers(text: &str) -> usize {
+    let opened = text.lines().filter(|l| *l == UNREVIEWED).count();
+    let closed = text.lines().filter(|l| *l == UNREVIEWED_END).count();
+    opened.saturating_sub(closed)
+}
+
+/// [`cut_to`] that never leaves an "unreviewed" wrapper open: the cut line
+/// goes inside the wrapper, then its end marker (counted in `max`).
+fn cut_closed(text: &str, max: usize, cut_line: &str) -> (String, bool) {
+    if chars(text) <= max {
+        return (text.to_string(), false);
+    }
+    if !text.lines().any(|l| l == UNREVIEWED) {
+        return cut_to(text, max, cut_line);
+    }
+    // Content cannot hold the markers, so at most one wrapper is open at a cut.
+    let closer = chars(UNREVIEWED_END) + 1;
+    let (mut cut, _) = cut_to(text, max.saturating_sub(closer), cut_line);
+    if cut.is_empty() {
+        return (String::new(), true);
+    }
+    for _ in 0..open_wrappers(&cut) {
+        cut.push_str(UNREVIEWED_END);
+        cut.push('\n');
+    }
+    if chars(&cut) > max {
+        return (String::new(), true);
+    }
+    (cut, true)
 }
 
 /// The loaded copy of one knowledge file: trimmed frontmatter, hidden
@@ -234,7 +332,7 @@ pub(crate) fn file_copy(
     file_limit: usize,
     framed_max: usize,
 ) -> String {
-    let copy = clean(&frontmatter::loaded_copy(fm, body));
+    let copy = clean_content(&frontmatter::loaded_copy(fm, body));
     let trust = fm.source_trust.unwrap_or(Trust::External);
     let who = fm.rank.unwrap_or(Rank::OtherBot).as_str();
     let date = fm.updated_at.or(fm.recorded_at).map(|d| d.date_naive());
@@ -289,36 +387,77 @@ fn read_text_file(path: &Path) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// The newest readable `*.md` in `dir` by name, with its stem.
-fn latest_md(dir: &Path) -> Option<(String, String)> {
+/// Which digest folder a file is read from, and its file-name pattern.
+#[derive(Clone, Copy)]
+enum DigestDir {
+    /// `YYYY-MM-DD.md`, a real date.
+    Day,
+    /// `YYYY-Www.md`, a real ISO week (`2026-W47.md`).
+    Week,
+}
+
+/// True for a digest file name (without `.md`) of that folder's pattern.
+fn digest_name_ok(dir: DigestDir, stem: &str) -> bool {
+    let b = stem.as_bytes();
+    match dir {
+        DigestDir::Day => {
+            stem.len() == 10
+                && b[4] == b'-'
+                && b[7] == b'-'
+                && NaiveDate::parse_from_str(stem, "%Y-%m-%d").is_ok()
+        }
+        DigestDir::Week => {
+            stem.len() == 8
+                && b[4] == b'-'
+                && b[5] == b'W'
+                && b[..4].iter().chain(&b[6..]).all(u8::is_ascii_digit)
+                && match (stem[..4].parse::<i32>(), stem[6..].parse::<u32>()) {
+                    (Ok(y), Ok(w)) => {
+                        NaiveDate::from_isoywd_opt(y, w, chrono::Weekday::Mon).is_some()
+                    }
+                    _ => false,
+                }
+        }
+    }
+}
+
+/// The newest readable digest in `dir` by name, with its stem. Only names
+/// of the folder's pattern are read.
+fn latest_digest(dir: &Path, kind: DigestDir) -> Option<(String, String)> {
     let meta = std::fs::symlink_metadata(dir).ok()?;
     if !meta.file_type().is_dir() {
         return None;
     }
-    let mut names: Vec<String> = std::fs::read_dir(dir)
+    let mut stems: Vec<String> = std::fs::read_dir(dir)
         .ok()?
         .filter_map(|e| e.ok())
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| n.ends_with(".md") && !n.starts_with('.'))
+        .filter_map(|n| n.strip_suffix(".md").map(str::to_string))
+        .filter(|stem| digest_name_ok(kind, stem))
         .collect();
-    names.sort();
-    names.into_iter().rev().find_map(|name| {
-        let text = read_text_file(&dir.join(&name))?;
-        let stem = name.trim_end_matches(".md").to_string();
+    stems.sort();
+    stems.into_iter().rev().find_map(|stem| {
+        let text = read_text_file(&dir.join(format!("{stem}.md")))?;
         Some((stem, text))
     })
 }
 
-/// A Kronloop-written file (digest): trimmed when it has frontmatter.
+/// A digest: trimmed when it has frontmatter; labelled from its own
+/// `source_trust`, `external` when absent or unparsable (fail closed).
 fn kronloop_copy(text: &str, stem: &str, file_limit: usize, framed_max: usize) -> String {
     let (copy, trust) = match frontmatter::parse(text) {
         Ok((fm, body)) => (frontmatter::loaded_copy(&fm, &body), fm.source_trust),
         Err(_) => (text.to_string(), None),
     };
-    let external = trust == Some(Trust::External);
-    let trust = trust.map(Trust::as_str).unwrap_or("digest");
-    let lbl = format!("[kronloop · {trust} · {stem}]");
-    framed(&lbl, external, &clean(&copy), file_limit, framed_max)
+    let trust = trust.unwrap_or(Trust::External);
+    let lbl = format!("[kronloop · {} · {stem}]", trust.as_str());
+    framed(
+        &lbl,
+        trust == Trust::External,
+        &clean_content(&copy),
+        file_limit,
+        framed_max,
+    )
 }
 
 // ------------------------------------------------------------- blocks
@@ -384,7 +523,7 @@ impl Part {
                     return (full, false, 1);
                 }
                 let room = max.saturating_sub(chars(&head) + 1);
-                match cut_to(&body, room, text_cut) {
+                match cut_closed(&body, room, text_cut) {
                     (b, _) if b.is_empty() => (String::new(), true, 0),
                     (b, _) => (format!("{head}{b}\n"), true, 1),
                 }
@@ -527,7 +666,7 @@ impl Repo {
         let legacy = if settings.legacy_block {
             read_text_file(&memory_dir.join("legacy").join("MEMORY.md"))
                 .filter(|t| !t.trim().is_empty())
-                .map(|t| frame(&label("bot", "legacy", None), false, &clean(&t)))
+                .map(|t| frame(&label("bot", "external", None), true, &clean_content(&t)))
                 .unwrap_or_default()
         } else {
             String::new()
@@ -588,10 +727,10 @@ impl Repo {
         let mut recent = String::new();
         let digests = memory_dir.join("digests");
         let recent_room = room_in(RECENT_CAP, "## Recent");
-        if let Some((stem, text)) = latest_md(&digests.join("week")) {
+        if let Some((stem, text)) = latest_digest(&digests.join("week"), DigestDir::Week) {
             recent.push_str(&kronloop_copy(&text, &stem, DIGEST_WEEK, recent_room));
         }
-        if let Some((stem, text)) = latest_md(&digests.join("day")) {
+        if let Some((stem, text)) = latest_digest(&digests.join("day"), DigestDir::Day) {
             let room = recent_room.saturating_sub(chars(&recent));
             recent.push_str(&kronloop_copy(&text, &stem, DIGEST_DAY, room));
         }
@@ -601,7 +740,7 @@ impl Repo {
         let mut notes = Vec::new();
         let mut used = 0;
         for note in self.list_notes(&bot.id, Some(NoteState::Pending)).await? {
-            let text = clean(&note.text)
+            let text = clean_content(&note.text)
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
