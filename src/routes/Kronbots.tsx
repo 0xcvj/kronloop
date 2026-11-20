@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { ipc } from "@/lib/ipc";
+import { ipc, isDeferred, deferredLabel } from "@/lib/ipc";
 import { qk, useJobs, useKronbots, useSecretNames, useUpdateKronbot } from "@/lib/queries";
 import type { Job, Kronbot, NewKronbot, RunFilters } from "@/types/relay";
 
@@ -42,7 +42,7 @@ function KronbotCard({ bot, jobs }: { bot: Kronbot; jobs: Job[] }) {
     return { queryKey: qk.runs(filters), queryFn: () => ipc.listRuns(filters), refetchInterval: 10_000 };
   }) });
   const last = results.flatMap(result => result.data ?? []).sort((a, b) => b.started_at - a.started_at)[0];
-  const status = results.some(result => result.isError) ? "Unavailable" : last ? last.ended_at === null ? "Running" : last.timed_out ? "Timed out" : last.exit_code === 0 ? "Success" : "Failed" : results.some(result => result.isPending) ? "Loading…" : "No runs yet";
+  const status = results.some(result => result.isError) ? "Unavailable" : last ? last.ended_at === null ? "Running" : isDeferred(last) ? deferredLabel(last.disposition) : last.timed_out ? "Timed out" : last.exit_code === 0 ? "Success" : "Failed" : results.some(result => result.isPending) ? "Loading…" : "No runs yet";
   return <Link to={`/kronbots/${bot.id}`} className="block rounded-lg border bg-card p-5 space-y-3 hover:border-foreground/30 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
     <div className="flex items-center gap-3"><KronbotAvatar name={bot.name} color={bot.avatar_color} size={40} /><div className="min-w-0"><h2 className="text-[15px] font-semibold truncate">{bot.name}</h2><p className="text-xs text-muted-foreground line-clamp-2">{bot.role || "No role yet"}</p></div></div>
     <div className="flex items-center gap-2 text-xs text-muted-foreground"><span className="inline-flex h-5 items-center rounded border px-1.5 text-[11px] font-medium">{runtimeDescription(bot.default_runtime)}</span><span>{jobs.length} {jobs.length === 1 ? "job" : "jobs"}</span><span className="ml-auto">Last run: {status}</span></div>

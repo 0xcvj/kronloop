@@ -3,8 +3,35 @@ use crate::commands::resolve::job_by_ident;
 use crate::exit::UsageError;
 use crate::runtime::Runtime;
 use kronloop_core::audit::job_events;
-use kronloop_core::job::JobPatch;
+use kronloop_core::job::{EnvMode, JobPatch, MemoryAccess};
 use std::collections::BTreeSet;
+
+/// Fold the shared `--env-mode` / `--memory-access` flags into a patch. Used by
+/// both the plain and the Kronbot-aware update paths so they cannot drift. clap
+/// has already restricted the values, so an unknown string is unreachable.
+pub(crate) fn apply_env_access(
+    env_mode: Option<&str>,
+    memory_access: Option<&str>,
+    patch: &mut JobPatch,
+    changed: &mut BTreeSet<&'static str>,
+) {
+    if let Some(mode) = env_mode {
+        patch.env_mode = Some(if mode == "clean" {
+            EnvMode::Clean
+        } else {
+            EnvMode::Inherit
+        });
+        changed.insert("env_mode");
+    }
+    if let Some(access) = memory_access {
+        patch.memory_access = Some(if access == "read" {
+            MemoryAccess::Read
+        } else {
+            MemoryAccess::Write
+        });
+        changed.insert("memory_access");
+    }
+}
 
 pub async fn run(rt: &Runtime, args: JobUpdate, json: bool) -> anyhow::Result<()> {
     let j = job_by_ident(&rt.repo, &args.ident).await?;
@@ -71,6 +98,12 @@ pub async fn run(rt: &Runtime, args: JobUpdate, json: bool) -> anyhow::Result<()
         patch.timeout_sec = Some(t);
         changed.insert("timeout_sec");
     }
+    apply_env_access(
+        args.env_mode.as_deref(),
+        args.memory_access.as_deref(),
+        &mut patch,
+        &mut changed,
+    );
 
     if changed.is_empty() {
         return Err(anyhow::Error::new(UsageError::new("no fields to update")));

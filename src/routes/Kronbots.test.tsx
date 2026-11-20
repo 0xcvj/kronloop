@@ -6,7 +6,7 @@ import Kronbots, { KronbotForm } from "./Kronbots";
 import Editor from "./Editor";
 import { Route, Routes } from "react-router-dom";
 const api = vi.hoisted(() => ({ listKronbots: vi.fn(), listJobs: vi.fn(), listRuns: vi.fn(), listSecretNames: vi.fn().mockResolvedValue([]), createKronbot: vi.fn(), updateKronbot: vi.fn(), createJob: vi.fn(), updateJob: vi.fn() }));
-vi.mock("@/lib/ipc", () => ({ ipc: api }));
+vi.mock("@/lib/ipc", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/ipc")>()), ipc: api }));
 afterEach(cleanup);
 it("Kronbots grid shows empty state then card", async () => {
   api.listKronbots.mockResolvedValue([]); api.listJobs.mockResolvedValue([]); api.listRuns.mockResolvedValue([]);

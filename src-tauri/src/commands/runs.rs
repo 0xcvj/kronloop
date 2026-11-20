@@ -20,6 +20,9 @@ pub async fn run_now(
     let job = state.repo.get_job(&id).await?;
     let runner = state.runner_path.clone();
     let data_dir = state.dirs.data.clone();
+    // The runner owns the run row; after it exits we read back the disposition so
+    // a deferral (process exit 0, but a `deferred_*` row) is not shown as success.
+    let repo = state.repo.clone();
     let _ = app.emit("run_started", serde_json::json!({ "job_id": job.id }));
     tokio::spawn(async move {
         let mut cmd = tokio::process::Command::new(&runner);
@@ -27,11 +30,22 @@ pub async fn run_now(
             .env("KRONLOOP_RUN_TRIGGER", "manual")
             .env("KRONLOOP_DATA_DIR", &data_dir);
         let status = cmd.status().await;
+        let disposition = repo
+            .list_runs(RunFilters {
+                job_id: Some(job.id.clone()),
+                limit: 1,
+                ..RunFilters::default()
+            })
+            .await
+            .ok()
+            .and_then(|runs| runs.into_iter().next())
+            .map(|run| run.disposition);
         let _ = app.emit(
             "run_finished",
             serde_json::json!({
                 "job_id": job.id,
                 "exit_code": status.ok().and_then(|s| s.code()),
+                "disposition": disposition,
             }),
         );
     });

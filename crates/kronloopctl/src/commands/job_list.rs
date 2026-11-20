@@ -1,13 +1,15 @@
 use crate::cli::JobList;
 use crate::runtime::Runtime;
+use kronloop_core::job::JobKind;
 
 pub async fn run(rt: &Runtime, args: JobList, json: bool) -> anyhow::Result<()> {
     let jobs = rt.repo.list_jobs(false).await?;
-    let filtered: Vec<_> = if args.enabled_only {
-        jobs.into_iter().filter(|j| j.enabled).collect()
-    } else {
-        jobs
-    };
+    let filtered: Vec<_> = jobs
+        .into_iter()
+        // System jobs (consolidation / due-check) are hidden unless `--all`.
+        .filter(|j| args.all || !matches!(j.kind, JobKind::Consolidation | JobKind::DueCheck))
+        .filter(|j| !args.enabled_only || j.enabled)
+        .collect();
 
     if json {
         let v: Vec<_> = filtered

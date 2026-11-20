@@ -1,8 +1,31 @@
 use crate::runtime::Runtime;
 
-pub async fn run(rt: &Runtime, slug: &str, json: bool) -> anyhow::Result<()> {
+pub async fn run(
+    rt: &Runtime,
+    slug: &str,
+    identity_revisions: bool,
+    json: bool,
+) -> anyhow::Result<()> {
     // Core's RowNotFound propagates to the existing runtime/not-found exit 2.
     let b = rt.repo.get_kronbot(slug).await?;
+
+    if identity_revisions {
+        let revisions = rt.repo.list_identity_revisions(&b.id).await?;
+        if json {
+            println!("{}", serde_json::to_string(&revisions)?);
+        } else if revisions.is_empty() {
+            println!("No identity revisions for {} ({}).", b.name, b.slug);
+        } else {
+            for r in &revisions {
+                let when = chrono::DateTime::from_timestamp_millis(r.created_at)
+                    .map(|dt| dt.to_rfc3339())
+                    .unwrap_or_else(|| r.created_at.to_string());
+                println!("{}  {:<10}  {}", when, r.actor, r.id);
+            }
+        }
+        return Ok(());
+    }
+
     if json {
         println!("{}", serde_json::to_string(&b)?);
     } else {

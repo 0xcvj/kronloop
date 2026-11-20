@@ -11,7 +11,10 @@ import { NextFire } from "@/components/NextFire";
 import { EmptyState } from "@/components/EmptyState";
 
 import { KronbotAvatar } from "@/components/KronbotAvatar";
-import type { Kronbot, Run, RuntimeSpec } from "@/types/relay";
+import { isDeferred, deferredLabel } from "@/lib/ipc";
+import type { Disposition, Kronbot, Run, RuntimeSpec } from "@/types/relay";
+
+type LiveStatus = { ok: boolean; text: string };
 
 function ago(ms: number): string {
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
@@ -22,9 +25,11 @@ function ago(ms: number): string {
 }
 
 /** Design 04: the last run says what happened and when; a missing agent CLI (exit 127) names the binary. */
-function lastRunText(run: Run | undefined, runtime: RuntimeSpec | null | undefined, live?: string): { text: string; ok: boolean } | null {
-  if (live && !run?.ended_at) return { text: live === "Success" ? "Succeeded just now" : "Failed just now", ok: live === "Success" };
+function lastRunText(run: Run | undefined, runtime: RuntimeSpec | null | undefined, live?: LiveStatus): { text: string; ok: boolean } | null {
+  if (live && !run?.ended_at) return live;
   if (!run?.ended_at) return null;
+  // A deferral stepped aside: neutral, with the reason, and never a duration.
+  if (isDeferred(run)) return { text: run.disposition_detail ? `${deferredLabel(run.disposition)} — ${run.disposition_detail}` : deferredLabel(run.disposition), ok: true };
   if (run.timed_out) return { text: `Timed out ${ago(run.ended_at)}`, ok: false };
   if (run.exit_code === 0) return { text: `Succeeded ${ago(run.ended_at)}`, ok: true };
   if (run.exit_code === 127) return { text: `Failed: \`${runtime?.kind ?? "claude"}\` not found`, ok: false };
@@ -45,7 +50,7 @@ export default function Home() {
   const { data: kronbots = [] } = useKronbots();
   const runNow = useRunNow();
   const { data: runs = [] } = useRuns({ job_id: null, since: null, until: null, only_failed: false, limit: 1000, offset: 0 });
-  const [finished, setFinished] = useState<Record<string, string>>({});
+  const [finished, setFinished] = useState<Record<string, LiveStatus>>({});
   const [runError, setRunError] = useState<string>();
   const [running, setRunning] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState<Filter>(readStoredFilter);
@@ -69,9 +74,13 @@ export default function Home() {
     const started = listen<{ job_id: string }>("run_started", ev => {
       setRunning(prev => new Set(prev).add(ev.payload.job_id));
     });
-    const un = listen<{ job_id?: string; exit_code?: number | null }>("run_finished", (ev) => {
+    const un = listen<{ job_id?: string; exit_code?: number | null; disposition?: Disposition | null }>("run_finished", (ev) => {
       if (ev.payload.job_id) {
-        setFinished(prev => ({ ...prev, [ev.payload.job_id!]: ev.payload.exit_code === 0 ? "Success" : "Failed" }));
+        const disposition = ev.payload.disposition ?? undefined;
+        const status: LiveStatus = disposition && isDeferred({ disposition })
+          ? { ok: true, text: `${deferredLabel(disposition)} just now` }
+          : ev.payload.exit_code === 0 ? { ok: true, text: "Succeeded just now" } : { ok: false, text: "Failed just now" };
+        setFinished(prev => ({ ...prev, [ev.payload.job_id!]: status }));
         setRunning((prev) => {
           const next = new Set(prev);
           next.delete(ev.payload.job_id!);

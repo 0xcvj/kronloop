@@ -1,7 +1,9 @@
 import { invalidateAfter } from "@/lib/invalidate";
 import { Loader2Icon } from "lucide-react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
+import { useGSAP } from "@gsap/react";
+import { gsap, withMotion, DUR } from "@/lib/motion";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -12,7 +14,7 @@ import { ipc } from "@/lib/ipc";
 import { useQueryClient } from "@tanstack/react-query";
 import { useHealth } from "@/lib/queries";
 import { RuntimeFields, modelPlaceholder, runtimeLabel } from "@/components/RuntimeFields";
-import type { RuntimeSpec } from "@/types/relay";
+import type { EnvMode, MemoryAccess, RuntimeSpec } from "@/types/relay";
 import type { NewJob } from "@/types/relay";
 import { SchedulePicker } from "@/components/SchedulePicker";
 
@@ -200,6 +202,15 @@ export default function Editor() {
         </div>
       </div>
 
+      {!isNew && job && (
+        <JobBackendFields
+          jobId={job.id}
+          envMode={job.env_mode}
+          memoryAccess={job.memory_access}
+          showMemoryAccess={job.kronbot_id != null}
+        />
+      )}
+
       <div className="space-y-2">
         <Label>Post-run hook (optional)</Label>
         <Input
@@ -244,6 +255,97 @@ export default function Editor() {
           </Button>
         )}
       </div>
+    </div>
+  );
+}
+
+// Environment mode and (for Kronbot jobs) memory access. These save on change
+// against the live job and confirm with the value the backend returns; a reject
+// restores the previous value and shows why (D23 failure path). Motion is GSAP
+// only, disabled under reduced motion (D24).
+export function JobBackendFields({
+  jobId,
+  envMode,
+  memoryAccess,
+  showMemoryAccess,
+}: {
+  jobId: string;
+  envMode: EnvMode;
+  memoryAccess: MemoryAccess;
+  showMemoryAccess: boolean;
+}) {
+  const [env, setEnv] = useState<EnvMode>(envMode);
+  const [access, setAccess] = useState<MemoryAccess>(memoryAccess);
+  const [error, setError] = useState<string>();
+  const qc = useQueryClient();
+  const scope = useRef<HTMLDivElement>(null);
+
+  // Re-sync when the saved job changes underneath us.
+  useEffect(() => { setEnv(envMode); }, [envMode]);
+  useEffect(() => { setAccess(memoryAccess); }, [memoryAccess]);
+
+  useGSAP(() => {
+    if (!error || !scope.current) return;
+    withMotion(scope.current, (reduced) => {
+      gsap.from(".job-backend-error", { autoAlpha: 0, y: reduced ? 0 : 4, duration: reduced ? 0 : DUR.fast, ease: "power2.out" });
+    });
+  }, { scope, dependencies: [error] });
+
+  function message(e: unknown) {
+    return e && typeof e === "object" && "message" in e ? String(e.message) : String(e);
+  }
+
+  async function saveEnv(next: EnvMode) {
+    const prev = env;
+    setEnv(next); setError(undefined);
+    try {
+      const updated = await ipc.updateJob(jobId, { env_mode: next });
+      setEnv(updated.env_mode);
+      await invalidateAfter(qc, "job-saved");
+    } catch (e) {
+      setEnv(prev);
+      setError(`Could not change the environment: ${message(e)}. The old value is kept.`);
+    }
+  }
+
+  async function saveAccess(next: MemoryAccess) {
+    const prev = access;
+    setAccess(next); setError(undefined);
+    try {
+      const updated = await ipc.updateJob(jobId, { memory_access: next });
+      setAccess(updated.memory_access);
+      await invalidateAfter(qc, "job-saved");
+    } catch (e) {
+      setAccess(prev);
+      setError(`Could not change memory access: ${message(e)}. The old value is kept.`);
+    }
+  }
+
+  return (
+    <div ref={scope} className="space-y-4">
+      <div className="space-y-2">
+        <Label htmlFor="job-env-mode">Environment</Label>
+        <select id="job-env-mode" className="h-[42px] w-full rounded-md border bg-card px-3 text-sm" value={env} onChange={e => saveEnv(e.target.value as EnvMode)}>
+          <option value="clean">Clean</option>
+          <option value="inherit">Inherit</option>
+        </select>
+        <p className="text-xs text-muted-foreground max-w-md">
+          Clean starts the job with a minimal allowlisted environment; Inherit passes the host's full environment.
+        </p>
+      </div>
+      {showMemoryAccess && (
+        <div className="space-y-2">
+          <Label htmlFor="job-memory-access">Memory access</Label>
+          <select id="job-memory-access" className="h-[42px] w-full rounded-md border bg-card px-3 text-sm" value={access} onChange={e => saveAccess(e.target.value as MemoryAccess)}>
+            <option value="write">Read and write</option>
+            <option value="read">Read only</option>
+          </select>
+          <p className="text-xs text-muted-foreground max-w-md">
+            Read only lets the run read the Kronbot's memory without changing it, and takes a shared lock so it can run beside other read-only jobs.
+          </p>
+        </div>
+      )}
+      {error && <p role="alert" className="job-backend-error text-sm text-destructive">{error}</p>}
     </div>
   );
 }

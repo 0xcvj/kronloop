@@ -631,6 +631,7 @@ impl Repo {
              COUNT(*) AS total, \
              SUM(CASE WHEN exit_code != 0 THEN 1 ELSE 0 END) AS failures \
              FROM runs WHERE started_at >= ?1 \
+             AND disposition NOT IN ('deferred_bot_busy', 'deferred_host_busy', 'deferred_secrets_locked') \
              GROUP BY day ORDER BY day DESC",
         )
         .bind(since)
@@ -791,6 +792,42 @@ mod tests {
             .is_some(),
             "an old deferral must not cover a new failure"
         );
+    }
+
+    #[tokio::test]
+    async fn heatmap_excludes_deferred_runs() {
+        use crate::run::{Disposition, RunOrigin};
+        let repo = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(&tmp);
+        let job = make_job(&repo, &dirs, "heat").await;
+
+        // One executed run (counts) and one deferral (must not count).
+        let run = repo
+            .start_run(&dirs, &job.id, Trigger::Scheduled)
+            .await
+            .unwrap();
+        repo.finish_run(&run.id, 0, 10, false, None, None)
+            .await
+            .unwrap();
+        repo.record_deferred_run(
+            &dirs,
+            Trigger::Scheduled,
+            &RunOrigin::Job {
+                job_id: job.id.clone(),
+            },
+            None,
+            Disposition::DeferredBotBusy,
+            "held by run X",
+        )
+        .await
+        .unwrap();
+
+        let days = repo.heatmap(90).await.unwrap();
+        let total: i64 = days.iter().map(|d| d.total).sum();
+        let failures: i64 = days.iter().map(|d| d.failures).sum();
+        assert_eq!(total, 1, "a deferred run is not counted as an executed run");
+        assert_eq!(failures, 0);
     }
 
     #[tokio::test]

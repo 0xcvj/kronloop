@@ -7,9 +7,17 @@ pub async fn run(rt: &Runtime, args: JobGet, json: bool) -> anyhow::Result<()> {
     if json {
         println!("{}", serde_json::to_string(&j)?);
     } else {
+        let env_mode = match j.env_mode {
+            kronloop_core::job::EnvMode::Inherit => "inherit",
+            kronloop_core::job::EnvMode::Clean => "clean",
+        };
+        let memory_access = match j.memory_access {
+            kronloop_core::job::MemoryAccess::Write => "write",
+            kronloop_core::job::MemoryAccess::Read => "read",
+        };
         println!(
-            "id:       {}\nname:     {}\ncron:     {}\nenabled:  {}\nrun_once: {}",
-            j.id, j.name, j.cron, j.enabled, j.run_once,
+            "id:            {}\nname:          {}\ncron:          {}\nenabled:       {}\nrun_once:      {}\nenv_mode:      {}\nmemory_access: {}",
+            j.id, j.name, j.cron, j.enabled, j.run_once, env_mode, memory_access,
         );
     }
     Ok(())

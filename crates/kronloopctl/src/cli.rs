@@ -113,6 +113,9 @@ pub struct JobAdd {
 pub struct JobList {
     #[arg(long)]
     pub enabled_only: bool,
+    /// Include system jobs (consolidation and due-check) that are hidden by default.
+    #[arg(long)]
+    pub all: bool,
 }
 
 #[derive(Debug, clap::Args)]
@@ -141,6 +144,12 @@ pub struct JobUpdate {
     pub cwd: Option<PathBuf>,
     #[arg(long)]
     pub timeout_sec: Option<i64>,
+    /// Child-process environment: `inherit` the host env, or a `clean` allowlist.
+    #[arg(long, value_parser = ["inherit", "clean"])]
+    pub env_mode: Option<String>,
+    /// Memory access for a Kronbot job: `write` (default) or `read` (read-only; takes a shared lock).
+    #[arg(long, value_parser = ["write", "read"])]
+    pub memory_access: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -168,6 +177,9 @@ pub enum KronbotCmd {
     Show {
         /// Kronbot slug (from `kronbot list`) or id.
         slug: String,
+        /// List identity revisions (name/role/instructions/working-style history), newest first.
+        #[arg(long)]
+        identity_revisions: bool,
     },
     /// Create a Kronbot.
     Create(KronbotCreate),

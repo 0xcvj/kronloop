@@ -3,8 +3,23 @@ use crate::{cli::KronbotUpdate, runtime::Runtime};
 use kronloop_core::kronbot::KronbotPatch;
 
 pub async fn run(rt: &Runtime, args: KronbotUpdate, json: bool) -> anyhow::Result<()> {
-    let bot = rt.repo.get_kronbot(&args.slug).await?;
     let st = &args.settings;
+
+    // A Kronbot must not rewrite its own identity from inside one of its runs
+    // (KRONLOOP_RUN_ID set). Refuse before touching the row so it stays unchanged.
+    let touches_identity = args.name.is_some()
+        || args.role.is_some()
+        || args.instructions_file.is_some()
+        || st.working_style_file.is_some();
+    if touches_identity && kronloop_core::env_mode::in_run() {
+        return Err(kronloop_core::CoreError::Validation {
+            field: "identity".into(),
+            message: "identity fields cannot be edited from inside a run".into(),
+        }
+        .into());
+    }
+
+    let bot = rt.repo.get_kronbot(&args.slug).await?;
     let patch = KronbotPatch {
         name: args.name,
         role: args.role,

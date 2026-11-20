@@ -1,7 +1,22 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  Kronbot, NewKronbot, KronbotPatch, HealthReport, Job, NewJob, JobPatch, Run, RunFilters, HeatmapDay, InstalledEntry,
+  Kronbot, NewKronbot, KronbotPatch, HealthReport, Job, NewJob, JobPatch, Run, RunFilters, HeatmapDay, InstalledEntry, Disposition,
 } from "@/types/relay";
+
+// A deferred run never executed the CLI: it has an end time but no exit code.
+// Its disposition says why it stepped aside. The UI shows this as a neutral
+// badge, never "running", never "failed", and never a duration.
+const DEFERRED_LABELS: Partial<Record<Disposition, string>> = {
+  deferred_bot_busy: "Deferred: bot busy",
+  deferred_host_busy: "Deferred: host busy",
+  deferred_secrets_locked: "Deferred: secrets locked",
+};
+export function isDeferred(run: Pick<Run, "disposition">): boolean {
+  return run.disposition in DEFERRED_LABELS;
+}
+export function deferredLabel(disposition: Disposition): string {
+  return DEFERRED_LABELS[disposition] ?? "Deferred";
+}
 
 export const ipc = {
   listKronbots: () => invoke<Kronbot[]>("list_kronbots"),

@@ -26,7 +26,10 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
         Cmd::Kronbot { cmd } => match cmd {
             KronbotCmd::Memory(args) => kronbot_memory::run(&rt, args, json).await,
             KronbotCmd::List => kronbot_list::run(&rt, json).await,
-            KronbotCmd::Show { slug } => kronbot_show::run(&rt, &slug, json).await,
+            KronbotCmd::Show {
+                slug,
+                identity_revisions,
+            } => kronbot_show::run(&rt, &slug, identity_revisions, json).await,
             KronbotCmd::Create(args) => kronbot_create::run(&rt, args, json).await,
             KronbotCmd::Update(args) => kronbot_update::run(&rt, args, json).await,
             KronbotCmd::Delete { slug } => kronbot_delete::run(&rt, &slug).await,
