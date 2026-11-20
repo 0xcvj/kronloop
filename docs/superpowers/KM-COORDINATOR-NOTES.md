@@ -98,3 +98,31 @@ Items surfaced by Fable-high verification that are deferred to a later task (not
 ## For Task 11 (added)
 - [ ] `verify_pins` errors other than `identity_row_tampered` never block a run (bookkeeping rule).
 - [ ] `intake_drop_file` renames the drop file to `notes.taken.md`; the rules text names `run/<id>/notes.md` as the notes file.
+
+## More merged (2026-11-20)
+- Keyring block `6671bb4` · Task 9 `98f5427` · Task 10 `427b5f0` · Task 7 (see log). Integration branch: 506 Rust tests, 0 failing, clippy clean.
+
+## For Task 11 (runner) — added after Tasks 7 and 10
+- [ ] `commit_run_changes` closes the manifest itself. `mark_committed` from outside returns `Validation` while the manifest lists unresolved paths: log it and carry on.
+- [ ] `build_context` has no run id, so its rules text names the notes file with a literal `<run id>`: set `ctx.rules = memory_rules(memory_dir, real notes file)` before `render()`.
+- [ ] `CommitReport.strike` values: `restore_failed`, `secret_and_first_seen_host`, `instruction_hits` (constants in `commit.rs`). The commit raises `SecretSuspect(path)` only; the runner emits the audit event with line numbers.
+- [ ] `MemoryContext.nonce`: the unreviewed wrapper markers carry a per-build 8-hex code. `memory show --context` and a real run print the same text except for that code.
+- [ ] Settings live behind `Repo::memory_settings / job_pins` (`memory/settings.rs`); `Kronbot` and `Job` structs do not carry the 0011 columns.
+- [ ] Digest file names the loader accepts: `digests/day/YYYY-MM-DD.md`, `digests/week/YYYY-Www.md` (ISO week). A digest without `source_trust` is loaded as unreviewed.
+
+## For Task 14 (quarantine / restore)
+- [ ] A repeat `restore_failed` strike is the owner-visible escalation for a manifest stuck open on an unresolved path (it also blocks `commit_hand_edits`, which refuses while a manifest is open). Health should show an open manifest older than a day.
+- [ ] Layout 2 revisions point at shared `objects/<sha>` before-copies: revert / restore / any pruning must never delete an object file.
+
+## For Task 15 (surfaces) — added
+- [ ] Owner edits go through the commit with author/rank/trust `owner` (open a manifest, write, commit), so they get a before-copy object.
+
+## Unsure — for Jace (added after Tasks 7 and 10)
+- [ ] **Hand edits pass the instruction check and the gate** (as an `exposed` run). A skill or playbook edited by hand with an instruction-shaped line is held as a proposal; editing an owner-ranked entry by hand is flagged `override`. The spec only says a hand edit is labelled.
+- [ ] **Legacy block after an upgrade is `exposed`, not wrapped**; under `memory_trust_policy = strict` it is wrapped as unreviewed. The automated review wanted it always wrapped.
+- [ ] **A file without `source_trust` loads as unreviewed** (fail closed).
+- [ ] A `.md` with no frontmatter is repaired (gets a block, body kept) instead of restored; only unparsable frontmatter is restored + saved as a note.
+- [ ] Per-file limits count the body only, not the frontmatter.
+- [ ] `supersedes` is honoured only decision → decision; each counts toward the removal limit.
+- [ ] A retry of an unresolved put-back is recorded as `orphaned` even when the run did not crash. No retry cap yet (review item, routed to Task 14's strike handling).
+- [ ] Flaky under load: `bot_lock_tests::{manual_writer_waits_then_runs, escaped_stdout_holder_does_not_hang_runner}` and `concurrent_second_run_exits_5` (M0 runner tests with 3 s waits) fail when two workspace suites run at once; pass alone (39/39).
