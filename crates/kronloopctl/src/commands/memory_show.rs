@@ -3,18 +3,7 @@ use super::memory_common::print_json;
 use crate::cli::{MemRelated, MemShow};
 use crate::memory_ops;
 use crate::runtime::Runtime;
-use kronloop_core::memory::index::Entity;
 use serde_json::json;
-
-pub fn entity_json(e: &Entity) -> serde_json::Value {
-    json!({
-        "id": e.id, "kind": e.kind, "path": e.path, "title": e.title, "summary": e.summary,
-        "status": e.status, "importance": e.importance, "pinned": e.pinned, "rank": e.rank,
-        "source_trust": e.source_trust, "chars": e.chars, "score": e.score,
-        "last_used_at": e.last_used_at, "created_at": e.created_at, "author": e.author,
-        "override": e.r#override, "conflict": e.conflict, "content_hash": e.content_hash,
-    })
-}
 
 pub async fn run(rt: &Runtime, args: MemShow, json: bool) -> anyhow::Result<()> {
     if args.context {
@@ -33,7 +22,7 @@ pub async fn run(rt: &Runtime, args: MemShow, json: bool) -> anyhow::Result<()> 
                 .into_iter()
                 .find(|e| e.path == rel);
             return print_json(&json!({
-                "path": rel, "text": text, "entity": entity.as_ref().map(entity_json),
+                "path": rel, "text": text, "entity": entity.as_ref().map(memory_ops::entity_json),
             }));
         }
         print!("{text}");
@@ -41,7 +30,7 @@ pub async fn run(rt: &Runtime, args: MemShow, json: bool) -> anyhow::Result<()> 
     }
     let entities = rt.repo.list_entities(&bot.id, None, false).await?;
     if json {
-        return print_json(&json!(entities.iter().map(entity_json).collect::<Vec<_>>()));
+        return print_json(&json!(entities.iter().map(memory_ops::entity_json).collect::<Vec<_>>()));
     }
     if args.tree {
         let mut dir = String::new();
@@ -77,20 +66,7 @@ async fn context(rt: &Runtime, bot: &str, job: Option<&str>, json: bool) -> anyh
     let budget = rt.repo.memory_settings(&bot.id).await?.budget_chars;
     let rendered = ctx.render();
     if json {
-        return print_json(&json!({
-            "blocks": ctx.blocks.iter().map(|b| json!({
-                "name": b.name, "cap": b.cap, "chars": b.text.chars().count(), "cut": b.cut, "text": b.text,
-            })).collect::<Vec<_>>(),
-            "primed": ctx.primed.iter().map(|p| json!({
-                "entity_id": p.entity_id, "reason": p.reason.as_str(), "chars": p.chars,
-            })).collect::<Vec<_>>(),
-            "total_chars": ctx.total_chars,
-            "budget_chars": budget,
-            "cut_blocks": ctx.cut_blocks,
-            "loaded_external": ctx.loaded_external,
-            "rules": ctx.rules,
-            "text": rendered,
-        }));
+        return print_json(&memory_ops::context_json(&ctx, budget));
     }
     println!("block\tchars/cap");
     for b in &ctx.blocks {
@@ -126,18 +102,7 @@ pub async fn related(rt: &Runtime, args: MemRelated, json: bool) -> anyhow::Resu
     }
     let r = rt.repo.related(&bot.id, &args.id).await?;
     if json {
-        return print_json(&json!({
-            "id": r.id,
-            "items": r.items.iter().map(|i| json!({
-                "id": i.id,
-                "direction": match i.direction {
-                    kronloop_core::memory::links::LinkDirection::Outgoing => "outgoing",
-                    kronloop_core::memory::links::LinkDirection::Backlink => "backlink",
-                },
-                "line": i.line, "title": i.title, "summary": i.summary, "status": i.status, "dangling": i.dangling,
-            })).collect::<Vec<_>>(),
-            "dangling": r.dangling, "truncated": r.truncated, "text": r.text,
-        }));
+        return print_json(&memory_ops::related_json(&r));
     }
     println!("{}", r.text);
     Ok(())

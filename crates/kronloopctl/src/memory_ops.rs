@@ -563,3 +563,51 @@ pub async fn clear_host(
     let wanted = host.trim().trim_end_matches('.').to_ascii_lowercase();
     Ok(known.iter().any(|h| *h == wanted))
 }
+
+/// One index entry as JSON (the core type has no serde); the CLI's `--json`
+/// and the desktop return the same shape.
+pub fn entity_json(e: &kronloop_core::memory::index::Entity) -> serde_json::Value {
+    serde_json::json!({
+        "id": e.id, "kind": e.kind, "path": e.path, "title": e.title, "summary": e.summary,
+        "status": e.status, "importance": e.importance, "pinned": e.pinned, "rank": e.rank,
+        "source_trust": e.source_trust, "chars": e.chars, "score": e.score,
+        "last_used_at": e.last_used_at, "created_at": e.created_at, "author": e.author,
+        "override": e.r#override, "conflict": e.conflict, "content_hash": e.content_hash,
+    })
+}
+
+/// The context preview as JSON: blocks with size and cap, primed entries
+/// with their reason, the total against the bot's budget, the rendered text.
+pub fn context_json(ctx: &MemoryContext, budget_chars: usize) -> serde_json::Value {
+    serde_json::json!({
+        "blocks": ctx.blocks.iter().map(|b| serde_json::json!({
+            "name": b.name, "cap": b.cap, "chars": b.text.chars().count(), "cut": b.cut, "text": b.text,
+        })).collect::<Vec<_>>(),
+        "primed": ctx.primed.iter().map(|p| serde_json::json!({
+            "entity_id": p.entity_id, "reason": p.reason.as_str(), "chars": p.chars,
+        })).collect::<Vec<_>>(),
+        "total_chars": ctx.total_chars,
+        "budget_chars": budget_chars,
+        "cut_blocks": ctx.cut_blocks,
+        "loaded_external": ctx.loaded_external,
+        "rules": ctx.rules,
+        "text": ctx.render(),
+    })
+}
+
+/// What one entry links to and what links to it, as JSON.
+pub fn related_json(r: &kronloop_core::memory::links::Related) -> serde_json::Value {
+    use kronloop_core::memory::links::LinkDirection;
+    serde_json::json!({
+        "id": r.id,
+        "items": r.items.iter().map(|i| serde_json::json!({
+            "id": i.id,
+            "direction": match i.direction {
+                LinkDirection::Outgoing => "outgoing",
+                LinkDirection::Backlink => "backlink",
+            },
+            "line": i.line, "title": i.title, "summary": i.summary, "status": i.status, "dangling": i.dangling,
+        })).collect::<Vec<_>>(),
+        "dangling": r.dangling, "truncated": r.truncated, "text": r.text,
+    })
+}

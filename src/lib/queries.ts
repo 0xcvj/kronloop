@@ -2,7 +2,7 @@ import { invalidateAfter } from "./invalidate";
 import { toast } from "sonner";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ipc } from "./ipc";
-import type { KronbotPatch, NewKronbot, Job, Kronbot, JobPatch, NewJob, RunFilters } from "@/types/relay";
+import type { KronbotPatch, NewKronbot, Job, Kronbot, JobPatch, NewJob, RunFilters, NoteState } from "@/types/relay";
 
 export const qk = {
   jobs: ["jobs"] as const,
@@ -165,4 +165,58 @@ export function useUpdateKronbot(id: string) {
 export function useDeleteKronbot() {
   const qc = useQueryClient();
   return useMutation({ mutationFn: ipc.deleteKronbot, onSuccess: () => invalidateAfter(qc, "kronbot-deleted") });
+}
+
+// ---- Layout 2 memory. Every key starts with "memory" (or "owner-profile")
+// so `invalidateAfter` reaches them all. `bot` is a Kronbot slug or id.
+export const memoryKeys = {
+  context: (bot: string, job: string | null) => ["memory", "context", bot, job] as const,
+  entities: (bot: string) => ["memory", "entities", bot] as const,
+  entity: (bot: string, target: string) => ["memory", "entity", bot, target] as const,
+  related: (bot: string, id: string) => ["memory", "related", bot, id] as const,
+  revisions: (bot: string, overrides: boolean) => ["memory", "revisions", bot, overrides] as const,
+  notes: (bot: string, state: NoteState | null) => ["memory", "notes", bot, state] as const,
+  review: (bot: string) => ["memory", "review", bot] as const,
+  proposals: (bot: string | null) => ["memory", "proposals", bot] as const,
+  health: (bot: string | null) => ["memory", "health", bot] as const,
+  collisions: (job: string) => ["memory", "collisions", job] as const,
+  ownerProfile: ["owner-profile"] as const,
+};
+
+export function useMemoryContext(bot: string | undefined, job: string | null = null) {
+  return useQuery({ queryKey: memoryKeys.context(bot ?? "", job), queryFn: () => ipc.memoryContextPreview(bot!, job), enabled: !!bot });
+}
+export function useMemoryEntities(bot: string | undefined) {
+  return useQuery({ queryKey: memoryKeys.entities(bot ?? ""), queryFn: () => ipc.memoryListEntities(bot!), enabled: !!bot });
+}
+export function useMemoryEntity(bot: string | undefined, target: string | undefined) {
+  return useQuery({ queryKey: memoryKeys.entity(bot ?? "", target ?? ""), queryFn: () => ipc.memoryGetEntity(bot!, target!), enabled: !!bot && !!target });
+}
+export function useMemoryRelated(bot: string | undefined, id: string | undefined) {
+  return useQuery({ queryKey: memoryKeys.related(bot ?? "", id ?? ""), queryFn: () => ipc.memoryRelated(bot!, id!), enabled: !!bot && !!id });
+}
+export function useMemoryRevisions(bot: string | undefined, overrides = false) {
+  return useQuery({ queryKey: memoryKeys.revisions(bot ?? "", overrides), queryFn: () => ipc.memoryListRevisions(bot!, overrides), enabled: !!bot });
+}
+export function useMemoryNotes(bot: string | undefined, state: NoteState | null = null) {
+  return useQuery({ queryKey: memoryKeys.notes(bot ?? "", state), queryFn: () => ipc.memoryListNotes(bot!, state), enabled: !!bot });
+}
+export function useMemoryReview(bot: string | undefined) {
+  return useQuery({ queryKey: memoryKeys.review(bot ?? ""), queryFn: () => ipc.memoryReviewList(bot!), enabled: !!bot });
+}
+export function useMemoryProposals(bot: string | null = null) {
+  return useQuery({ queryKey: memoryKeys.proposals(bot), queryFn: () => ipc.memoryListProposals(bot) });
+}
+export function useMemoryHealth(bot: string | null = null) {
+  return useQuery({ queryKey: memoryKeys.health(bot), queryFn: () => ipc.memoryHealth(bot) });
+}
+export function useJobCollisions(job: string | undefined) {
+  return useQuery({ queryKey: memoryKeys.collisions(job ?? ""), queryFn: () => ipc.memoryJobCollisions(job!), enabled: !!job });
+}
+export function useOwnerProfile() {
+  return useQuery({ queryKey: memoryKeys.ownerProfile, queryFn: ipc.ownerProfileGet });
+}
+export function useSaveOwnerProfile() {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: (text: string) => ipc.ownerProfileSave(text), onSuccess: () => invalidateAfter(qc, "owner-profile-changed") });
 }
