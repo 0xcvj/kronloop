@@ -95,6 +95,14 @@ impl Dirs {
         self.runs.join(format!("{job_id}.lock"))
     }
 
+    pub fn bot_lock_path(&self, bot_id: &str) -> PathBuf {
+        self.data.join("locks").join(format!("bot-{bot_id}.lock"))
+    }
+
+    pub fn upkeep_lock_path(&self) -> PathBuf {
+        self.data.join("locks/upkeep.lock")
+    }
+
     pub fn backup_path(&self, iso_stamp: &str) -> PathBuf {
         self.backups.join(format!("relay-{iso_stamp}.db"))
     }
