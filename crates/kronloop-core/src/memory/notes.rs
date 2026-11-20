@@ -308,11 +308,18 @@ impl Repo {
     /// proposal with the note's text; nothing else changes until the owner
     /// approves it.
     pub async fn add_note(&self, new: NewNote<'_>) -> CoreResult<Note> {
+        self.store_note(new, false).await
+    }
+
+    /// `add_note`; with `cut`, text over the limit is stored cut to 500
+    /// characters ending in `…` (after redaction, so a cut never splits a
+    /// token out of the redactor's reach) instead of being refused.
+    async fn store_note(&self, new: NewNote<'_>, cut: bool) -> CoreResult<Note> {
         let chars = new.text.chars().count();
         if new.text.trim().is_empty() {
             return Err(invalid("a note needs text"));
         }
-        if chars > NOTE_CHARS {
+        if chars > NOTE_CHARS && !cut {
             return Err(invalid(format!(
                 "a note is at most {NOTE_CHARS} characters; this one has {chars}"
             )));
@@ -331,6 +338,13 @@ impl Repo {
         let (text, mut state) = match redact_tokens(new.text) {
             Some(redacted) => (redacted, NoteState::Quarantined),
             None => (new.text.to_string(), NoteState::Pending),
+        };
+        let text = if text.chars().count() > NOTE_CHARS {
+            let mut short: String = text.chars().take(NOTE_CHARS - 1).collect();
+            short.push('…');
+            short
+        } else {
+            text
         };
         if state == NoteState::Pending {
             if let Some(run_id) = new.run_id {
@@ -439,9 +453,10 @@ impl Repo {
 
     /// Takes in `run/<run_id>/notes.md` of `bot`: one note per non-empty
     /// line, kind `fact`, origin `run`, author and rank `bot`; a line that
-    /// starts with `helper:` is the helper's (prefix removed). Lines over the
-    /// note limit are refused and skipped (logged). Returns how many notes
-    /// were stored (overflow and quarantined ones included).
+    /// starts with `helper:` is the helper's (prefix removed). A line over the
+    /// note limit is stored cut to 500 characters ending in `…`. Afterwards
+    /// the file is renamed to `notes.taken.md`. Returns how many notes were
+    /// stored (overflow and quarantined ones included).
     pub async fn intake_drop_file(
         &self,
         dirs: &Dirs,
@@ -467,26 +482,32 @@ impl Repo {
                 _ => (Author::Bot, Rank::Bot, line),
             };
             let stored = self
-                .add_note(NewNote {
-                    bot_id: &bot.id,
-                    kind: NoteKind::Fact,
-                    text: body,
-                    about: None,
-                    author,
-                    rank,
-                    trust,
-                    origin: NoteOrigin::Run,
-                    run_id: Some(run_id),
-                })
+                .store_note(
+                    NewNote {
+                        bot_id: &bot.id,
+                        kind: NoteKind::Fact,
+                        text: body,
+                        about: None,
+                        author,
+                        rank,
+                        trust,
+                        origin: NoteOrigin::Run,
+                        run_id: Some(run_id),
+                    },
+                    true,
+                )
                 .await;
             match stored {
                 Ok(_) => taken += 1,
+                // Only an empty `helper:` line gets here.
                 Err(CoreError::Validation { message, .. }) => {
                     tracing::warn!(kronbot = %bot.id, run = %run_id, "drop-file line refused: {message}");
                 }
                 Err(e) => return Err(e),
             }
         }
+        // Taken in: a second intake of this run finds nothing.
+        std::fs::rename(&path, path.with_file_name("notes.taken.md"))?;
         Ok(taken)
     }
 
@@ -695,20 +716,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn drop_file_line_over_limit_is_skipped_not_fatal() {
+    async fn drop_file_line_over_limit_is_cut_not_lost() {
         let (_tmp, dirs, repo, bot) = setup().await;
-        drop_file(
-            &dirs,
-            &bot.id,
-            "run-1",
-            &format!("{}\nshort one\n", "x ".repeat(300)),
+        let long = "é".repeat(600);
+        drop_file(&dirs, &bot.id, "run-1", &format!("{long}\nshort one\n"));
+        assert_eq!(
+            repo.intake_drop_file(&dirs, &bot, "run-1", Trust::Exposed)
+                .await
+                .unwrap(),
+            2
+        );
+        let notes = repo.list_notes(&bot.id, None).await.unwrap();
+        let cut = notes.iter().find(|n| n.text != "short one").unwrap();
+        assert_eq!(cut.text.chars().count(), NOTE_CHARS);
+        assert!(cut.text.ends_with('…'));
+        assert!(cut.text.starts_with("éé"));
+    }
+
+    #[tokio::test]
+    async fn second_intake_of_same_run_takes_nothing() {
+        let (_tmp, dirs, repo, bot) = setup().await;
+        let run_dir = dirs.kronbot_run_dir(&bot.id, "run-1");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        std::fs::write(run_dir.join("notes.taken.md"), "old\n").unwrap();
+        drop_file(&dirs, &bot.id, "run-1", "one\ntwo\n");
+        assert_eq!(
+            repo.intake_drop_file(&dirs, &bot, "run-1", Trust::Exposed)
+                .await
+                .unwrap(),
+            2
+        );
+        assert!(!run_dir.join("notes.md").exists());
+        assert_eq!(
+            std::fs::read_to_string(run_dir.join("notes.taken.md")).unwrap(),
+            "one\ntwo\n"
         );
         assert_eq!(
             repo.intake_drop_file(&dirs, &bot, "run-1", Trust::Exposed)
                 .await
                 .unwrap(),
-            1
+            0
         );
+        assert_eq!(repo.list_notes(&bot.id, None).await.unwrap().len(), 2);
     }
 
     #[tokio::test]

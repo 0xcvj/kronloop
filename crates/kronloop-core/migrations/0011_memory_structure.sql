@@ -190,4 +190,19 @@ CREATE VIRTUAL TABLE memory_fts USING fts5(
   tokenize = 'unicode61 remove_diacritics 2'
 );
 
+-- The shared owner profile's revisions (it has no bot, so not in
+-- kronbot_memory_revisions). The newest row's after_text is the last
+-- approved copy; settings.owner_profile_hash is its pin.
+CREATE TABLE owner_profile_revisions (
+  id TEXT PRIMARY KEY,
+  before_text TEXT,
+  after_text TEXT NOT NULL,
+  before_hash TEXT,
+  after_hash TEXT NOT NULL,
+  actor TEXT NOT NULL CHECK (actor IN ('gui','cli','approval')),
+  proposal_id TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX idx_owner_profile_revisions_created ON owner_profile_revisions(created_at DESC);
+
 UPDATE settings SET value = '11' WHERE key = 'schema_version';
