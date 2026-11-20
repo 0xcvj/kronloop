@@ -67,6 +67,10 @@ CREATE TABLE memory_entities (
   chars INTEGER NOT NULL DEFAULT 0,
   score REAL NOT NULL DEFAULT 0,
   last_used_at INTEGER,
+  source_trust TEXT CHECK (source_trust IN ('owner','clean','exposed','external')),
+  aliases TEXT NOT NULL DEFAULT '[]',
+  applies_to TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER,
   PRIMARY KEY (scope, id)
 );
 CREATE INDEX idx_memory_entities_path ON memory_entities(scope, path);
@@ -91,7 +95,7 @@ CREATE TABLE memory_links (
   scope TEXT NOT NULL,
   from_id TEXT NOT NULL,
   to_id TEXT NOT NULL,
-  line TEXT NOT NULL
+  line INTEGER NOT NULL
 );
 CREATE INDEX idx_memory_links_from ON memory_links(scope, from_id);
 CREATE INDEX idx_memory_links_to ON memory_links(scope, to_id);

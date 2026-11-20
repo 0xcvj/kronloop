@@ -20,7 +20,10 @@ pub fn mint_id(kind: Kind, first_slug: &str, hex4: &str) -> String {
 fn slugify(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        if c.is_ascii_alphanumeric() {
+        let folded = fold_diacritic(c);
+        if !folded.is_empty() {
+            out.push_str(folded);
+        } else if c.is_ascii_alphanumeric() {
             out.push(c.to_ascii_lowercase());
         } else if !out.is_empty() && !out.ends_with('-') {
             out.push('-');
@@ -30,6 +33,23 @@ fn slugify(s: &str) -> String {
         out.pop();
     }
     out
+}
+
+/// Common Latin letters with diacritics, folded to their lower-case base
+/// letter(s). `""` for anything else.
+fn fold_diacritic(c: char) -> &'static str {
+    match c {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => "a",
+        'è' | 'é' | 'ê' | 'ë' | 'È' | 'É' | 'Ê' | 'Ë' => "e",
+        'ì' | 'í' | 'î' | 'ï' | 'Ì' | 'Í' | 'Î' | 'Ï' => "i",
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' => "o",
+        'ù' | 'ú' | 'û' | 'ü' | 'Ù' | 'Ú' | 'Û' | 'Ü' => "u",
+        'ý' | 'ÿ' | 'Ý' => "y",
+        'ç' | 'Ç' => "c",
+        'ñ' | 'Ñ' => "n",
+        'ß' => "ss",
+        _ => "",
+    }
 }
 
 /// The kind of a knowledge file from its path relative to `memory/`.
@@ -244,8 +264,15 @@ mod tests {
         );
         assert_eq!(
             mint_id(Kind::Project, "Über café", "0001"),
-            "prj-ber-caf-0001"
+            "prj-uber-cafe-0001"
         );
+        // Common diacritics fold to their base letter; other non-ASCII is dropped.
+        assert_eq!(
+            mint_id(Kind::Project, "één project", "0002"),
+            "prj-een-project-0002"
+        );
+        assert_eq!(mint_id(Kind::Person, "Straße", "0003"), "per-strasse-0003");
+        assert_eq!(mint_id(Kind::Fact, "日本 tips", "0004"), "fct-tips-0004");
     }
 
     #[test]

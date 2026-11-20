@@ -56,12 +56,22 @@ async fn migration_0011_tables_exist() {
         ("kronbots", "auto_quarantine_strikes"),
         ("jobs", "project_id"),
         ("jobs", "pinned_ids"),
+        ("memory_entities", "source_trust"),
+        ("memory_entities", "aliases"),
+        ("memory_entities", "applies_to"),
+        ("memory_entities", "created_at"),
     ] {
         assert!(
             column_exists(&repo, table, column).await,
             "missing column {table}.{column}"
         );
     }
+    let line_type: String =
+        sqlx::query_scalar("SELECT type FROM pragma_table_info('memory_links') WHERE name='line'")
+            .fetch_one(&repo.pool)
+            .await
+            .unwrap();
+    assert_eq!(line_type, "INTEGER");
     assert_eq!(
         repo.settings_get("notifier").await.unwrap().as_deref(),
         Some("none")
