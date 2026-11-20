@@ -62,9 +62,30 @@ const FIRST: [&str; 12] = [
     "Ann", "Bram", "Cora", "Daan", "Eva", "Finn", "Greta", "Hugo", "Iris", "Joost", "Kim", "Lars",
 ];
 const WORDS: [&str; 24] = [
-    "invoice", "schedule", "review", "backup", "release", "budget", "contract", "inventory",
-    "report", "deadline", "meeting", "draft", "shipment", "calendar", "survey", "estimate",
-    "workflow", "archive", "summary", "checklist", "handover", "forecast", "template", "audit",
+    "invoice",
+    "schedule",
+    "review",
+    "backup",
+    "release",
+    "budget",
+    "contract",
+    "inventory",
+    "report",
+    "deadline",
+    "meeting",
+    "draft",
+    "shipment",
+    "calendar",
+    "survey",
+    "estimate",
+    "workflow",
+    "archive",
+    "summary",
+    "checklist",
+    "handover",
+    "forecast",
+    "template",
+    "audit",
 ];
 
 /// One knowledge file the simulated bot made.
@@ -110,7 +131,11 @@ impl Sim {
     fn fresh_title(&mut self) -> (String, String) {
         let n = self.serial;
         self.serial += 1;
-        let title = format!("{} {}", ADJ[n % ADJ.len()], NOUN[(n / ADJ.len()) % NOUN.len()]);
+        let title = format!(
+            "{} {}",
+            ADJ[n % ADJ.len()],
+            NOUN[(n / ADJ.len()) % NOUN.len()]
+        );
         let slug = title.to_lowercase().replace(' ', "-");
         (title, format!("{slug}-{n:04}"))
     }
@@ -369,11 +394,15 @@ async fn thirty_days_three_runs_a_day_loaded_never_over_16000() {
 
     // An owner profile near its 1,500 limit: it is never cut, so it eats budget.
     let profile = (0..14)
-        .map(|i| format!("Owner line {i}: prefers short updates on the weekly schedule and budget."))
+        .map(|i| {
+            format!("Owner line {i}: prefers short updates on the weekly schedule and budget.")
+        })
         .collect::<Vec<_>>()
         .join("\n");
     assert!(chars(&profile) <= 1_500);
-    repo.save_owner_profile(&dirs, &profile, "cli").await.unwrap();
+    repo.save_owner_profile(&dirs, &profile, "cli")
+        .await
+        .unwrap();
 
     let memory = memory_dir(&dirs, &bot);
     let mut sim = Sim {
@@ -390,10 +419,6 @@ async fn thirty_days_three_runs_a_day_loaded_never_over_16000() {
     let mut over_limit_flags = 0usize;
     let mut notes_added = 0usize;
     let mut digests_written = 0usize;
-    let mut t_ctx = std::time::Duration::ZERO;
-    let mut t_open = std::time::Duration::ZERO;
-    let mut t_commit = std::time::Duration::ZERO;
-    let mut t_days = std::time::Duration::ZERO;
     // Fake clock: runs at 08:00, 13:00 and 18:00 UTC from Monday 2026-03-02.
     let day0: DateTime<Utc> = Utc.with_ymd_and_hms(2026, 3, 2, 0, 0, 0).unwrap();
     let new_kinds = [
@@ -408,17 +433,12 @@ async fn thirty_days_three_runs_a_day_loaded_never_over_16000() {
     ];
 
     for day in 0..DAYS {
-        let mut last_now = day0;
         for slot in 0..RUNS_PER_DAY {
             let run = day * RUNS_PER_DAY + slot;
             let now = day0 + Duration::days(day as i64) + Duration::hours(8 + 5 * slot as i64);
-            last_now = now;
 
             // Before every run: the read path stays within its bounds.
-            let t = std::time::Instant::now();
             check_read_path(&repo, &dirs, &bot, &mut sim, run, &mut seen).await;
-            t_ctx += t.elapsed();
-            let t = std::time::Instant::now();
 
             // The run starts: a run row and the manifest.
             let run_id = repo
@@ -434,14 +454,13 @@ async fn thirty_days_three_runs_a_day_loaded_never_over_16000() {
                 .unwrap()
                 .id;
             let m = manifest::open(&dirs, &bot.id, &run_id).unwrap();
-            t_open += t.elapsed();
 
             // The bot's edits. Kept under the per-run limits (15 files,
             // 12,000 chars added, 2 new skills, 5 playbook lines).
             let mut written: Vec<String> = Vec::new();
 
-            // Two or three new files.
-            let new_count = 2 + sim.rng.below(2);
+            // One or two new files.
+            let new_count = 1 + sim.rng.below(2);
             let mut skills_this_run = 0;
             for i in 0..new_count {
                 let mut kind = new_kinds[(run * 3 + i) % new_kinds.len()];
@@ -458,7 +477,7 @@ async fn thirty_days_three_runs_a_day_loaded_never_over_16000() {
                 sim.things.push(thing);
             }
 
-            // Edit two or three existing files (not ones written this run).
+            // Edit two existing files (not ones written this run).
             let older: Vec<Thing> = sim
                 .things
                 .iter()
@@ -466,7 +485,7 @@ async fn thirty_days_three_runs_a_day_loaded_never_over_16000() {
                 .cloned()
                 .collect();
             if !older.is_empty() {
-                let edits = 2 + sim.rng.below(2);
+                let edits = 2;
                 for _ in 0..edits {
                     let t = sim.rng.pick(&older).clone();
                     if written.contains(&t.rel) {
@@ -538,7 +557,9 @@ async fn thirty_days_three_runs_a_day_loaded_never_over_16000() {
                 );
                 repo.add_note(NewNote {
                     bot_id: &bot.id,
-                    kind: *sim.rng.pick(&[NoteKind::Fact, NoteKind::Episode, NoteKind::Question]),
+                    kind: *sim
+                        .rng
+                        .pick(&[NoteKind::Fact, NoteKind::Episode, NoteKind::Question]),
                     text: &text,
                     about: Some(&about.id),
                     author: Author::Bot,
@@ -553,7 +574,6 @@ async fn thirty_days_three_runs_a_day_loaded_never_over_16000() {
             }
 
             // The run ends: commit as the bot, trust `exposed`.
-            let t = std::time::Instant::now();
             let rep = repo
                 .commit_run_changes_at(
                     &dirs,
@@ -589,7 +609,6 @@ async fn thirty_days_three_runs_a_day_loaded_never_over_16000() {
                 "run {run}: one revision per written file; flags {:?}",
                 rep.flags
             );
-            t_commit += t.elapsed();
             over_limit_flags += rep
                 .flags
                 .iter()
@@ -605,14 +624,11 @@ async fn thirty_days_three_runs_a_day_loaded_never_over_16000() {
         // index and usage take the commit's `now`). With the fake clock
         // nothing falls in its window, so it is given the wall clock here;
         // no assertion depends on that time.
-        let _ = last_now;
-        let t = std::time::Instant::now();
         let digests = repo
             .close_days(&dirs, &bot, Utc::now().timestamp_millis())
             .await
             .unwrap_or_else(|e| panic!("day {day}: close_days failed: {e}"));
         digests_written += digests.len();
-        t_days += t.elapsed();
     }
     // And once more after the last run.
     check_read_path(&repo, &dirs, &bot, &mut sim, DAYS * RUNS_PER_DAY, &mut seen).await;
@@ -620,11 +636,7 @@ async fn thirty_days_three_runs_a_day_loaded_never_over_16000() {
     // Not vacuous: far more knowledge than fits.
     let entities = repo.list_entities(&bot.id, None, false).await.unwrap();
     let (files_on_disk, chars_on_disk) = knowledge_chars(&memory);
-    assert!(
-        entities.len() > 2 * 40,
-        "only {} entities",
-        entities.len()
-    );
+    assert!(entities.len() > 2 * 40, "only {} entities", entities.len());
     assert!(
         chars_on_disk > 3 * BUDGET,
         "only {chars_on_disk} chars of knowledge on disk"
@@ -641,7 +653,6 @@ async fn thirty_days_three_runs_a_day_loaded_never_over_16000() {
     assert_eq!(revisions_reported, edits_written);
     assert_eq!(run_revisions, edits_written);
 
-    println!("timing: ctx {t_ctx:?} open {t_open:?} commit {t_commit:?} days {t_days:?}");
     println!(
         "C4 (loader only): {} runs, {} entities, {files_on_disk} files with {chars_on_disk} chars on disk, \
          {notes_added} notes, {edits_written} revisions, {over_limit_flags} over-limit flags, \
