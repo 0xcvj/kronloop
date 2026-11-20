@@ -37,14 +37,20 @@ pub async fn run(rt: &Runtime, args: JobUpdate, json: bool) -> anyhow::Result<()
         changed.insert("timeout_sec");
     }
 
-    if let Some(slug) = args.kronbot {
+    if let Some(slug) = &args.kronbot {
         patch.kronbot_id = Some(if slug == "none" {
             None
         } else {
-            Some(rt.repo.get_kronbot(&slug).await?.id)
+            Some(rt.repo.get_kronbot(slug).await?.id)
         });
         changed.insert("kronbot_id");
     }
+    super::job_update::apply_env_access(
+        args.env_mode.as_deref(),
+        args.memory_access.as_deref(),
+        &mut patch,
+        &mut changed,
+    );
 
     if changed.is_empty() {
         return Err(anyhow::Error::new(UsageError::new("no fields to update")));

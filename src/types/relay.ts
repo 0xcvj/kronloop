@@ -5,9 +5,16 @@ export interface RuntimeSpec {
   local_provider?: "ollama" | "lmstudio" | null;
 }
 
+export type JobKind = "user" | "consolidation" | "due_check" | "reminder" | "follow_up";
+export type MemoryAccess = "write" | "read";
+export type EnvMode = "inherit" | "clean";
+
 export interface Job {
   runtime: RuntimeSpec | null;
   kronbot_id: string | null;
+  kind: JobKind;
+  memory_access: MemoryAccess;
+  env_mode: EnvMode;
   id: string;
   name: string;
   cron: string;
@@ -46,6 +53,8 @@ export interface NewJob {
 export interface JobPatch {
   runtime?: RuntimeSpec | null;
   kronbot_id?: string | null;
+  memory_access?: MemoryAccess;
+  env_mode?: EnvMode;
   name?: string;
   cron?: string;
   prompt_body?: string;
@@ -61,11 +70,23 @@ export interface JobPatch {
   secret_keys?: string[];
 }
 
-export type Trigger = "scheduled" | "manual";
+export type Trigger = "scheduled" | "manual" | "consolidation" | "test" | "intention" | "chat" | "task";
+
+export type Disposition =
+  | "executed"
+  | "deferred_bot_busy"
+  | "deferred_host_busy"
+  | "deferred_secrets_locked"
+  | "skipped_unchanged"
+  | "probe_failed"
+  | "interrupted";
 
 export interface Run {
   id: string;
-  job_id: string;
+  job_id: string | null;
+  kronbot_id: string | null;
+  disposition: Disposition;
+  disposition_detail: string | null;
   trigger: Trigger;
   started_at: number;
   ended_at: number | null;

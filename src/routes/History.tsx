@@ -1,5 +1,6 @@
 import { Heatmap } from "@/components/Heatmap";
 import { useRuns } from "@/lib/queries";
+import { isDeferred, deferredLabel } from "@/lib/ipc";
 import { Badge } from "@/components/ui/badge";
 import { Link } from "react-router-dom";
 
@@ -31,14 +32,15 @@ export default function History() {
             {runs.map(r => (
               <tr key={r.id} className="border-b hover:bg-muted/30">
                 <td className="py-2 font-mono">{new Date(r.started_at).toLocaleString()}</td>
-                <td><Link to={`/runs/${r.id}`} className="hover:underline">{r.job_id.slice(0, 8)}…</Link></td>
+                <td><Link to={`/runs/${r.id}`} className="hover:underline">{r.job_id ? `${r.job_id.slice(0, 8)}…` : "—"}</Link></td>
                 <td>{r.trigger}</td>
                 <td>
-                  {r.exit_code === null ? <Badge variant="secondary">running</Badge>
+                  {isDeferred(r) ? <span className="inline-flex items-center gap-2"><Badge variant="secondary" title={r.disposition_detail ?? undefined}>{deferredLabel(r.disposition)}</Badge>{r.disposition_detail && <span className="text-xs text-muted-foreground">{r.disposition_detail}</span>}</span>
+                    : r.ended_at === null ? <Badge variant="secondary">running</Badge>
                     : r.exit_code === 0 ? <Badge className="bg-emerald-600">ok</Badge>
                     : <Badge variant="destructive">exit {r.exit_code}</Badge>}
                 </td>
-                <td>{r.duration_ms ? `${(r.duration_ms / 1000).toFixed(1)}s` : "—"}</td>
+                <td>{isDeferred(r) ? "—" : r.duration_ms ? `${(r.duration_ms / 1000).toFixed(1)}s` : "—"}</td>
               </tr>
             ))}
           </tbody>

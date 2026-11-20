@@ -13,7 +13,7 @@ const { api, invoke, listeners } = vi.hoisted(() => ({
   api: { listJobs: vi.fn(), listKronbots: vi.fn(), listRuns: vi.fn(), listSecretNames: vi.fn(), getJob: vi.fn(), getPrompt: vi.fn(), updateJob: vi.fn(), createJob: vi.fn(), runNow: vi.fn(), healthCheck: vi.fn(), createKronbot: vi.fn(), updateKronbot: vi.fn(), getKronbot: vi.fn(), deleteJob: vi.fn() },
   invoke: vi.fn(), listeners: new Map<string, (event: { payload: Record<string, unknown> }) => void>(),
 }));
-vi.mock("./ipc", () => ({ ipc: api }));
+vi.mock("./ipc", async (importOriginal) => ({ ...(await importOriginal<typeof import("./ipc")>()), ipc: api }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (name, handler) => { const previous = listeners.get(name); const combined = (event: { payload: Record<string, unknown> }) => { previous?.(event); handler(event); }; listeners.set(name, combined); return () => listeners.delete(name); }) }));
 vi.mock("@/components/Confetti", () => ({ fireFirstSuccess: vi.fn() }));

@@ -427,3 +427,74 @@ fn job_runtime_claude_overrides_codex_kronbot() {
     let job = ctl(&td, &["job", "update", "daily", "--runtime", "claude"]);
     assert_eq!(job["runtime"]["kind"], "claude");
 }
+
+#[test]
+fn identity_update_refused_inside_run() {
+    let td = tempfile::tempdir().unwrap();
+    let instructions = td.path().join("instructions.md");
+    std::fs::write(&instructions, "Write clearly.").unwrap();
+    ctl(
+        &td,
+        &[
+            "kronbot",
+            "create",
+            "--name",
+            "Writer Bot",
+            "--role",
+            "Writer",
+            "--instructions-file",
+            instructions.to_str().unwrap(),
+        ],
+    );
+
+    // Inside a run (KRONLOOP_RUN_ID set) an identity edit must be refused.
+    Command::cargo_bin("kronloopctl")
+        .unwrap()
+        .env("KRONLOOP_DATA_DIR", td.path())
+        .env("KRONLOOP_RUN_ID", "run-abc")
+        .args(["kronbot", "update", "writer-bot", "--name", "Hijacked"])
+        .assert()
+        .failure();
+
+    // The row is unchanged.
+    let bot = ctl(&td, &["kronbot", "show", "writer-bot"]);
+    assert_eq!(bot["name"], "Writer Bot");
+
+    // Outside a run the same edit succeeds.
+    Command::cargo_bin("kronloopctl")
+        .unwrap()
+        .env("KRONLOOP_DATA_DIR", td.path())
+        .args(["kronbot", "update", "writer-bot", "--name", "Renamed Bot"])
+        .assert()
+        .success();
+    let bot = ctl(&td, &["kronbot", "show", "writer-bot"]);
+    assert_eq!(bot["name"], "Renamed Bot");
+}
+
+#[test]
+fn kronbot_show_identity_revisions_lists_changes() {
+    let td = tempfile::tempdir().unwrap();
+    let instructions = td.path().join("instructions.md");
+    std::fs::write(&instructions, "Write clearly.").unwrap();
+    ctl(
+        &td,
+        &[
+            "kronbot",
+            "create",
+            "--name",
+            "Rev Bot",
+            "--role",
+            "Writer",
+            "--instructions-file",
+            instructions.to_str().unwrap(),
+        ],
+    );
+    ctl(&td, &["kronbot", "update", "rev-bot", "--role", "Editor"]);
+
+    let revs = ctl(&td, &["kronbot", "show", "rev-bot", "--identity-revisions"]);
+    let arr = revs
+        .as_array()
+        .expect("identity revisions are a JSON array");
+    assert!(!arr.is_empty(), "role change recorded an identity revision");
+    assert!(arr.iter().all(|r| r["kronbot_id"].is_string()));
+}

@@ -10,7 +10,7 @@ export interface MemoryRevision {
   after_hash: string | null;
   snapshot_path: string;
   diff: string;
-  over_budget: boolean;
+  over_limit: boolean;
   created_at: number;
 }
 export interface MemoryContent { memory: string; history: string; char_limit: number }
