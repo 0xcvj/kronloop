@@ -31,6 +31,10 @@ pub struct RunManifest {
     /// `oversize-<len>-<mtime ns>` instead.
     pub files: BTreeMap<String, String>,
     pub committed: bool,
+    /// Paths a commit could not put back (refused or failed). While any is
+    /// listed the manifest stays open and `mark_committed` refuses.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unresolved: Vec<String>,
 }
 
 /// Folders deeper than this are not walked (flagged instead).
@@ -345,6 +349,7 @@ pub(crate) fn open_at(
         runner_started_at: now_ms,
         files,
         committed: false,
+        unresolved: vec![],
     };
     write_manifest(dirs, bot_id, &manifest)?;
     Ok(manifest)
@@ -372,9 +377,60 @@ pub fn update_hash(
     write_manifest(dirs, bot_id, &manifest)
 }
 
+/// Closes the manifest. Refused (`Validation`) while it lists unresolved
+/// paths: those must be retried by the next commit of this manifest.
 pub fn mark_committed(dirs: &Dirs, bot_id: &str, run_id: &str) -> CoreResult<()> {
     let mut manifest = read_manifest(dirs, bot_id, run_id)?;
+    if !manifest.unresolved.is_empty() {
+        return Err(invalid(
+            "manifest",
+            format!(
+                "run `{run_id}` has paths that could not be put back: {}",
+                manifest.unresolved.join(", ")
+            ),
+        ));
+    }
     manifest.committed = true;
+    write_manifest(dirs, bot_id, &manifest)
+}
+
+/// A commit that put everything back: closed, nothing unresolved.
+pub(crate) fn close(dirs: &Dirs, bot_id: &str, run_id: &str) -> CoreResult<()> {
+    let mut manifest = read_manifest(dirs, bot_id, run_id)?;
+    manifest.unresolved.clear();
+    manifest.committed = true;
+    write_manifest(dirs, bot_id, &manifest)
+}
+
+/// A commit that left `keep` unresolved: the manifest stays open, every
+/// other path takes the hash it has on disk now (so a retry does not record
+/// it twice; its before-copy is stored), and `keep` keeps its run-start hash.
+pub(crate) fn rebase_unresolved(
+    dirs: &Dirs,
+    bot_id: &str,
+    run_id: &str,
+    keep: &std::collections::BTreeSet<String>,
+) -> CoreResult<()> {
+    let mut manifest = read_manifest(dirs, bot_id, run_id)?;
+    let found = scan(&dirs.kronbot_memory_dir(bot_id), false)?;
+    let mut files = BTreeMap::new();
+    for (rel, f) in found.files {
+        if keep.contains(&rel) {
+            continue;
+        }
+        if let Content::Text(text) = &f.content {
+            store_object(dirs, bot_id, text)?;
+        }
+        files.insert(rel, f.hash);
+    }
+    for rel in keep {
+        if let Some(h) = manifest.files.get(rel) {
+            files.insert(rel.clone(), h.clone());
+        }
+    }
+    manifest.files = files;
+    manifest.unresolved = keep.iter().cloned().collect();
+    manifest.committed = false;
     write_manifest(dirs, bot_id, &manifest)
 }
 

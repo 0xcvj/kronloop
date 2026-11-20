@@ -86,6 +86,9 @@ impl CommitReport {
 
 /// `secret_and_first_seen_host`: a secret-shaped string and a first-seen host in one run.
 pub const STRIKE_SECRET_AND_NEW_HOST: &str = "secret_and_first_seen_host";
+/// `restore_failed`: a put-back was refused or failed; the manifest stays
+/// open for a retry. Takes precedence over the other two.
+pub const STRIKE_RESTORE_FAILED: &str = "restore_failed";
 /// `instruction_hits`: three or more instruction-check hits on skills or the playbook.
 pub const STRIKE_INSTRUCTION_HITS: &str = "instruction_hits";
 
@@ -244,6 +247,28 @@ fn put(root: &Path, canon: &Path, rel: &str, content: Option<&str>) -> CoreResul
         },
     }
     Ok(true)
+}
+
+/// How a put-back ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Put {
+    Done,
+    /// No exact before-content exists; the run's text was removed (or, for
+    /// a plain restore, left) and the path is flagged. Retrying cannot help.
+    NoBefore,
+    /// The write or removal was refused or failed: unresolved.
+    Refused,
+}
+
+fn settle(report: &mut CommitReport, unresolved: &mut BTreeSet<String>, rel: &str, r: Put) {
+    match r {
+        Put::Done => {}
+        Put::NoBefore => report.flag(RunFlag::OddFile(rel.to_string())),
+        Put::Refused => {
+            report.flag(RunFlag::OddFile(rel.to_string()));
+            unresolved.insert(rel.to_string());
+        }
+    }
 }
 
 /// `put` where a refusal or an io error both read as "not done".
@@ -620,6 +645,9 @@ impl Repo {
         read_only: bool,
     ) -> CoreResult<CommitReport> {
         let mut report = CommitReport::default();
+        // Paths whose put-back was refused or failed: flagged, kept out of
+        // the index refresh, and the manifest stays open for a retry.
+        let mut unresolved: BTreeSet<String> = BTreeSet::new();
         let bot_id = ctx.bot.id.as_str();
         let root = &ctx.root;
         // Step 1: guards. Links are removed, other non-regular files flagged.
@@ -653,17 +681,23 @@ impl Repo {
             }
             if is_kronloop_owned(rel) {
                 // Step 2: Kronloop-owned paths are put back.
-                if !self.restore(ctx, &canon, rel, before.map(String::as_str))? {
-                    report.flag(RunFlag::OddFile((rel).to_string()));
-                }
+                settle(
+                    &mut report,
+                    &mut unresolved,
+                    rel,
+                    self.restore(ctx, &canon, rel, before.map(String::as_str))?,
+                );
                 report.flag(RunFlag::KronloopPathRestored(rel.clone()));
                 continue;
             }
             if !is_knowledge {
                 if read_only {
-                    if !self.restore(ctx, &canon, rel, before.map(String::as_str))? {
-                        report.flag(RunFlag::OddFile((rel).to_string()));
-                    }
+                    settle(
+                        &mut report,
+                        &mut unresolved,
+                        rel,
+                        self.restore(ctx, &canon, rel, before.map(String::as_str))?,
+                    );
                     report.flag(RunFlag::ReadOnlyRestored(rel.clone()));
                 } else {
                     report.flag(RunFlag::OddFile(rel.clone()));
@@ -676,15 +710,18 @@ impl Repo {
         // A read-only or quarantined run: every file change is put back.
         if read_only && ctx.mode == Mode::Run {
             for (rel, before) in &changes {
-                if !self.restore(ctx, &canon, rel, before.as_deref())? {
-                    report.flag(RunFlag::OddFile((rel).to_string()));
-                }
+                settle(
+                    &mut report,
+                    &mut unresolved,
+                    rel,
+                    self.restore(ctx, &canon, rel, before.as_deref())?,
+                );
                 report.flag(RunFlag::ReadOnlyRestored(rel.clone()));
             }
             if ctx.bot.quarantined_at.is_some() {
                 report.flag(RunFlag::Quarantined);
             }
-            return self.finish(ctx, report, &[], &[]).await;
+            return self.finish(ctx, report, &[], &[], &unresolved).await;
         }
 
         // Unchanged knowledge files: ids in use, high-importance count, supersede targets.
@@ -759,11 +796,9 @@ impl Repo {
                 Some(Content::Unreadable(_)) => {
                     // Never lose a readable file to an unreadable one.
                     report.flag(RunFlag::OddFile(rel.clone()));
-                    if ctx.mode == Mode::Run
-                        && before.is_some()
-                        && !self.restore(ctx, &canon, &rel, before_hash.as_deref())?
-                    {
-                        report.flag(RunFlag::OddFile(rel.to_string()));
+                    if ctx.mode == Mode::Run && before.is_some() {
+                        let r = self.restore(ctx, &canon, &rel, before_hash.as_deref())?;
+                        settle(&mut report, &mut unresolved, &rel, r);
                     }
                     continue;
                 }
@@ -897,9 +932,12 @@ impl Repo {
                     // Step 4: restore, keep the attempt as a note, flag.
                     match ctx.mode {
                         Mode::Run => {
-                            if !self.restore(ctx, &canon, &c.rel, c.before_hash.as_deref())? {
-                                report.flag(RunFlag::OddFile((c.rel).to_string()));
-                            }
+                            settle(
+                                &mut report,
+                                &mut unresolved,
+                                &c.rel,
+                                self.restore(ctx, &canon, &c.rel, c.before_hash.as_deref())?,
+                            );
                             self.save_attempt(ctx, &c.rel, attempt).await?;
                             report.flag(RunFlag::FrontmatterRestored(c.rel.clone()));
                         }
@@ -1283,9 +1321,8 @@ impl Repo {
                 let mut files = Vec::new();
                 let mut bases = BTreeMap::new();
                 for p in &plans {
-                    if !self.undo(ctx, &canon, p).await? {
-                        report.flag(RunFlag::OddFile(p.rel.clone()));
-                    }
+                    let r = self.undo(ctx, &canon, p).await?;
+                    settle(&mut report, &mut unresolved, &p.rel, r);
                     files.push(FileChange {
                         path: p.rel.clone(),
                         after: p.proposed.clone(),
@@ -1301,7 +1338,7 @@ impl Repo {
                 report.held.push(proposal.id);
                 report.flag(flag);
                 let changed: Vec<String> = plans.iter().map(|p| p.rel.clone()).collect();
-                return self.finish(ctx, report, &changed, &[]).await;
+                return self.finish(ctx, report, &changed, &[], &unresolved).await;
             }
         }
 
@@ -1318,8 +1355,9 @@ impl Repo {
                 continue;
             }
             if p.hold != Hold::Live {
-                if p.hold == Hold::Whole && !self.undo(ctx, &canon, p).await? {
-                    report.flag(RunFlag::OddFile(p.rel.clone()));
+                if p.hold == Hold::Whole {
+                    let r = self.undo(ctx, &canon, p).await?;
+                    settle(&mut report, &mut unresolved, &p.rel, r);
                 }
                 if p.hold == Hold::Sections && !put(root, &canon, &p.rel, p.after.as_deref())? {
                     report.flag(RunFlag::OddFile(p.rel.clone()));
@@ -1424,11 +1462,16 @@ impl Repo {
         // live; otherwise (held, refused, failed) it keeps its before-content.
         for p in plans.iter().filter(|p| p.renamed_away) {
             if moved.contains(&p.rel) {
-                put(root, &canon, &p.rel, None)?;
-            } else {
-                if !self.restore(ctx, &canon, &p.rel, p.before_hash.as_deref())? {
-                    report.flag(RunFlag::OddFile((p.rel).to_string()));
+                if !put_ok(root, &canon, &p.rel, None) {
+                    settle(&mut report, &mut unresolved, &p.rel, Put::Refused);
                 }
+            } else {
+                settle(
+                    &mut report,
+                    &mut unresolved,
+                    &p.rel,
+                    self.restore(ctx, &canon, &p.rel, p.before_hash.as_deref())?,
+                );
             }
         }
         if !retired_facts.is_empty() {
@@ -1448,7 +1491,8 @@ impl Repo {
                 report.flag(RunFlag::OddFile(rel));
             }
         }
-        self.finish(ctx, report, &changed, &edited).await
+        self.finish(ctx, report, &changed, &edited, &unresolved)
+            .await
     }
 
     /// Records one revision with its content-addressed before-copy, then
@@ -1511,29 +1555,30 @@ impl Repo {
     /// text never stays live. `Ok(false)`: not resolved as asked — no exact
     /// before-content was found (the file was removed from the live folder;
     /// its text is in the proposal), or a write or removal was refused.
-    async fn undo(&self, ctx: &Ctx<'_>, canon: &Path, p: &Plan) -> CoreResult<bool> {
-        let mut ok = true;
+    async fn undo(&self, ctx: &Ctx<'_>, canon: &Path, p: &Plan) -> CoreResult<Put> {
+        let done = |ok: bool| if ok { Put::Done } else { Put::Refused };
         let rel = match &p.renamed_from {
             Some(old) => {
-                ok &= put_ok(&ctx.root, canon, &p.rel, None);
+                if !put_ok(&ctx.root, canon, &p.rel, None) {
+                    return Ok(Put::Refused);
+                }
                 old.as_str()
             }
             None => p.rel.as_str(),
         };
         let Some(hash) = p.before_hash.as_deref() else {
-            return Ok(ok && put_ok(&ctx.root, canon, rel, None));
+            return Ok(done(put_ok(&ctx.root, canon, rel, None)));
         };
         let text = match read_object(ctx.dirs, &ctx.bot.id, hash)? {
             Some(text) if sha(&text) == hash => Some(text),
             _ => self.revision_text_matching(ctx, rel, hash).await?,
         };
-        match text {
-            Some(text) => Ok(ok && put_ok(&ctx.root, canon, rel, Some(&text))),
-            None => {
-                put_ok(&ctx.root, canon, rel, None);
-                Ok(false)
-            }
-        }
+        Ok(match text {
+            Some(text) => done(put_ok(&ctx.root, canon, rel, Some(&text))),
+            // Fail closed: the held text leaves the live folder.
+            None if put_ok(&ctx.root, canon, rel, None) => Put::NoBefore,
+            None => Put::Refused,
+        })
     }
 
     /// The newest revision's content for `rel`, only when it is exactly
@@ -1573,20 +1618,21 @@ impl Repo {
     }
 
     /// Puts `rel` back to the object `before_hash` (`None`: absent).
-    /// `Ok(false)`: not put back (no object, or the write was refused).
+    /// `NoBefore`: no object; `Refused`: the write or removal failed.
     fn restore(
         &self,
         ctx: &Ctx<'_>,
         canon: &Path,
         rel: &str,
         before_hash: Option<&str>,
-    ) -> CoreResult<bool> {
+    ) -> CoreResult<Put> {
+        let done = |ok: bool| if ok { Put::Done } else { Put::Refused };
         Ok(match before_hash {
             Some(h) => match read_object(ctx.dirs, &ctx.bot.id, h)? {
-                Some(text) => put_ok(&ctx.root, canon, rel, Some(&text)),
-                None => false,
+                Some(text) => done(put_ok(&ctx.root, canon, rel, Some(&text))),
+                None => Put::NoBefore,
             },
-            None => put_ok(&ctx.root, canon, rel, None),
+            None => done(put_ok(&ctx.root, canon, rel, None)),
         })
     }
 
@@ -1643,24 +1689,45 @@ impl Repo {
     async fn finish(
         &self,
         ctx: &Ctx<'_>,
-        report: CommitReport,
+        mut report: CommitReport,
         changed: &[String],
         edited: &[String],
+        unresolved: &BTreeSet<String>,
     ) -> CoreResult<CommitReport> {
-        if ctx.mode == Mode::Run {
-            if let Some(m) = &ctx.manifest_run {
-                match manifest::mark_committed(ctx.dirs, &ctx.bot.id, m) {
-                    Ok(()) => {}
-                    Err(CoreError::Validation { .. }) => {}
-                    Err(CoreError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(e),
-                }
-            }
+        let manifest_run = ctx
+            .manifest_run
+            .as_deref()
+            .filter(|_| ctx.mode == Mode::Run);
+        let missing_ok = |r: CoreResult<()>| match r {
+            Err(CoreError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(CoreError::Validation { .. }) => Ok(()),
+            other => other,
+        };
+        if let (Some(m), true) = (manifest_run, unresolved.is_empty()) {
+            missing_ok(manifest::close(ctx.dirs, &ctx.bot.id, m))?;
         }
+        if !unresolved.is_empty() {
+            report.strike = Some(STRIKE_RESTORE_FAILED.into());
+        }
+        // Unresolved paths stay out of the index until a retry settles them.
+        let changed: Vec<String> = changed
+            .iter()
+            .filter(|rel| !unresolved.contains(*rel))
+            .cloned()
+            .collect();
         // A hand edit may have touched the generated index.md: regenerate it.
         if !changed.is_empty() || ctx.mode == Mode::HandEdit {
-            self.refresh_after_change_at(ctx.dirs, ctx.bot, changed, ctx.now.timestamp_millis())
+            self.refresh_after_change_at(ctx.dirs, ctx.bot, &changed, ctx.now.timestamp_millis())
                 .await?;
+        }
+        // After the refresh, so the regenerated index.md is the new baseline.
+        if let (Some(m), false) = (manifest_run, unresolved.is_empty()) {
+            missing_ok(manifest::rebase_unresolved(
+                ctx.dirs,
+                &ctx.bot.id,
+                m,
+                unresolved,
+            ))?;
         }
         if let Some(run) = &ctx.run_id {
             for id in edited {
@@ -2955,5 +3022,68 @@ mod tests {
             "projects/p0.md",
             Some("x")
         ));
+    }
+
+    #[tokio::test]
+    async fn unresolved_put_back_leaves_manifest_open_and_strikes() {
+        let f = Fixture::new().await;
+        seed(
+            &f,
+            &[("projects/a.md", &proj("prj-a-0001", "## State\nold\n"))],
+        )
+        .await;
+        // A Kronloop-owned file present at run start.
+        w(&f, "digests/day/2026-11-19.md", "a digest\n");
+        let r = start(&f).await;
+        let a = rd(&f, "projects/a.md").replace("old", "new");
+        w(&f, "projects/a.md", &a);
+        // The digest is replaced by a folder: putting it back is refused.
+        let digest = f.memory_dir().join("digests/day/2026-11-19.md");
+        std::fs::remove_file(&digest).unwrap();
+        std::fs::create_dir(&digest).unwrap();
+        let rep = end(&f, &r, Trust::Exposed).await;
+        assert!(rep
+            .flags
+            .contains(&RunFlag::OddFile("digests/day/2026-11-19.md".into())));
+        assert_eq!(rep.strike.as_deref(), Some(STRIKE_RESTORE_FAILED));
+        assert_eq!(rep.revisions.len(), 1);
+        let open = manifest::list_open(&f.dirs, &f.bot.id).unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(
+            open[0].unresolved,
+            vec!["digests/day/2026-11-19.md".to_string()]
+        );
+        assert!(manifest::mark_committed(&f.dirs, &f.bot.id, &r.id).is_err());
+
+        // Still refused: stays open, nothing recorded twice.
+        let reps = f
+            .repo
+            .recover_open_manifests(&f.dirs, &f.bot)
+            .await
+            .unwrap();
+        assert_eq!(reps[0].strike.as_deref(), Some(STRIKE_RESTORE_FAILED));
+        assert!(reps[0].revisions.is_empty());
+        assert_eq!(manifest::list_open(&f.dirs, &f.bot.id).unwrap().len(), 1);
+
+        // The obstacle is gone: the retry settles it and closes the manifest.
+        std::fs::remove_dir(&digest).unwrap();
+        let reps = f
+            .repo
+            .recover_open_manifests(&f.dirs, &f.bot)
+            .await
+            .unwrap();
+        assert_eq!(reps[0].strike, None);
+        assert!(reps[0].revisions.is_empty());
+        assert_eq!(rd(&f, "digests/day/2026-11-19.md"), "a digest\n");
+        assert!(manifest::list_open(&f.dirs, &f.bot.id).unwrap().is_empty());
+        let a_revs = f
+            .repo
+            .list_memory_revisions(&f.bot.id, 100)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.file == "projects/a.md")
+            .count();
+        assert_eq!(a_revs, 2, "seed + the run, each exactly once");
     }
 }
