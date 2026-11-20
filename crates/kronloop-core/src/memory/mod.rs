@@ -5,6 +5,9 @@
 pub mod entity;
 pub mod frontmatter;
 pub mod limits;
+pub mod proposals;
+pub mod shape;
+pub mod trust;
 
 use crate::errors::{CoreError, CoreResult};
 use serde::{Deserialize, Serialize};
