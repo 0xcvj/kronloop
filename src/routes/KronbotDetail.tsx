@@ -1,7 +1,16 @@
 import { invalidateAfter } from "@/lib/invalidate";
 import { Loader2Icon } from "lucide-react";
 import { runtimeDescription } from "@/components/RuntimeFields";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import type { Kronbot } from "@/types/relay";
+import { partIn, partOut, useMotion } from "@/lib/motion";
+import { UpgradeCard } from "@/components/memory/UpgradeCard";
+import { LoadsPart } from "@/components/memory/LoadsPart";
+import { KnowsPart } from "@/components/memory/KnowsPart";
+import { ChangesPart } from "@/components/memory/ChangesPart";
+import { ReviewPart } from "@/components/memory/ReviewPart";
+import { NotesPart } from "@/components/memory/NotesPart";
+import { SafetyPart } from "@/components/memory/SafetyPart";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MemoryDiff, memoryApi, diffCounts, relativeTime } from "@/components/MemoryDiff";
 import { Textarea } from "@/components/ui/textarea";
@@ -27,7 +36,7 @@ export default function KronbotDetail() {
     <header className="flex gap-4 items-center"><KronbotAvatar name={bot.name} color={bot.avatar_color} size={52} /><div><h1 className="font-serif text-[31px] font-semibold leading-tight">{bot.name}</h1><p className="mt-1 flex items-center gap-2.5 text-sm text-muted-foreground">{bot.role}<span className="inline-flex h-5 items-center rounded border px-1.5 text-[11px] font-medium">{runtimeDescription(bot.default_runtime)}</span><span>{owned.length} {owned.length === 1 ? "job" : "jobs"}</span></p></div></header>
     <div role="tablist" aria-label="Kronbot sections" className="flex gap-6 border-b">{(["jobs", "memory", "profile"] as const).map(value => <button type="button" key={value} id={`tab-${value}`} role="tab" aria-controls={`panel-${value}`} aria-selected={tab === value} className={`pb-2.5 text-sm transition-colors ${tab === value ? "font-semibold text-foreground shadow-[inset_0_-2px_0_currentColor]" : "font-medium text-muted-foreground hover:text-foreground"}`} onClick={() => setTab(value)}>{value === "jobs" ? "Jobs" : value === "memory" ? "Memory" : "Profile"}</button>)}</div>
     <section role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
-      {tab === "memory" ? <MemoryTab key={bot.id} id={bot.id} /> : tab === "jobs" ? <div className="space-y-4"><div className="flex items-center justify-between"><h2 className="font-serif text-2xl">Jobs</h2><Link to={`/editor/new?kronbot=${encodeURIComponent(bot.id)}`}><Button>New job for this Kronbot</Button></Link></div>{jobsLoading ? <p>Loading…</p> : jobsError ? <p role="alert">Could not load jobs.</p> : owned.length === 0 ? <p className="text-muted-foreground">No jobs assigned yet.</p> : <ul className="space-y-2">{owned.map(job => <li key={job.id} className="border rounded-md p-4 flex justify-between items-center"><div><Link className="font-medium hover:underline" to={`/editor/${job.id}`}>{job.name}</Link><p className="font-mono text-sm text-muted-foreground">{job.cron}</p><NextFire cron={job.cron} enabled={job.enabled} /></div><span className="text-xs text-muted-foreground">{job.enabled ? "Enabled" : "Disabled"}</span></li>)}</ul>}</div> : <div className="space-y-6"><KronbotForm key={bot.id} bot={bot} /><div className="border-t pt-6"><Button variant="destructive" disabled={remove.isPending} onClick={async () => {
+      {tab === "memory" ? <MemorySection key={bot.id} bot={bot} /> : tab === "jobs" ? <div className="space-y-4"><div className="flex items-center justify-between"><h2 className="font-serif text-2xl">Jobs</h2><Link to={`/editor/new?kronbot=${encodeURIComponent(bot.id)}`}><Button>New job for this Kronbot</Button></Link></div>{jobsLoading ? <p>Loading…</p> : jobsError ? <p role="alert">Could not load jobs.</p> : owned.length === 0 ? <p className="text-muted-foreground">No jobs assigned yet.</p> : <ul className="space-y-2">{owned.map(job => <li key={job.id} className="border rounded-md p-4 flex justify-between items-center"><div><Link className="font-medium hover:underline" to={`/editor/${job.id}`}>{job.name}</Link><p className="font-mono text-sm text-muted-foreground">{job.cron}</p><NextFire cron={job.cron} enabled={job.enabled} /></div><span className="text-xs text-muted-foreground">{job.enabled ? "Enabled" : "Disabled"}</span></li>)}</ul>}</div> : <div className="space-y-6"><KronbotForm key={bot.id} bot={bot} /><div className="border-t pt-6"><Button variant="destructive" disabled={remove.isPending} onClick={async () => {
         if (!confirm(`Delete Kronbot "${bot.name}"? Its jobs will remain and run without it.`)) return;
         try { await remove.mutateAsync(bot.id); navigate("/kronbots"); } catch { /* mutation error rendered below */ }
       }}>{remove.isPending && <Loader2Icon className="size-4 motion-safe:animate-spin" />}{remove.isPending ? "Deleting…" : "Delete Kronbot"}</Button>{remove.isError && <p role="alert" className="text-destructive mt-2">Could not delete Kronbot. Check the database and try again.</p>}</div></div>}
@@ -35,6 +44,49 @@ export default function KronbotDetail() {
   </div>;
 }
 
+
+// The Memory tab: layout 1 bots keep today's MemoryTab and get the UpgradeCard;
+// layout 2 bots get the parts. Sleep, Test and Reminders are not rendered in M1
+// (their backends do not exist yet). Upgrade and downgrade leave their
+// confirmation here, because the part that ran them is replaced.
+export function MemorySection({ bot }: { bot: Kronbot }) {
+  const [notice, setNotice] = useState<string>();
+  const layout = bot.memory_layout ?? 1;
+  return <div className="space-y-6">
+    {notice && <p role="status" className="text-sm text-muted-foreground">{notice}</p>}
+    {layout >= 2 ? <MemoryParts bot={bot} onNotice={setNotice} /> : <>
+      <UpgradeCard bot={bot} onUpgraded={setNotice} />
+      <MemoryTab id={bot.id} />
+    </>}
+  </div>;
+}
+
+const PARTS = [["loads", "Loads"], ["knows", "Knows"], ["changes", "Changes"], ["review", "Review"], ["notes", "Notes"], ["safety", "Safety"]] as const;
+type Part = typeof PARTS[number][0];
+
+export function MemoryParts({ bot, onNotice }: { bot: Kronbot; onNotice: (text: string) => void }) {
+  const [part, setPart] = useState<Part>("loads");
+  const scope = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const { reduced } = useMotion(scope);
+  const first = useRef(true);
+  // Part change: the old part fades out (0.12 s), the new one fades and rises in.
+  useLayoutEffect(() => {
+    if (first.current) { first.current = false; return; }
+    partIn(panel.current, reduced());
+  }, [part]);
+  function pick(next: Part) {
+    if (next === part) return;
+    partOut(panel.current, reduced(), () => setPart(next));
+  }
+  return <div ref={scope} className="space-y-5">
+    <div role="tablist" aria-label="Memory parts" className="flex flex-wrap gap-4 text-sm">{PARTS.map(([value, label]) => <button type="button" key={value} role="tab" id={`memory-part-${value}`} aria-selected={part === value} aria-controls="memory-part-panel" className={part === value ? "font-semibold text-foreground" : "font-medium text-muted-foreground hover:text-foreground"} onClick={() => pick(value)}>{label}</button>)}</div>
+    <div ref={panel} id="memory-part-panel" role="tabpanel" aria-labelledby={`memory-part-${part}`}>
+      {part === "loads" ? <LoadsPart bot={bot} /> : part === "knows" ? <KnowsPart bot={bot} /> : part === "changes" ? <ChangesPart bot={bot} />
+        : part === "review" ? <ReviewPart bot={bot} /> : part === "notes" ? <NotesPart bot={bot} /> : <SafetyPart bot={bot} onNotice={onNotice} />}
+    </div>
+  </div>;
+}
 
 // Render the headings, lists, paragraphs, emphasis and code commonly used in notes.
 // React escapes all text, including raw HTML in bot-written memory.

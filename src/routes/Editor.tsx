@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
-import { useCreateJob, useJob, usePrompt, useUpdateJob, useDeleteJob, useSecretNames, useKronbots } from "@/lib/queries";
+import { useCreateJob, useJob, usePrompt, useUpdateJob, useDeleteJob, useSecretNames, useKronbots, useJobCollisions, useJobs } from "@/lib/queries";
 import { ipc } from "@/lib/ipc";
 import { useQueryClient } from "@tanstack/react-query";
 import { useHealth } from "@/lib/queries";
@@ -128,6 +128,8 @@ export default function Editor() {
       }
       sessionStorage.removeItem(DRAFT_KEY);
       await invalidateAfter(qc, "job-saved");
+      // A new schedule or Kronbot can change which runs overlap.
+      await qc.invalidateQueries({ queryKey: ["memory", "collisions"] });
       setSaved(true);
     } catch (error) {
       setSaveError(`${error && typeof error === "object" && "message" in error ? String(error.message) : String(error)}. Check the fields and try saving again.`);
@@ -201,6 +203,8 @@ export default function Editor() {
           </p>
         </div>
       </div>
+
+      {kronbotId && (isNew ? createdId : id) && <CollisionWarning jobId={(isNew ? createdId : id)!} />}
 
       {!isNew && job && (
         <JobBackendFields
@@ -346,6 +350,30 @@ export function JobBackendFields({
         </div>
       )}
       {error && <p role="alert" className="job-backend-error text-sm text-destructive">{error}</p>}
+    </div>
+  );
+}
+
+// Advice only (C69): runs of two jobs of the same Kronbot that would overlap.
+// The backend computes it from the saved schedules and timeouts; saving is never
+// blocked. One of the two runs is deferred while the other holds the Kronbot.
+export function CollisionWarning({ jobId }: { jobId: string }) {
+  const collisions = useJobCollisions(jobId);
+  const { data: jobs = [] } = useJobs();
+  if (collisions.isError) {
+    const error = collisions.error;
+    return <p className="text-xs text-muted-foreground">Could not check for overlapping runs: {error && typeof error === "object" && "message" in error ? String(error.message) : String(error)}</p>;
+  }
+  const list = collisions.data ?? [];
+  if (list.length === 0) return null;
+  return (
+    <div role="note" aria-label="Overlapping runs" className="space-y-1 rounded-md border-l-[3px] border-amber-500 bg-amber-100 px-3 py-2 text-sm font-medium text-amber-800">
+      {list.map(item => {
+        const name = jobs.find(other => other.id === item.other_job)?.name ?? item.other_job;
+        const minutes = Math.max(1, Math.round(item.overlap_sec / 60));
+        return <p key={item.other_job}>Runs can overlap with "{name}" on the same Kronbot, first at {new Date(item.at).toLocaleString()} (up to {minutes} min). One of them waits and is deferred.</p>;
+      })}
+      <p className="font-normal">You can still save; change a schedule or a timeout to avoid it.</p>
     </div>
   );
 }

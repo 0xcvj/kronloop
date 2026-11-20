@@ -1,7 +1,9 @@
+import { useLayoutEffect, useRef } from "react";
 import { AlertTriangle, CheckCircle2, CircleX } from "lucide-react";
+import { dotColour, useMotion } from "@/lib/motion";
 import { CronExpressionParser } from "cron-parser";
 import { useHealth, useJobs } from "@/lib/queries";
-import type { HealthLevel } from "@/types/relay";
+import type { HealthLevel, HealthSegment } from "@/types/relay";
 import { NextFire } from "./NextFire";
 
 // Design 08 (design/runtimes): status colours only say state. The dot carries the
@@ -18,7 +20,8 @@ export function StatusBar() {
       {isError ? "Health check unavailable" : "Checking health…"}
     </footer>;
   }
-  const segments = [health.claude, ...(health.runtimes ?? []).map(runtime => runtime.segment), health.keyring, health.scheduler, health.runner];
+  const segments: (HealthSegment & { memory?: true })[] = [health.claude, ...(health.runtimes ?? []).map(runtime => runtime.segment), health.keyring, health.scheduler, health.runner];
+  if (health.memory) segments.push({ ...health.memory, memory: true });
   const worst: HealthLevel = segments.some(s => s.level === "error") ? "error"
     : segments.some(s => s.level === "warn") ? "warn" : "ok";
   const Icon = worst === "error" ? CircleX : worst === "warn" ? AlertTriangle : CheckCircle2;
@@ -33,7 +36,7 @@ export function StatusBar() {
       <Icon aria-label={`Health: ${worst}`} className={`size-3.5 shrink-0 ${icon[worst]}`} />
       {segments.map((segment, index) => (
         <span key={index} className="inline-flex items-center gap-1.5">
-          <span aria-hidden="true" className={`size-[7px] rounded-full ${dot[segment.level]}`} />
+          {segment.memory ? <MemoryDot level={segment.level} /> : <span aria-hidden="true" className={`size-[7px] rounded-full ${dot[segment.level]}`} />}
           <span className={label[segment.level]}>{segment.label}</span>
           {segment.detail && <span className="font-normal text-muted-foreground">{segment.detail}</span>}
         </span>
@@ -44,4 +47,19 @@ export function StatusBar() {
       <span className="font-normal text-muted-foreground/70">v{health.version}</span>
     </footer>
   );
+}
+
+// The Memory segment's dot tweens its colour when the level changes, and only
+// then (MOTION.md "Status": no idle animation; nothing under reduced motion).
+function MemoryDot({ level }: { level: HealthLevel }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const { reduced } = useMotion(ref);
+  const previous = useRef<{ level: HealthLevel; colour: string } | null>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const colour = el ? getComputedStyle(el).backgroundColor : "";
+    if (previous.current && previous.current.level !== level) dotColour(el, previous.current.colour, reduced());
+    previous.current = { level, colour };
+  }, [level]);
+  return <span ref={ref} data-memory-dot aria-hidden="true" className={`size-[7px] rounded-full ${dot[level]}`} />;
 }

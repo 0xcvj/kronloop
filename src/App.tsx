@@ -13,6 +13,7 @@ import History from "./routes/History";
 import RunDetail from "./routes/RunDetail";
 import Settings from "./routes/Settings";
 import AuditLog from "./routes/AuditLog";
+import Owner from "./routes/Owner";
 import kronloopWordmark from "./assets/kronloop-wordmark.png";
 
 export default function App() {
@@ -44,6 +45,7 @@ export default function App() {
           <NavItem to="/">Home</NavItem>
           <NavItem to="/editor/new">New job</NavItem>
           <NavItem to="/kronbots">Kronbots</NavItem>
+          <NavItem to="/owner">Owner</NavItem>
           <NavItem to="/history">History</NavItem>
           <NavItem to="/settings">Settings</NavItem>
         </aside>
@@ -54,6 +56,7 @@ export default function App() {
             <Route path="/kronbots" element={<Kronbots />} />
             <Route path="/kronbots/new" element={<Kronbots />} />
             <Route path="/kronbots/:id" element={<KronbotDetail />} />
+            <Route path="/owner" element={<Owner />} />
             <Route path="/history" element={<History />} />
             <Route path="/runs/:id" element={<RunDetail />} />
             <Route path="/settings" element={<Settings />} />

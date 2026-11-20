@@ -1,8 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
-import { MemoryTab } from "./KronbotDetail";
+import KronbotDetail, { MemoryTab } from "./KronbotDetail";
+import { gsap } from "@/lib/motion";
+import { fakeBot, routeInvoke, setReducedMotion } from "@/components/memory/test-utils";
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
@@ -39,4 +41,71 @@ it("Memory tab renders headings and lists without blank separators", async () =>
   expect(await screen.findByRole("heading", { name: "Preferences" })).toBeInTheDocument();
   expect(screen.getAllByRole("listitem").some(item => item.textContent === "Short posts")).toBe(true);
   expect(screen.getByText("Short").tagName).toBe("STRONG");
+});
+
+// ---- Layout 2 Memory tab (Task 16) ----
+
+const contextPreview = { blocks: [{ name: "skills", cap: 4000, chars: 1000, cut: false, text: "" }], primed: [], total_chars: 1000, budget_chars: 16000, cut_blocks: [], loaded_external: false, rules: "", text: "" };
+function renderDetail(layout: number) {
+  routeInvoke(invoke, {
+    get_kronbot: () => fakeBot({ memory_layout: layout }),
+    list_jobs: () => [],
+    get_memory: () => ({ memory: "# Notes\n- old memory line", history: "run history", char_limit: 4000 }),
+    list_memory_revisions: () => [],
+    memory_context_preview: () => contextPreview,
+    memory_list_entities: () => [],
+    memory_list_revisions: () => [],
+  });
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <MemoryRouter initialEntries={["/kronbots/bot1"]}><Routes><Route path="/kronbots/:id" element={<KronbotDetail />} /></Routes></MemoryRouter>
+  </QueryClientProvider>);
+}
+
+it("layout1_bot_sees_old_memory_tab_and_upgrade_card", async () => {
+  renderDetail(1);
+  fireEvent.click(await screen.findByRole("tab", { name: "Memory" }));
+  expect(await screen.findByText("old memory line")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Upgrade memory" })).toBeInTheDocument();
+  expect(screen.queryByRole("tablist", { name: "Memory parts" })).not.toBeInTheDocument();
+});
+
+it("sleep_test_reminders_parts_not_rendered", async () => {
+  renderDetail(2);
+  fireEvent.click(await screen.findByRole("tab", { name: "Memory" }));
+  const parts = await screen.findByRole("tablist", { name: "Memory parts" });
+  expect(Array.from(parts.querySelectorAll("[role=tab]")).map(tab => tab.textContent)).toEqual(["Loads", "Knows", "Changes", "Review", "Notes", "Safety"]);
+  for (const name of ["Sleep", "Test", "Reminders"]) expect(screen.queryByRole("tab", { name })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Upgrade memory" })).not.toBeInTheDocument();
+  expect(await screen.findByText("1000 / 16000 characters")).toBeInTheDocument();
+});
+
+it("reduced_motion_runs_no_tween", async () => {
+  const original = window.matchMedia;
+  try {
+    setReducedMotion(true);
+    const to = vi.spyOn(gsap, "to");
+    const fromTo = vi.spyOn(gsap, "fromTo");
+    const from = vi.spyOn(gsap, "from");
+    renderDetail(2);
+    fireEvent.click(await screen.findByRole("tab", { name: "Memory" }));
+    expect(await screen.findByText("1000 / 16000 characters")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Knows" }));
+    expect(await screen.findByText("No knowledge files yet.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Changes" }));
+    expect(await screen.findByText("No revisions yet.")).toBeInTheDocument();
+    expect(to).not.toHaveBeenCalled();
+    expect(fromTo).not.toHaveBeenCalled();
+    expect(from).not.toHaveBeenCalled();
+    cleanup();
+    // Control: with no preference the same part change does tween.
+    setReducedMotion(false);
+    renderDetail(2);
+    fireEvent.click(await screen.findByRole("tab", { name: "Memory" }));
+    await screen.findByText("1000 / 16000 characters");
+    fireEvent.click(screen.getByRole("tab", { name: "Knows" }));
+    expect(to).toHaveBeenCalled();
+    expect(await screen.findByText("No knowledge files yet.")).toBeInTheDocument();
+  } finally {
+    window.matchMedia = original;
+  }
 });
