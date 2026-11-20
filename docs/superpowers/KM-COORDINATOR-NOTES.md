@@ -131,3 +131,9 @@ Items surfaced by Fable-high verification that are deferred to a later task (not
 - [ ] **Task 11:** a layout 2 bot must never go through the layout 1 memory paths (`Dirs::ensure_kronbot`, `snapshot`, `commit_memory_changes`): they recreate empty `MEMORY.md` / `HISTORY.md`. `close_days` takes no lock (the runner holds the bot lock), returns paths relative to `memory/`, refuses layout 1.
 - [ ] **Task 15:** `memory revisions revert` must refuse a `migration` revision (the way back is `memory downgrade`); reverting it with the layout 1 revert would write a stray `MEMORY.md`.
 - [ ] Unsure for Jace: days in digests are UTC days; `close_days` looks back 31 days only; a late event rewrites the whole day digest (matters once sleep writes prose, M2); migration notes are kind `fact`; downgrade records a second `migration` revision.
+
+## M1 complete (2026-11-20)
+- All of Tasks 6–16 merged; tip `bee467c` + the handoff commit. Gate commands green on the merged tip: 596 Rust tests, clippy clean, typecheck clean, vitest 87. Golden tests pass by name.
+- Start the next session from `docs/superpowers/KM-HANDOFF.md`. One-line issue list: `docs/superpowers/KM-M1-ISSUES-FOR-REVIEW.md`.
+- Open: Jace's hand checks in the preview (incl. the real-CLI check of the path-scoped tool rules). M2 not started.
+- After Tasks 11, 15, 16: the runner takes the bot lock exclusively for every layout 2 run; notes are taken in after every layout 2 run; first-seen hosts have no read command (UI parses `new-host` revisions); `memory_ops.rs` is shared between kronloopctl and src-tauri via `#[path]`.
