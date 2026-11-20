@@ -5,10 +5,25 @@ use crate::audit::AuditContext;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SecretError {
+    /// The secret store itself could not be reached or is locked (e.g. the
+    /// keyring platform is down, or the credential store is locked after a
+    /// reboot). Distinct from [`SecretError::Backend`]: callers may defer a
+    /// run on this, but not on a merely malformed or ambiguous entry.
+    #[error("backend unavailable: {0}")]
+    Unavailable(String),
     #[error("backend error: {0}")]
     Backend(String),
     #[error("secret `{0}` not found")]
     NotFound(String),
+}
+
+impl SecretError {
+    /// True only when the store could not be reached or was locked — the case
+    /// that defers a run (spec §12.2). A malformed or ambiguous entry is a
+    /// `Backend` error and does not defer.
+    pub fn is_backend_unavailable(&self) -> bool {
+        matches!(self, SecretError::Unavailable(_))
+    }
 }
 
 pub type SecretResult<T> = Result<T, SecretError>;
@@ -122,6 +137,13 @@ impl SecretBackend for KeyringBackend {
         match self.entry(name)?.get_password() {
             Ok(v) => Ok(Some(v)),
             Err(keyring::Error::NoEntry) => Ok(None),
+            // The store is down or locked — a run may defer on this.
+            Err(e @ (keyring::Error::PlatformFailure(_) | keyring::Error::NoStorageAccess(_))) => {
+                Err(SecretError::Unavailable(format!("get({name}): {e}")))
+            }
+            // A malformed, too-long, invalid or ambiguous entry: the store is
+            // reachable, the entry is the problem. Keep prior behaviour (the
+            // run proceeds without the secret), never defer.
             Err(e) => Err(SecretError::Backend(format!("get({name}): {e}"))),
         }
     }

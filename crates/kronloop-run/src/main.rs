@@ -251,6 +251,49 @@ async fn run(selector: &JobSelector) -> Result<i32> {
     } else {
         None
     };
+    let memory_dir = kronbot.as_ref().map(|bot| dirs.kronbot_memory_dir(&bot.id));
+    let invocation = kronloop_core::kronbot::invocation::build_invocation(
+        &job,
+        prompt,
+        kronbot.as_ref(),
+        memory_dir.as_deref(),
+    );
+
+    // Locked secrets: a listed secret that cannot be read because the secret
+    // backend is unavailable (not merely missing) defers the run — no CLI is
+    // started, no exit code is invented, nothing falls back (spec §12.2, C58).
+    // A missing key keeps today's behaviour (the run proceeds without it,
+    // loudly). This check runs before `start_run` so a deferral never leaves a
+    // half-open run row behind.
+    if let Some(detail) = run_locked_secret_detail(&invocation.secret_keys) {
+        let deferred = repo
+            .record_deferred_run(
+                &dirs,
+                trigger,
+                &kronloop_core::run::RunOrigin::Job {
+                    job_id: job.id.clone(),
+                },
+                kronbot.as_ref().map(|bot| bot.id.as_str()),
+                kronloop_core::run::Disposition::DeferredSecretsLocked,
+                &detail,
+            )
+            .await;
+        match deferred {
+            Ok(deferred) => {
+                if let Ok(mut writer) =
+                    log_writer::TimestampingWriter::open(std::path::Path::new(&deferred.log_path))
+                        .await
+                {
+                    let _ = writer
+                        .write_line(detail.as_bytes(), log_writer::Stream::Stderr)
+                        .await;
+                }
+            }
+            Err(error) => tracing::warn!("Secret-locked deferral bookkeeping failed: {error}"),
+        }
+        return Ok(0);
+    }
+
     let run_row = repo.start_run(&dirs, &job.id, trigger).await?;
     let log_path = PathBuf::from(&run_row.log_path);
     if !warnings.is_empty() {
@@ -262,13 +305,6 @@ async fn run(selector: &JobSelector) -> Result<i32> {
             }
         }
     }
-    let memory_dir = kronbot.as_ref().map(|bot| dirs.kronbot_memory_dir(&bot.id));
-    let invocation = kronloop_core::kronbot::invocation::build_invocation(
-        &job,
-        prompt,
-        kronbot.as_ref(),
-        memory_dir.as_deref(),
-    );
 
     if invocation.ignored_tools {
         let mut writer = log_writer::TimestampingWriter::open(&log_path).await?;
@@ -310,11 +346,21 @@ async fn run(selector: &JobSelector) -> Result<i32> {
         }
     };
 
-    let mut env: BTreeMap<String, String> = std::env::vars().collect();
-    if let Some(extra) = &job.env {
-        for (k, v) in extra {
-            env.insert(k.clone(), v.clone());
-        }
+    let host_env: BTreeMap<String, String> = std::env::vars().collect();
+    let mut env = kronloop_core::env_mode::child_env(
+        job.env_mode,
+        &host_env,
+        invocation.runtime,
+        job.env.as_ref(),
+    );
+    // The runner sets the run marker and keeps the trigger in both modes, after
+    // child_env — clean mode dropped them along with the rest of the host env.
+    env.insert(
+        kronloop_core::env_mode::RUN_ID_VAR.to_string(),
+        run_row.id.clone(),
+    );
+    if let Ok(trigger_var) = std::env::var("KRONLOOP_RUN_TRIGGER") {
+        env.insert("KRONLOOP_RUN_TRIGGER".to_string(), trigger_var);
     }
 
     if !invocation.secret_keys.is_empty() {
@@ -353,6 +399,7 @@ async fn run(selector: &JobSelector) -> Result<i32> {
         log_path: log_path.clone(),
         timeout: Duration::from_secs(job.timeout_sec as u64),
         manage_process_group: kronbot.as_ref().is_some_and(|bot| bot.memory_enabled),
+        clear_env: job.env_mode == kronloop_core::job::EnvMode::Clean,
         stdin: None,
         on_spawn: bot_lock.as_ref().map(|lock| {
             let lock = std::sync::Arc::clone(lock);
@@ -646,6 +693,47 @@ fn which_program(name: &str) -> Option<PathBuf> {
     which::which(name).ok()
 }
 
+/// Decide whether a run must defer because a listed secret cannot be read.
+///
+/// Returns `Some("<key>: backend locked")` for the first listed secret whose
+/// *store* is unreachable or locked. Every other outcome keeps today's
+/// behaviour (the run proceeds without the secret, loudly) and returns `None`:
+/// a missing entry (`Ok(None)`), and — crucially — a malformed, too-long,
+/// invalid or ambiguous entry (`SecretError::Backend`), which means the store
+/// is reachable but the one entry is bad, and must never defer the job forever.
+fn locked_secret_detail(
+    backend: &dyn kronloop_core::secrets::SecretBackend,
+    secret_keys: &[String],
+) -> Option<String> {
+    for key in secret_keys {
+        if let Err(error) = backend.get(key) {
+            if error.is_backend_unavailable() {
+                return Some(format!("{key}: backend locked"));
+            }
+            // Reachable store, bad entry: proceed without it, as today.
+            tracing::warn!("secret `{key}`: {error}; proceeding without it");
+        }
+    }
+    None
+}
+
+/// Resolve the locked-secrets decision for a run, including the debug-only test
+/// hook that forces the backend to report as unavailable (so the deferral path
+/// can be driven from an integration subprocess without a real keyring).
+fn run_locked_secret_detail(secret_keys: &[String]) -> Option<String> {
+    if secret_keys.is_empty() {
+        return None;
+    }
+    #[cfg(debug_assertions)]
+    if std::env::var("KRONLOOP_FAKE_SECRET_BACKEND").as_deref() == Ok("locked") {
+        return secret_keys
+            .first()
+            .map(|key| format!("{key}: backend locked"));
+    }
+    let backend = kronloop_core::secrets::KeyringBackend::new();
+    locked_secret_detail(&backend, secret_keys)
+}
+
 fn inject_secrets(
     env: &mut BTreeMap<String, String>,
     secret_keys: &[String],
@@ -703,6 +791,7 @@ mod spawn_tests {
 
         let outcome = spawn_and_stream(SpawnSpec {
             manage_process_group: false,
+            clear_env: false,
             stdin: None,
             on_spawn: None,
             program: fixture_sh(),
@@ -743,6 +832,7 @@ mod timeout_tests {
 
         let outcome = spawn_and_stream(SpawnSpec {
             manage_process_group: false,
+            clear_env: false,
             stdin: None,
             on_spawn: None,
             program: fixture_sh(),
@@ -1010,6 +1100,57 @@ mod record_failure_tests {
 mod tests {
     use super::log_writer::*;
     use std::io::Read;
+
+    // Exercises the production classification path (the one the debug test hook
+    // bypasses): only a store that is unreachable/locked defers; a reachable
+    // store with a bad entry, a present secret and a missing secret all proceed.
+    #[test]
+    fn locked_secret_detail_defers_only_on_backend_unavailable() {
+        use kronloop_core::audit::AuditContext;
+        use kronloop_core::secrets::{InMemoryBackend, SecretBackend, SecretError, SecretResult};
+
+        struct ErrBackend(fn(&str) -> SecretError);
+        impl SecretBackend for ErrBackend {
+            fn set_with_context(&self, _: &str, _: &str, _: &AuditContext) -> SecretResult<()> {
+                Ok(())
+            }
+            fn get_with_context(
+                &self,
+                name: &str,
+                _: &AuditContext,
+            ) -> SecretResult<Option<String>> {
+                Err((self.0)(name))
+            }
+            fn delete_with_context(&self, _: &str, _: &AuditContext) -> SecretResult<()> {
+                Ok(())
+            }
+        }
+
+        let keys = vec!["SOME_SECRET".to_string()];
+
+        // Store unreachable/locked -> defer.
+        let unavailable = ErrBackend(|n| SecretError::Unavailable(format!("get({n}): down")));
+        assert_eq!(
+            super::locked_secret_detail(&unavailable, &keys).as_deref(),
+            Some("SOME_SECRET: backend locked")
+        );
+
+        // Reachable store, malformed/ambiguous entry -> do NOT defer.
+        let malformed = ErrBackend(|n| SecretError::Backend(format!("get({n}): bad encoding")));
+        assert!(super::locked_secret_detail(&malformed, &keys).is_none());
+
+        // Present secret -> no defer.
+        let present = InMemoryBackend::new();
+        present.set("SOME_SECRET", "value").unwrap();
+        assert!(super::locked_secret_detail(&present, &keys).is_none());
+
+        // Missing entry (Ok(None)) -> no defer (today's behaviour).
+        let missing = InMemoryBackend::new();
+        assert!(super::locked_secret_detail(&missing, &keys).is_none());
+
+        // No listed secrets -> no defer.
+        assert!(super::locked_secret_detail(&missing, &[]).is_none());
+    }
 
     #[tokio::test]
     async fn writer_prefixes_timestamps_per_line() {

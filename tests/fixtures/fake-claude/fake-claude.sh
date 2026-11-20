@@ -3,6 +3,7 @@
 #
 # Env vars:
 #   FAKE_CLAUDE_ARGV_SINK: path receiving NUL-separated argv
+#   FAKE_CLAUDE_ENV_SINK:  path receiving the child's full environment
 #   FAKE_CLAUDE_STDOUT: string printed to stdout
 #   FAKE_CLAUDE_STDERR: string printed to stderr
 #   FAKE_CLAUDE_SLEEP:  seconds to sleep before exiting (default 0)
@@ -14,6 +15,9 @@
 set -eu
 if [[ -n "${FAKE_CLAUDE_ARGV_SINK:-}" ]]; then
   printf '%s\0' "$@" > "$FAKE_CLAUDE_ARGV_SINK"
+fi
+if [[ -n "${FAKE_CLAUDE_ENV_SINK:-}" ]]; then
+  env > "$FAKE_CLAUDE_ENV_SINK"
 fi
 if [[ -n "${FAKE_CLAUDE_STDOUT:-}" ]]; then printf '%s\n' "$FAKE_CLAUDE_STDOUT"; fi
 if [[ -n "${FAKE_CLAUDE_STDERR:-}" ]]; then printf '%s\n' "$FAKE_CLAUDE_STDERR" 1>&2; fi
