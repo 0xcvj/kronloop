@@ -42,6 +42,9 @@ const CLEAN_ALLOWLIST: &[&str] = &[
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "NO_PROXY",
+    // A path, not a secret: an in-run `kronloopctl` must reach the same data
+    // dir as its runner (a preview's own data dir, a test's temp dir).
+    "KRONLOOP_DATA_DIR",
 ];
 
 /// Sign-in variables of a single runtime. In `clean` mode only the ones of the
@@ -234,5 +237,22 @@ mod tests {
             expected.insert(k, v);
         }
         assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn clean_env_passes_runner_data_dir() {
+        let mut h = host();
+        h.insert(
+            "KRONLOOP_DATA_DIR".to_string(),
+            "/tmp/preview-data".to_string(),
+        );
+        let out = child_env(EnvMode::Clean, &h, RuntimeKind::Claude, None);
+        assert_eq!(
+            out.get("KRONLOOP_DATA_DIR").map(String::as_str),
+            Some("/tmp/preview-data")
+        );
+        // Not set on the runner: not invented.
+        let out = child_env(EnvMode::Clean, &host(), RuntimeKind::Claude, None);
+        assert!(!out.contains_key("KRONLOOP_DATA_DIR"));
     }
 }

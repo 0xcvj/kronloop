@@ -72,24 +72,34 @@ pub enum Verdict {
     Held,
 }
 
+/// What a tool on a `clean` run's allowlist touches. The runner turns the
+/// two file sides into path-scoped rules when it pins the run
+/// (`invocation::scoped_file_tools`), so this is the one list both use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CleanTool {
+    /// Reads files: governed by `Read(<path>)` rules in Claude Code.
+    ReadFile,
+    /// Writes files: governed by `Edit(<path>)` rules in Claude Code.
+    WriteFile,
+    /// No file path: the to-do list, helpers, Kronloop's own MCP tools.
+    Other,
+}
+
+const KRONLOOP_MCP_PREFIX: &str = "mcp__kronloop__";
+
 /// Tools a `clean` run may have: local file tools, the to-do list, helpers
 /// (which inherit the same allowlist) and Kronloop's own MCP tools. Anything
 /// else (web, shell, third-party MCP, a tool this list does not know) cannot
-/// be shown to stay inside, so it fails condition 1.
-const CLEAN_TOOLS: [&str; 11] = [
-    "Read",
-    "Write",
-    "Edit",
-    "MultiEdit",
-    "Glob",
-    "Grep",
-    "LS",
-    "NotebookRead",
-    "NotebookEdit",
-    "TodoWrite",
-    "Task",
-];
-const KRONLOOP_MCP_PREFIX: &str = "mcp__kronloop__";
+/// be shown to stay inside, so it fails condition 1 (`None`).
+pub fn clean_tool(tool: &str) -> Option<CleanTool> {
+    match tool.trim() {
+        "Read" | "Glob" | "Grep" | "LS" | "NotebookRead" => Some(CleanTool::ReadFile),
+        "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => Some(CleanTool::WriteFile),
+        "TodoWrite" | "Task" => Some(CleanTool::Other),
+        t if t.starts_with(KRONLOOP_MCP_PREFIX) => Some(CleanTool::Other),
+        _ => None,
+    }
+}
 
 /// Conditions 1 and 3 of spec §12.1: an enforced allowlist with no web,
 /// shell or third-party MCP tool and no skip-permissions (only Claude enforces
@@ -98,12 +108,10 @@ const KRONLOOP_MCP_PREFIX: &str = "mcp__kronloop__";
 pub fn qualifies_for_pin(caps: &RunCapabilities, bot_dir: &Path) -> bool {
     let allowlist_ok = caps.runtime == RuntimeKind::Claude
         && !caps.skip_permissions
-        && caps.allowlist.as_ref().is_some_and(|tools| {
-            tools.iter().all(|tool| {
-                let tool = tool.trim();
-                CLEAN_TOOLS.contains(&tool) || tool.starts_with(KRONLOOP_MCP_PREFIX)
-            })
-        });
+        && caps
+            .allowlist
+            .as_ref()
+            .is_some_and(|tools| tools.iter().all(|tool| clean_tool(tool).is_some()));
     let folders_ok = caps
         .cwd
         .as_deref()
