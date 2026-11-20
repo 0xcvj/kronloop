@@ -13,6 +13,7 @@ pub mod job;
 pub mod job_install;
 pub mod kronbot;
 pub mod lock;
+pub mod memory;
 pub mod paths;
 pub mod run;
 pub mod runner_path;
