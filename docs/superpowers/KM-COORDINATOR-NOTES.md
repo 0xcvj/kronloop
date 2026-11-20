@@ -51,3 +51,33 @@ Items surfaced by Fable-high verification that are deferred to a later task (not
 ## SECURITY — in-run restriction is a soft control (routed)
 - [ ] **`env_mode::in_run()` reads `KRONLOOP_RUN_ID` from the child's env**, which the bot process controls, so the in-run identity-edit refusal (`kronloopctl/src/commands/kronbot_update.rs`) can be bypassed by a bot that unsets the var or writes the DB directly. Flagged by automated security review (MEDIUM, "bypassable security control"). This is the SOFT first layer; the HARD boundary is already in the memory design's security model — the bot runs as a separate unprivileged user with a read-only DB handle / capability, per-unit nftables rules (D20, the two-user + slice design). Implement that hard boundary in the security/infra milestone; until then in_run() is defence-in-depth only, not a trust boundary.
 - [ ] **Near-term hardening (M1):** extend the in-run refusal beyond identity to also refuse changing a bot's **secret keys, tools, runtime and cwd** from inside a run (a bot granting itself a tool / changing its runtime mid-run is privilege escalation). Cheap to add alongside the existing in_run() check.
+
+---
+
+# M1 (session 2026-11-20, Opus lanes on medium, Fable coordinates)
+
+## Merged so far
+- Task 11 prep (fixtures) `32e1d11` · Task 6 `977c216` · Task 8 `5252f4f`.
+- Repo fix `cb88508`: T5's commit `df3f894` had tracked a `node_modules` symlink pointing at itself (the cause of last session's node_modules loop). Untracked; `.gitignore` now ignores the symlink form too.
+
+## For Task 7 (post-run commit)
+- [ ] **Kronloop-owned frontmatter fields are never taken from a run's edit.** `author`, `rank`, `source_trust`, `suspect`, `sources`, `override`, `conflict`, `superseded_by`, `recorded_at`, `updated_at` and `pinned` (owner only) are put back / set by the commit. Task 9's index reads them from frontmatter, so without this a bot can write `rank: owner` or `pinned: true` into its own file. Test: `bot_cannot_raise_own_rank_trust_or_pin`. (Security review of T9.)
+- [ ] `importance: high` — bot may set it on at most 5 files (spec §4.3); enforce in the commit.
+- [ ] Increment `memory_check_stats.hits` where hits are recorded on revisions (T8 only increments `cleared_harmless`).
+- [ ] Proposal payload for `LargeRemoval` / `RunOverLimits` / `HeldEdit` is T8's `FilePayload { files: [{ path, after | null }] }` with a `base_hashes` entry per file; a section hold sends the full file text.
+
+## For Task 11 (runner)
+- [ ] When filling `RunCapabilities`, an empty allowlist must be `None` (T8's `qualifies_for_pin` treats `Some([])` as "enforced, nothing risky").
+- [ ] `clean` tool list is fixed in `trust.rs` (`Read, Write, Edit, MultiEdit, Glob, Grep, LS, NotebookRead, NotebookEdit, TodoWrite, Task`, plus `mcp__kronloop__*`). Check that list against what the pinned Claude run really gets.
+- [ ] `verify_pins` (T12): `identity_row_tampered` → refuse the run with one log line.
+
+## For Task 15 (surfaces)
+- [ ] `approve_proposal` uses `try_acquire` on the bot lock and errors at once when a run holds it; the plan's `write_command_waits_for_bot_lock` expects a wait. Decide at the surface: a short bounded wait in the CLI, or change the test to "refuses with the reason while a run holds the lock".
+- [ ] In-run refusal: extend from identity to secret keys, tools, runtime and cwd (M0 security item, routed to M1).
+
+## Unsure — for Jace
+- [ ] **A `clean` run's file tools can be given an absolute path outside the bot folder.** Spec §12.1 states this as an honest limit (the wall is the separate user + unit sandbox). Option: pass path-scoped rules (`Read(<bot_dir>/**)` …) when the runner pins a clean run. Not built.
+- [ ] `clean_needs_all_five_conditions`: the plan says dropping any condition gives `Exposed`; for condition 4 (the memory tool served vault / shared / handoff material) T8 follows the spec and returns `External`.
+- [ ] Shape-rule false positives accepted for now: `git@github.com:…` reports `git` as a first-seen host; `… | grep python` fires `pipe-shell`; bare-host detection uses a TLD list. Emoji + variation selector (⚠️) firing `hidden` is being fixed in the T12 lane.
+- [ ] Owner profile: a hand-made `owner/profile.md` that was never saved through `memory owner edit` is moved to `profile.unapproved.md` by the pin check and not loaded.
+- [ ] Still open from M0: clean-env `DBUS_SESSION_BUS_ADDRESS=disabled:` (recommended, 1 line).
