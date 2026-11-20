@@ -83,6 +83,28 @@ The calls most worth a look, because they depart from the spec or the plan:
 - **Flaky under load:** `bot_lock_tests::manual_writer_waits_then_runs`, `bot_lock_tests::escaped_stdout_holder_does_not_hang_runner` and `concurrent_second_run_exits_5` (M0 runner tests with 3-second waits) fail when two workspace suites run at once and pass alone.
 - **Timestamps on revisions, notes and run rows use the real clock**, whatever `now` a caller passes. M2's Task 24 (180-day simulation) and Task 21's clock tests need the debug-only `KRONLOOP_FAKE_NOW_MS` hook the plan's Global Constraints name; it does not exist yet.
 
+## Known confusions (what misled me or an agent this session, and the truth)
+
+- **Which checkout:** the work is in `~/dev/relay-kronbot` (branch `feat/kronbot-memory`). `~/dev/relay` is a different worktree on the old `fix/export-prefix-keyring-bug` branch; do not build there.
+- **"Back to Codex for M1/M2"** in older notes is out of date. Opus (`opus-implementer`, medium effort) is the implementer; Codex only when Jace names it.
+- **The plan's lane rule 4 says "Do not commit".** It is overridden in every brief: agents commit early on their lane branch, the coordinator merges.
+- **The plan's lane table names branches `km/a-core` … `km/g-ui` and one worktree per lane.** In practice there are three slots (`relay-km-a/b/c`) and one branch per task (`km/t<N>`).
+- **The plan's Produces blocks are not all what was built.** Differences that will bite: `save_owner_profile(dirs, text, actor)` returns `OwnerProfileRevision`, not `Revision`; `CommitInput` has `hold_all`; `RunManifest` has `unresolved`; `MemoryContext` has `nonce`; `Invocation` and `HealthReport` have new fields; `JobInstaller` has a required `uninstall`. Read the code, not the plan, for signatures.
+- **`Kronbot` and `Job` do not have the 0011 columns** (`memory_budget_chars`, `memory_trust_policy`, `legacy_block`, `project_id`, `pinned_ids`), although the plan reads as if they would. They are behind `memory/settings.rs`.
+- **The plan's runner sequence calls `mark_committed` after the commit.** `commit_run_changes` closes the manifest itself; an outside `mark_committed` returns `Validation` while paths are unresolved.
+- **`identity_hash` is called a "row hash" in the plan.** It is `SHA256(render_agent_md(bot))`, and that is what `verify_pins` checks.
+- **Spec §6.5 says read-only runs share the bot lock.** As built, every layout 2 run takes it exclusively (a coordinator call, on Jace's unsure list).
+- **`clean_needs_all_five_conditions`:** the plan says dropping any condition gives `Exposed`; for condition 4 the code follows the spec and gives `External`.
+- **"Top forty on the index" is 39 entries** when they are in one section: the section heading counts toward the 40 lines.
+- **A file without frontmatter is repaired, not restored;** only frontmatter that fails to parse is restored and saved as a note.
+- **`design/` is git-ignored**, so `design/kron-front/MOTION.md` and `design/runtimes/UX-RULES.md` exist only in `~/dev/relay-kronbot`, not in the lane worktrees. Point UI agents at the absolute path, read-only.
+- **`cargo` is not on the PATH in agent shells:** `export PATH="$HOME/.cargo/bin:$PATH"`.
+- **A red test is not always the change.** The three runner tests with 3-second waits fail when two suites run at once; rerun `cargo test -p kronloop-run --offline` alone. A "failed with exit code 144" notice was each time a killed wait loop or a killed stale run, not a test failure.
+- **The "cannot find module" TypeScript notices during a UI lane** are its tests written before the components.
+- **Security-review notices arrive in the coordinator's conversation, about an agent's commit.** The agent does not see them; they must be routed.
+- **`KM-M1-ISSUES-FOR-REVIEW.md` was saved word for word on Jace's request** and has one stale line ("an agent is writing it now" about the read-path gate test, which is merged as `76f5bc2`).
+- **`~/.cache/kronbot-preview/run-preview.sh` has not been run on this branch.** Its database will migrate from schema 9 or 10 to 11 on first start; that is preview data, not the live app's.
+
 ## How the lanes were run (so the next session does it the same way)
 
 - **Worktrees:** `~/dev/relay-km-a`, `-b`, `-c` are three build slots with warm `target/` dirs (12–18 GB each). `-c` has a real `node_modules` (`pnpm install --frozen-lockfile`; never a symlink). Per task: `git checkout -b km/t<N> feat/kronbot-memory` in a free slot. Sidecar binaries are already in each slot's `src-tauri/binaries/`.
