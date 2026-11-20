@@ -28,6 +28,7 @@ impl Repo {
             .connect_with(opts)
             .await?;
         MIGRATOR.run(&pool).await?;
+        crate::memory::fts5_self_test(&pool).await?;
         Ok(Self { pool })
     }
 
@@ -38,6 +39,7 @@ impl Repo {
             .connect_with(opts)
             .await?;
         MIGRATOR.run(&pool).await?;
+        crate::memory::fts5_self_test(&pool).await?;
         Ok(Self { pool })
     }
 
@@ -1119,7 +1121,7 @@ mod tests {
         }
         assert_eq!(
             r.settings_get("schema_version").await.unwrap().as_deref(),
-            Some("10")
+            Some("11")
         );
     }
     #[tokio::test]

@@ -240,10 +240,12 @@ impl Importance {
 /// True when `rel` (a path relative to `memory/`, `/`-separated) is a
 /// Kronloop-owned file or lies inside a Kronloop-owned folder.
 pub fn is_kronloop_owned(rel: &str) -> bool {
-    KRONLOOP_OWNED.iter().any(|owned| match owned.strip_suffix('/') {
-        Some(dir) => rel == dir || rel.starts_with(owned),
-        None => rel == *owned,
-    })
+    KRONLOOP_OWNED
+        .iter()
+        .any(|owned| match owned.strip_suffix('/') {
+            Some(dir) => rel == dir || rel.starts_with(owned),
+            None => rel == *owned,
+        })
 }
 
 /// Start-up self-test: create, fill and query a temporary FTS5 table.
@@ -264,10 +266,12 @@ pub async fn fts5_self_test(pool: &SqlitePool) -> CoreResult<()> {
         .execute(&mut *conn)
         .await
         .map_err(fail)?;
-    sqlx::query("INSERT INTO temp.kronloop_fts5_selftest(body) VALUES ('kronloop memory self test')")
-        .execute(&mut *conn)
-        .await
-        .map_err(fail)?;
+    sqlx::query(
+        "INSERT INTO temp.kronloop_fts5_selftest(body) VALUES ('kronloop memory self test')",
+    )
+    .execute(&mut *conn)
+    .await
+    .map_err(fail)?;
     let hits: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM temp.kronloop_fts5_selftest WHERE kronloop_fts5_selftest MATCH 'memory'",
     )

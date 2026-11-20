@@ -102,7 +102,26 @@ impl Dirs {
     /// Creates the layout 2 folders (spec §4.1) for `bot`, plus the shared
     /// owner folder. Idempotent; never creates or touches a file.
     pub fn ensure_kronbot_layout2(&self, bot: &str) -> CoreResult<()> {
-        todo!("{bot}")
+        let memory = self.kronbot_memory_dir(bot);
+        for sub in [
+            "skills",
+            "projects",
+            "decisions",
+            "facts",
+            "people",
+            "digests/day",
+            "digests/week",
+            "digests/month",
+            "archive",
+            "legacy",
+        ] {
+            std::fs::create_dir_all(memory.join(sub))?;
+        }
+        std::fs::create_dir_all(self.kronbot_objects_dir(bot))?;
+        std::fs::create_dir_all(self.kronbot_dir(bot).join("run"))?;
+        std::fs::create_dir_all(self.kronbot_dir(bot).join("consolidations"))?;
+        std::fs::create_dir_all(self.owner_dir())?;
+        Ok(())
     }
 
     pub fn db_path(&self) -> PathBuf {
@@ -204,10 +223,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let d = dirs(tmp.path());
         assert_eq!(d.owner_dir(), tmp.path().join("owner"));
-        assert_eq!(
-            d.owner_profile_path(),
-            tmp.path().join("owner/profile.md")
-        );
+        assert_eq!(d.owner_profile_path(), tmp.path().join("owner/profile.md"));
         assert_eq!(
             d.kronbot_run_dir("b", "r1"),
             tmp.path().join("kronbots/b/run/r1")

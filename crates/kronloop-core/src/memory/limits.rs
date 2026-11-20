@@ -20,7 +20,18 @@ const fn chars(n: usize) -> Limit {
 
 /// The limit for one knowledge file of `kind`.
 pub fn limit(kind: Kind) -> Limit {
-    todo!("{kind:?}")
+    match kind {
+        Kind::Playbook => chars(2_000),
+        Kind::Skill => chars(2_500),
+        Kind::Project => chars(3_000),
+        Kind::Decision => chars(1_500),
+        Kind::Fact => Limit {
+            chars: 2_000,
+            lines: Some(20),
+            per_line: Some(200),
+        },
+        Kind::Person => chars(1_500),
+    }
 }
 
 /// `agent.md`: warn above this; never cut.

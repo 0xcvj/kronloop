@@ -5,13 +5,52 @@ use super::{is_kronloop_owned, Kind, Rank};
 use chrono::NaiveDate;
 
 /// `<kind prefix>-<first slug>-<4 hex>`, e.g. `dec-telegram-first-3c1a`.
+///
+/// The slug is normalised (ASCII letters and digits, lower case, one `-`
+/// between words); `hex4` is lower-cased.
 pub fn mint_id(kind: Kind, first_slug: &str, hex4: &str) -> String {
-    todo!("{kind:?}{first_slug}{hex4}")
+    format!(
+        "{}-{}-{}",
+        kind.prefix(),
+        slugify(first_slug),
+        hex4.to_ascii_lowercase()
+    )
+}
+
+fn slugify(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
 }
 
 /// The kind of a knowledge file from its path relative to `memory/`.
+///
+/// `playbook.md`, or `<kind dir>/<name>.md` exactly one level deep.
+/// Kronloop-owned paths and anything else return `None`.
 pub fn kind_of_path(rel: &str) -> Option<Kind> {
-    todo!("{rel}")
+    if is_kronloop_owned(rel) {
+        return None;
+    }
+    if rel == "playbook.md" {
+        return Some(Kind::Playbook);
+    }
+    let (dir, name) = rel.split_once('/')?;
+    let stem = name.strip_suffix(".md")?;
+    if stem.is_empty() || stem.contains('/') {
+        return None;
+    }
+    Kind::ALL
+        .into_iter()
+        .find(|k| *k != Kind::Playbook && k.dir() == dir)
 }
 
 /// One line of a fact topic: `- (f-2a91 · since 2026-10-02 · owner) text`
@@ -24,20 +63,154 @@ pub struct FactLine {
     pub text: String,
 }
 
+const META_SEP: &str = " \u{b7} ";
+const BAD: ParseError = ParseError::BadLine { line: 1 };
+
+fn parse_date(s: &str) -> Option<NaiveDate> {
+    if s.len() != 10 {
+        return None;
+    }
+    NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()
+}
+
+fn is_fact_id(s: &str) -> bool {
+    s.strip_prefix("f-")
+        .is_some_and(|hex| !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// Parses one fact line. Errors are `BadLine { line: 1 }`; the caller knows
+/// the real line number.
+///
+/// The Kronloop form is recognised when the line opens with `(` and the
+/// first part inside is an `f-` id or `since <date>`; every part must then
+/// be valid. Any other text is the writer form, with an optional trailing
+/// `(since <date>)`.
 pub fn parse_fact_line(line: &str) -> Result<FactLine, ParseError> {
-    todo!("{line}")
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    let rest = line.strip_prefix("- ").ok_or(BAD)?;
+    if let Some(inner) = rest.strip_prefix('(') {
+        if let Some((meta, text)) = inner.split_once(')') {
+            let first = meta.split(META_SEP).next().unwrap_or("");
+            if is_fact_id(first) || first.starts_with("since ") {
+                let mut f = FactLine {
+                    id: None,
+                    since: None,
+                    rank: None,
+                    text: text.trim().to_string(),
+                };
+                for part in meta.split(META_SEP) {
+                    if is_fact_id(part) && f.id.is_none() && f.since.is_none() && f.rank.is_none() {
+                        f.id = Some(part.to_string());
+                    } else if let Some(date) = part.strip_prefix("since ") {
+                        if f.since.is_some() || f.rank.is_some() {
+                            return Err(BAD);
+                        }
+                        f.since = Some(parse_date(date).ok_or(BAD)?);
+                    } else if f.rank.is_none() {
+                        f.rank = Some(Rank::parse(part).ok_or(BAD)?);
+                    } else {
+                        return Err(BAD);
+                    }
+                }
+                if f.text.is_empty() {
+                    return Err(BAD);
+                }
+                return Ok(f);
+            }
+        }
+    }
+    let rest = rest.trim();
+    if rest.is_empty() {
+        return Err(BAD);
+    }
+    if let Some(head) = rest.strip_suffix(')') {
+        if let Some((text, date)) = head.rsplit_once(" (since ") {
+            if let Some(since) = parse_date(date) {
+                if !text.trim().is_empty() {
+                    return Ok(FactLine {
+                        id: None,
+                        since: Some(since),
+                        rank: None,
+                        text: text.trim().to_string(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(FactLine {
+        id: None,
+        since: None,
+        rank: None,
+        text: rest.to_string(),
+    })
 }
 
+/// Kronloop form once an id or a rank is set; otherwise the writer form.
 pub fn render_fact_line(f: &FactLine) -> String {
-    todo!("{f:?}")
+    if f.id.is_some() || f.rank.is_some() {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(id) = &f.id {
+            parts.push(id.clone());
+        }
+        if let Some(since) = f.since {
+            parts.push(format!("since {}", since.format("%Y-%m-%d")));
+        }
+        if let Some(rank) = f.rank {
+            parts.push(rank.as_str().to_string());
+        }
+        format!("- ({}) {}", parts.join(META_SEP), f.text)
+    } else if let Some(since) = f.since {
+        format!("- {} (since {})", f.text, since.format("%Y-%m-%d"))
+    } else {
+        format!("- {}", f.text)
+    }
 }
 
+/// The fixed `## ` headings of a kind's body, without the `## ` (spec §4.3).
+/// Fact topics and the playbook are a list only and have none.
 pub fn headings(kind: Kind) -> &'static [&'static str] {
-    todo!("{kind:?}")
+    match kind {
+        Kind::Project => &["State", "Next", "Constraints", "Open questions"],
+        Kind::Decision => &["Decision", "Why", "Rejected alternatives"],
+        Kind::Person => &["Who", "Preferences", "Last contact"],
+        Kind::Skill => &["When to use", "Steps", "Checks", "Pitfalls"],
+        Kind::Fact | Kind::Playbook => &[],
+    }
 }
 
+/// Splits a body at its `## ` headings. Text before the first heading comes
+/// first with heading `""` (only when there is any). Deeper headings stay in
+/// their section; lines inside ``` fences never split.
 pub fn split_sections(body: &str) -> Vec<(String, String)> {
-    todo!("{body}")
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut heading = String::new();
+    let mut content = String::new();
+    let mut started = false;
+    let mut in_fence = false;
+    for line in body.split_inclusive('\n') {
+        let bare = line.trim_end_matches(['\n', '\r']);
+        if bare.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+        }
+        let new_heading = if in_fence {
+            None
+        } else {
+            bare.strip_prefix("## ")
+        };
+        if let Some(h) = new_heading {
+            if started || !content.is_empty() {
+                out.push((std::mem::take(&mut heading), std::mem::take(&mut content)));
+            }
+            heading = h.trim().to_string();
+            started = true;
+        } else {
+            content.push_str(line);
+        }
+    }
+    if started || !content.is_empty() {
+        out.push((heading, content));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -60,13 +233,19 @@ mod tests {
         );
         assert_eq!(mint_id(Kind::Fact, "builds", "00ff"), "fct-builds-00ff");
         assert_eq!(mint_id(Kind::Person, "jace", "abcd"), "per-jace-abcd");
-        assert_eq!(mint_id(Kind::Skill, "release-notes", "1234"), "skl-release-notes-1234");
+        assert_eq!(
+            mint_id(Kind::Skill, "release-notes", "1234"),
+            "skl-release-notes-1234"
+        );
         // Slugs are normalised: lower case, one dash between words.
         assert_eq!(
             mint_id(Kind::Decision, "  Telegram First!  ", "3C1A"),
             "dec-telegram-first-3c1a"
         );
-        assert_eq!(mint_id(Kind::Project, "Über café", "0001"), "prj-ber-caf-0001");
+        assert_eq!(
+            mint_id(Kind::Project, "Über café", "0001"),
+            "prj-ber-caf-0001"
+        );
     }
 
     #[test]
@@ -125,7 +304,10 @@ mod tests {
             render_fact_line(&assigned),
             "- (f-0001 · since 2026-10-02 · other_bot) Release builds are signed on macOS only."
         );
-        assert_eq!(parse_fact_line(&render_fact_line(&assigned)).unwrap(), assigned);
+        assert_eq!(
+            parse_fact_line(&render_fact_line(&assigned)).unwrap(),
+            assigned
+        );
 
         // A bare line and a line whose text starts with a parenthesis.
         let bare = parse_fact_line("- (beta) export works").unwrap();
@@ -133,7 +315,10 @@ mod tests {
         assert_eq!(bare.id, None);
         assert_eq!(render_fact_line(&bare), "- (beta) export works");
         // CRLF tail is tolerated.
-        assert_eq!(parse_fact_line("- x (since 2026-01-02)\r").unwrap().since, Some(d("2026-01-02")));
+        assert_eq!(
+            parse_fact_line("- x (since 2026-01-02)\r").unwrap().since,
+            Some(d("2026-01-02"))
+        );
 
         // Not a list line, or a broken meta part.
         assert_eq!(
@@ -160,8 +345,14 @@ mod tests {
             headings(Kind::Project),
             ["State", "Next", "Constraints", "Open questions"]
         );
-        assert_eq!(headings(Kind::Decision), ["Decision", "Why", "Rejected alternatives"]);
-        assert_eq!(headings(Kind::Person), ["Who", "Preferences", "Last contact"]);
+        assert_eq!(
+            headings(Kind::Decision),
+            ["Decision", "Why", "Rejected alternatives"]
+        );
+        assert_eq!(
+            headings(Kind::Person),
+            ["Who", "Preferences", "Last contact"]
+        );
         assert_eq!(
             headings(Kind::Skill),
             ["When to use", "Steps", "Checks", "Pitfalls"]
@@ -177,8 +368,14 @@ mod tests {
             split_sections(body),
             vec![
                 ("".to_string(), "intro line\n".to_string()),
-                ("State".to_string(), "Shipping.\n### detail\nmore\n".to_string()),
-                ("Next".to_string(), "```\n## not a heading\n```\n".to_string()),
+                (
+                    "State".to_string(),
+                    "Shipping.\n### detail\nmore\n".to_string()
+                ),
+                (
+                    "Next".to_string(),
+                    "```\n## not a heading\n```\n".to_string()
+                ),
             ]
         );
         assert_eq!(
