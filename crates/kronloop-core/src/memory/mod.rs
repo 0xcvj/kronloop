@@ -11,6 +11,7 @@ pub mod links;
 pub mod notes;
 pub mod owner;
 pub mod proposals;
+pub mod rules;
 pub mod settings;
 pub mod shape;
 pub mod trust;
