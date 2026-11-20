@@ -30,7 +30,10 @@ pub async fn run(rt: &Runtime, args: MemShow, json: bool) -> anyhow::Result<()> 
     }
     let entities = rt.repo.list_entities(&bot.id, None, false).await?;
     if json {
-        return print_json(&json!(entities.iter().map(memory_ops::entity_json).collect::<Vec<_>>()));
+        return print_json(&json!(entities
+            .iter()
+            .map(memory_ops::entity_json)
+            .collect::<Vec<_>>()));
     }
     if args.tree {
         let mut dir = String::new();
