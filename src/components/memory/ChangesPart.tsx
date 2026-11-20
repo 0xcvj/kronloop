@@ -43,7 +43,7 @@ export function ChangesPart({ bot }: { bot: Kronbot }) {
       const made = await ipc.memoryRevertRevision(bot.id, row.id);
       await invalidateAfter(qc, "memory-review-changed");
       return `Reverted ${made.file}. A new revision was recorded.`;
-    }, { failure: "Could not revert" });
+    }, { failure: "Could not revert", flip: true });
   }
 
   function trust(row: MemoryRevisionRow) {

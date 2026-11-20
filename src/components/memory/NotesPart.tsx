@@ -33,7 +33,7 @@ export function NotesPart({ bot }: { bot: Kronbot }) {
       await invalidateAfter(qc, "memory-changed");
       setDraft("");
       return `Note added with rank ${made.rank}. State: ${made.state}.`;
-    }, { failure: "Could not add the note" });
+    }, { failure: "Could not add the note", flip: true });
   }
 
   return <div ref={scope} className="space-y-6">

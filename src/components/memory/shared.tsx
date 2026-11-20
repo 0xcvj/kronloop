@@ -18,6 +18,7 @@ export type ActionMessage = { key: string; kind: "ok" | "error"; text: string };
 /**
  * One action at a time per part. `run(key, fn, opts)`:
  * - `opts.leave`: the row that leaves on success (fades and slides, list closes the gap with Flip)
+ * - `opts.flip`: the rows change on success without a row leaving (a revert adds one); Flip opens the gap
  * - `fn` calls the backend and refetches; it returns the confirmation text built from what came back
  * - on failure the leave motion reverses and the message is `${failure}: ${reason}`
  */
@@ -34,15 +35,18 @@ export function useMemoryAction(scope: RefObject<HTMLElement | null>, rowsKey = 
     flip.current = null;
   }, { scope, dependencies: [rowsKey] });
 
-  async function run(key: string, fn: () => Promise<string>, opts: { failure: string; leave?: Element | null }) {
+  async function run(key: string, fn: () => Promise<string>, opts: { failure: string; leave?: Element | null; flip?: boolean }) {
     setPending(key);
     setMessage(null);
+    // Positions before anything moves; the refetch may re-render before `fn` returns.
+    // Only for actions that change the rows on success, so no stale state waits for a later refetch.
+    flip.current = opts.leave || opts.flip ? captureRows(scope.current, reduced()) : null;
     const motion = leaveRow(opts.leave, reduced());
     try {
       const done = await fn();
-      flip.current = captureRows(scope.current, reduced());
       setMessage({ key, kind: "ok", text: done });
     } catch (error) {
+      flip.current = null;
       motion.restore();
       setMessage({ key, kind: "error", text: `${opts.failure}: ${errorText(error)}` });
     } finally {
