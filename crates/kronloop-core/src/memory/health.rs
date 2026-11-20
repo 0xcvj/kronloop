@@ -77,7 +77,8 @@ pub fn memory_segment(all: &[BotMemoryHealth]) -> Segment {
             detail: None,
         },
         Level::Error => {
-            let names: Vec<String> = all
+            // Quarantined bots first, then bots with a failed check.
+            let mut names: Vec<String> = all
                 .iter()
                 .filter(|h| h.quarantined)
                 .map(|h| match h.lines.first() {
@@ -85,9 +86,18 @@ pub fn memory_segment(all: &[BotMemoryHealth]) -> Segment {
                     None => format!("{} is quarantined", h.slug),
                 })
                 .collect();
+            names.extend(
+                all.iter()
+                    .filter(|h| !h.quarantined && h.level == Level::Error)
+                    .map(|h| format!("{}: {}", h.slug, h.lines.join(", "))),
+            );
             Segment {
                 level: Level::Error,
-                label: "Memory: bot quarantined".into(),
+                label: if all.iter().any(|h| h.quarantined) {
+                    "Memory: bot quarantined".into()
+                } else {
+                    "Memory: a check failed".into()
+                },
                 detail: Some(names.join("; ")),
             }
         }
@@ -156,6 +166,16 @@ impl Repo {
                     .as_deref()
                     .unwrap_or("no reason given")
             ));
+        } else {
+            // Spec §12.6, C80: one failed check puts health at Error until
+            // the check passes again (or a repeat quarantines the bot).
+            for (trigger, n) in self.strikes(&bot.id).await? {
+                if n > 0 {
+                    errors.push(format!(
+                        "{trigger} check failed once; a repeat quarantines this bot"
+                    ));
+                }
+            }
         }
         let pending_notes: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM memory_notes WHERE target_scope=? AND state='pending'",
@@ -406,6 +426,24 @@ mod tests {
         let h = &r.memory_health(&f.dirs, None, NOW).await.unwrap()[0];
         assert_eq!(h.level, Level::Warn, "{:?}", h.lines);
         manifest::close(&f.dirs, &f.bot.id, "run-old").unwrap();
+        let h = &r.memory_health(&f.dirs, None, NOW).await.unwrap()[0];
+        assert_eq!(h.level, Level::Ok, "{:?}", h.lines);
+
+        // One failed check: Error until it passes again (spec C80).
+        r.strike(&f.dirs, &f.bot.id, "identity_pin", &FakeInstaller)
+            .await
+            .unwrap();
+        let all = r.memory_health(&f.dirs, None, NOW).await.unwrap();
+        assert_eq!(all[0].level, Level::Error);
+        assert!(!all[0].quarantined);
+        assert_eq!(
+            all[0].lines,
+            vec!["identity_pin check failed once; a repeat quarantines this bot"]
+        );
+        let seg = memory_segment(&all);
+        assert_eq!(seg.level, Level::Error);
+        assert!(seg.detail.unwrap().contains(&f.bot.slug));
+        r.clear_strikes(&f.bot.id, "identity_pin").await.unwrap();
         let h = &r.memory_health(&f.dirs, None, NOW).await.unwrap()[0];
         assert_eq!(h.level, Level::Ok, "{:?}", h.lines);
 

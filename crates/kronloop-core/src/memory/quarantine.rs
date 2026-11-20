@@ -239,7 +239,7 @@ impl Repo {
         .await
     }
 
-    async fn strikes(&self, bot_id: &str) -> CoreResult<BTreeMap<String, i64>> {
+    pub(crate) async fn strikes(&self, bot_id: &str) -> CoreResult<BTreeMap<String, i64>> {
         let row: Option<(Option<String>,)> = sqlx::query_as(
             "SELECT auto_quarantine_strikes FROM kronbots WHERE id=? AND deleted_at IS NULL",
         )
@@ -446,6 +446,10 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(first, StrikeResult::Warned);
+        // Health is Error after the first strike (spec §12.6, C80).
+        let h = &r.memory_health(&f.dirs, Some(&f.bot.id), 0).await.unwrap()[0];
+        assert_eq!(h.level, crate::health::Level::Error);
+        assert!(!h.quarantined);
         assert!(r
             .get_kronbot(&f.bot.id)
             .await
