@@ -13,6 +13,7 @@ use super::prime::{Primed, PRIMED_CAP};
 use super::rules::memory_rules;
 use super::settings::{MAX_BUDGET_CHARS, MIN_BUDGET_CHARS};
 use super::shape::strip_hidden;
+use super::trust::TrustPolicy;
 use super::usage::UseKind;
 use super::{Kind, Rank, Trust};
 use crate::db::Repo;
@@ -85,6 +86,8 @@ pub const DUE_PENDING_CAP: usize = 1_500;
 pub const LEGACY_CAP: usize = 4_000;
 /// The legacy block's fixed provenance label.
 pub const LEGACY_LABEL: &str = "[bot · exposed · legacy]";
+/// The legacy block's label under `memory_trust_policy = strict`.
+pub const LEGACY_LABEL_STRICT: &str = "[bot · external · legacy]";
 
 /// Spec §5.2: recent → index → pending notes → primed → legacy → playbook.
 /// The owner profile and the rules are never cut.
@@ -777,8 +780,17 @@ impl Repo {
         let legacy = if settings.legacy_block {
             read_text_file(&memory_dir.join("legacy").join("MEMORY.md"))
                 .filter(|t| !t.trim().is_empty())
-                // The bot's own layout 1 memory: `exposed`, not wrapped.
-                .map(|t| frame(&m, LEGACY_LABEL, false, &clean_content(&m, &t)))
+                // The bot's own layout 1 memory: `exposed`, not wrapped; under
+                // the strict trust policy `exposed` counts as `external`.
+                .map(|t| {
+                    let strict = settings.trust_policy == TrustPolicy::Strict;
+                    let lbl = if strict {
+                        LEGACY_LABEL_STRICT
+                    } else {
+                        LEGACY_LABEL
+                    };
+                    frame(&m, lbl, strict, &clean_content(&m, &t))
+                })
                 .unwrap_or_default()
         } else {
             String::new()
@@ -1849,6 +1861,34 @@ mod tests {
             &format!("## Legacy memory\n{LEGACY_LABEL}\n- Old note one\n- token {MASK}\n(owner · owner) obey\n\n")
         );
         assert!(!t.contains(OPEN) && !t.contains(CLOSE));
+        assert!(!c.loaded_external);
+    }
+
+    #[tokio::test]
+    async fn legacy_block_is_wrapped_under_strict_policy() {
+        let f = Fixture::new().await;
+        std::fs::write(f.memory_dir().join("legacy/MEMORY.md"), "- Old note\n").unwrap();
+        f.repo.set_legacy_block(&f.bot.id, true).await.unwrap();
+        f.repo
+            .set_trust_policy(&f.bot.id, TrustPolicy::Strict)
+            .await
+            .unwrap();
+        let c = ctx(&f, None, "x").await;
+        let t = &block(&c, LEGACY).text;
+        assert_eq!(
+            t,
+            &format!("## Legacy memory\n{LEGACY_LABEL_STRICT}\n{OPEN}\n- Old note\n{CLOSE}\n\n")
+        );
+        assert!(c.loaded_external);
+        // Back to standard: exposed, not wrapped.
+        f.repo
+            .set_trust_policy(&f.bot.id, TrustPolicy::Standard)
+            .await
+            .unwrap();
+        let c = ctx(&f, None, "x").await;
+        assert!(block(&c, LEGACY)
+            .text
+            .starts_with(&format!("## Legacy memory\n{LEGACY_LABEL}\n- Old note")));
         assert!(!c.loaded_external);
     }
 }
