@@ -82,8 +82,7 @@ fn one_component(field: &str, value: &str) -> CoreResult<()> {
 
 fn is_sha(s: &str) -> bool {
     s.len() == 64
-        && s
-            .bytes()
+        && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
@@ -133,11 +132,9 @@ pub(crate) fn store_object(dirs: &Dirs, bot_id: &str, text: &str) -> CoreResult<
         Ok(m) if m.is_file() && !m.file_type().is_symlink() => return Ok(sha),
         Ok(m) if m.file_type().is_symlink() => std::fs::remove_file(&path)?,
         Ok(_) => {
-            return Err(std::io::Error::other(format!(
-                "{} is not a regular file",
-                path.display()
-            ))
-            .into())
+            return Err(
+                std::io::Error::other(format!("{} is not a regular file", path.display())).into(),
+            )
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
@@ -206,13 +203,15 @@ fn walk(
         }
     };
     if !resolves_inside(dir, canon) {
-        out.odd.push(if prefix.is_empty() { "." } else { prefix }.into());
+        out.odd
+            .push(if prefix.is_empty() { "." } else { prefix }.into());
         return Ok(());
     }
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(_) => {
-            out.odd.push(if prefix.is_empty() { "." } else { prefix }.into());
+            out.odd
+                .push(if prefix.is_empty() { "." } else { prefix }.into());
             return Ok(());
         }
     };
@@ -305,8 +304,8 @@ fn run_dir(dirs: &Dirs, bot_id: &str, run_id: &str, create: bool) -> CoreResult<
 
 fn write_manifest(dirs: &Dirs, bot_id: &str, manifest: &RunManifest) -> CoreResult<()> {
     let path = run_dir(dirs, bot_id, &manifest.run_id, true)?.join("manifest.json");
-    let json = serde_json::to_string_pretty(manifest)
-        .map_err(|e| CoreError::Internal(e.to_string()))?;
+    let json =
+        serde_json::to_string_pretty(manifest).map_err(|e| CoreError::Internal(e.to_string()))?;
     safe_write(&path, &json)
 }
 
@@ -410,9 +409,7 @@ pub fn list_open(dirs: &Dirs, bot_id: &str) -> CoreResult<Vec<RunManifest>> {
             Err(e) => tracing::warn!("unreadable manifest {}: {e}", path.display()),
         }
     }
-    out.sort_by(|a, b| {
-        (a.runner_started_at, &a.run_id).cmp(&(b.runner_started_at, &b.run_id))
-    });
+    out.sort_by(|a, b| (a.runner_started_at, &a.run_id).cmp(&(b.runner_started_at, &b.run_id)));
     Ok(out)
 }
 
@@ -460,7 +457,14 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(on_disk).unwrap()).unwrap();
         assert_eq!(back, m);
         assert_eq!(list_open(&f.dirs, &f.bot.id).unwrap(), vec![m.clone()]);
-        update_hash(&f.dirs, &f.bot.id, "run-1", "playbook.md", Some(&"0".repeat(64))).unwrap();
+        update_hash(
+            &f.dirs,
+            &f.bot.id,
+            "run-1",
+            "playbook.md",
+            Some(&"0".repeat(64)),
+        )
+        .unwrap();
         update_hash(&f.dirs, &f.bot.id, "run-1", "facts/x.md", None).unwrap();
         mark_committed(&f.dirs, &f.bot.id, "run-1").unwrap();
         assert!(list_open(&f.dirs, &f.bot.id).unwrap().is_empty());
@@ -470,7 +474,11 @@ mod tests {
     async fn unchanged_file_costs_no_new_object() {
         let f = Fixture::new().await;
         std::fs::write(f.memory_dir().join("playbook.md"), "- one\n").unwrap();
-        std::fs::write(f.memory_dir().join("projects/a.md"), "---\nid: prj-a-0001\n---\n").unwrap();
+        std::fs::write(
+            f.memory_dir().join("projects/a.md"),
+            "---\nid: prj-a-0001\n---\n",
+        )
+        .unwrap();
         let before = object_count(&f);
         open(&f.dirs, &f.bot.id, "run-1").unwrap();
         let first = object_count(&f);
