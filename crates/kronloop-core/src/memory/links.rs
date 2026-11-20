@@ -12,19 +12,14 @@ use sqlx::SqliteConnection;
 pub const RELATED_MAX_ITEMS: usize = 10;
 /// At most this many characters in [`Related::text`].
 pub const RELATED_MAX_CHARS: usize = 1_500;
-const MAX_ID_CHARS: usize = 80;
 
 fn is_link_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.chars().count() <= MAX_ID_CHARS
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    super::index::is_valid_id(id)
 }
 
 /// Every `[[id]]` and `[[id|label]]` in `body`, with its 1-based line in
 /// `body`. Fenced code blocks are skipped; a bracket pair whose id part is
-/// not an id (`[[not an id]]`) is not a link.
+/// not a valid id ([`super::index::is_valid_id`]) is not a link.
 pub fn parse_links(body: &str) -> Vec<(String, usize)> {
     let mut out = Vec::new();
     let mut in_fence = false;
