@@ -72,8 +72,12 @@ enum By<'a> {
 
 impl Repo {
     /// The owner quarantines a bot. Takes the exclusive bot lock without
-    /// waiting (refused while a run holds it). With `stop_jobs`, the bot's
-    /// enabled jobs are disabled. Refused when the bot is already quarantined.
+    /// waiting (refused while a run holds it). With `stop_jobs`, each enabled
+    /// job of the bot has its scheduler unit removed and is then disabled.
+    /// A job whose unit cannot be removed stays enabled (its unit still
+    /// fires) and is named in the audit detail and in the returned error;
+    /// the other jobs and the quarantine itself go through. Refused when the
+    /// bot is already quarantined.
     pub async fn quarantine(
         &self,
         dirs: &Dirs,
@@ -105,8 +109,7 @@ impl Repo {
         bot_id: &str,
         reason: &str,
         stop_jobs: bool,
-        // M1 has no self-scheduled jobs; M4 removes their units through this.
-        _installer: &dyn JobInstaller,
+        installer: &dyn JobInstaller,
         by: By<'_>,
     ) -> CoreResult<()> {
         let reason = reason.trim();
@@ -126,6 +129,7 @@ impl Repo {
             return Err(invalid("kronbot_id", "the bot is already quarantined"));
         }
         let mut stopped = Vec::new();
+        let mut failed: Vec<(String, String)> = Vec::new();
         if stop_jobs {
             let jobs: Vec<(String,)> = sqlx::query_as(
                 "SELECT id FROM jobs WHERE kronbot_id=? AND enabled=1 AND deleted_at IS NULL ORDER BY id",
@@ -134,6 +138,11 @@ impl Repo {
             .fetch_all(&self.pool)
             .await?;
             for (job_id,) in jobs {
+                if let Err(e) = installer.uninstall(&job_id) {
+                    tracing::warn!(job_id = %job_id, error = %e, "quarantine could not remove the job's scheduler unit");
+                    failed.push((job_id, e.to_string()));
+                    continue;
+                }
                 self.update_job(
                     dirs,
                     &job_id,
@@ -159,9 +168,21 @@ impl Repo {
         };
         let detail = serde_json::json!({
             "kronbot_id": bot_id, "reason": reason, "trigger": trigger, "stopped_jobs": stopped,
+            "jobs_not_stopped": failed.iter().map(|(id, e)| serde_json::json!({"job_id": id, "error": e})).collect::<Vec<_>>(),
         });
         self.audit_quarantine("kronbot_quarantined", &context, &detail, now)
-            .await
+            .await?;
+        if !failed.is_empty() {
+            let names: Vec<String> = failed.iter().map(|(id, e)| format!("{id} ({e})")).collect();
+            return Err(invalid(
+                "stop_jobs",
+                format!(
+                    "the bot is quarantined, but these jobs could not be stopped: {}",
+                    names.join(", ")
+                ),
+            ));
+        }
+        Ok(())
     }
 
     async fn audit_quarantine(
@@ -311,6 +332,76 @@ pub(crate) mod tests {
         fn install(&self, _job: &Job, _runner_path: &Path) -> anyhow::Result<()> {
             Ok(())
         }
+        fn uninstall(&self, _job_id: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Records every uninstall; fails it for the job ids in `fail`.
+    #[derive(Default)]
+    struct RecordingInstaller {
+        fail: Vec<String>,
+        uninstalled: std::sync::Mutex<Vec<String>>,
+    }
+    impl JobInstaller for RecordingInstaller {
+        fn install(&self, _job: &Job, _runner_path: &Path) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn uninstall(&self, job_id: &str) -> anyhow::Result<()> {
+            if self.fail.iter().any(|f| f == job_id) {
+                anyhow::bail!("unit is busy");
+            }
+            self.uninstalled.lock().unwrap().push(job_id.to_string());
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_jobs_uninstalls_units_and_disables_rows() {
+        let f = Fixture::new().await;
+        let r = &f.repo;
+        let a = bot_job(&f, "a", "0 9 * * *", 600).await;
+        let b = bot_job(&f, "b", "0 21 * * *", 600).await;
+        let installer = RecordingInstaller::default();
+        r.quarantine(&f.dirs, &f.bot.id, "owner looked", true, &installer)
+            .await
+            .unwrap();
+        let mut got = installer.uninstalled.lock().unwrap().clone();
+        got.sort();
+        let mut want = vec![a.id.clone(), b.id.clone()];
+        want.sort();
+        assert_eq!(got, want);
+        assert!(!r.get_job(&a.id).await.unwrap().enabled);
+        assert!(!r.get_job(&b.id).await.unwrap().enabled);
+    }
+
+    #[tokio::test]
+    async fn stop_jobs_uninstall_failure_is_named_and_the_rest_goes_through() {
+        let f = Fixture::new().await;
+        let r = &f.repo;
+        let a = bot_job(&f, "a", "0 9 * * *", 600).await;
+        let b = bot_job(&f, "b", "0 21 * * *", 600).await;
+        let installer = RecordingInstaller {
+            fail: vec![a.id.clone()],
+            ..Default::default()
+        };
+        let err = r
+            .quarantine(&f.dirs, &f.bot.id, "owner looked", true, &installer)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(&a.id) && err.contains("unit is busy"), "{err}");
+        assert!(r.get_kronbot(&f.bot.id).await.unwrap().quarantined_at.is_some());
+        assert_eq!(*installer.uninstalled.lock().unwrap(), vec![b.id.clone()]);
+        assert!(!r.get_job(&b.id).await.unwrap().enabled);
+        // Its unit still fires, so the row says so.
+        assert!(r.get_job(&a.id).await.unwrap().enabled);
+        let (detail,): (String,) =
+            sqlx::query_as("SELECT detail FROM audit_log WHERE action='kronbot_quarantined'")
+                .fetch_one(&r.pool)
+                .await
+                .unwrap();
+        assert!(detail.contains(&a.id) && detail.contains("unit is busy"), "{detail}");
     }
 
     pub(crate) async fn bot_job(f: &Fixture, name: &str, cron: &str, timeout: i64) -> Job {

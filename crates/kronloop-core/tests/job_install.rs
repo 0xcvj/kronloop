@@ -11,6 +11,9 @@ impl JobInstaller for FailingDriver {
     fn install(&self, _job: &kronloop_core::job::Job, _runner_path: &Path) -> anyhow::Result<()> {
         anyhow::bail!("simulated install failure")
     }
+    fn uninstall(&self, _job_id: &str) -> anyhow::Result<()> {
+        anyhow::bail!("simulated uninstall failure")
+    }
 }
 
 #[tokio::test]

@@ -11,6 +11,8 @@ use std::path::Path;
 /// The Tauri crate bridges the two via the blanket impl in `src-tauri/src/state.rs`.
 pub trait JobInstaller: Send + Sync {
     fn install(&self, job: &Job, runner_path: &Path) -> anyhow::Result<()>;
+    /// Removes the job's scheduler unit (mirrors `SchedulerDriver::uninstall`).
+    fn uninstall(&self, job_id: &str) -> anyhow::Result<()>;
 }
 
 /// Create a job row and (if enabled) install the scheduler unit. If the install

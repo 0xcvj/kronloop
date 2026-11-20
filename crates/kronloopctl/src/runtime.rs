@@ -18,6 +18,9 @@ impl<'a> JobInstaller for SchedulerInstaller<'a> {
     ) -> anyhow::Result<()> {
         self.0.install(job, runner_path)
     }
+    fn uninstall(&self, job_id: &str) -> anyhow::Result<()> {
+        self.0.uninstall(job_id)
+    }
 }
 
 pub struct Runtime {
