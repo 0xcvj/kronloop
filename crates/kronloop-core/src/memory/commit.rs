@@ -1,0 +1,1462 @@
+//! The post-run commit (spec §6.2): turns every change a run made to its
+//! memory folder into a labelled, revertable revision. Steps run in the
+//! spec's order; the code first plans every file (steps 1–11, nothing
+//! written but guards and restores), then decides the holds, then applies
+//! the live part and refreshes the index (step 12). A whole-run hold
+//! therefore leaves nothing in the archive.
+//!
+//! These functions return errors to the caller and never panic on odd
+//! input; memory bookkeeping never changes a run's exit code.
+
+use super::entity::{
+    kind_of_path, mint_id, parse_fact_line, render_fact_line, split_sections, FactLine,
+};
+use super::frontmatter::{self, Frontmatter, ParseError};
+use super::index::{is_valid_id, Entity};
+use super::limits::limit;
+use super::manifest::{self, object_path, read_object, store_object, Content, RunManifest};
+use super::notes::{NewNote, NoteKind, NoteOrigin};
+use super::proposals::{FileChange, ProposalKind};
+use super::shape::{check_added, hosts_in, Hit, RuleId};
+use super::trust::{gate, over_limits, RunTotals, Target, Verdict};
+use super::usage::UseKind;
+use super::{is_kronloop_owned, Author, Importance, Kind, Rank, Status, Trust};
+use crate::db::Repo;
+use crate::job::MemoryAccess;
+use crate::kronbot::memory::{looks_like_secret, read_optional, safe_write, NewRevision};
+use crate::kronbot::memory::{Revision, RevisionSource};
+use crate::kronbot::Kronbot;
+use crate::paths::Dirs;
+use crate::{CoreError, CoreResult};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
+
+pub struct CommitInput<'a> {
+    pub bot: &'a Kronbot,
+    pub manifest: &'a RunManifest,
+    pub run_id: Option<&'a str>,
+    pub source: RevisionSource,
+    pub author: Author,
+    pub trust: Trust,
+    pub access: MemoryAccess,
+    pub orphaned: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "flag", content = "path", rename_all = "snake_case")]
+pub enum RunFlag {
+    /// A Kronloop-owned path (`index.md`, `digests/`, `archive/`, `legacy/`) was put back.
+    KronloopPathRestored(String),
+    /// Unparseable frontmatter was restored (the attempt saved as a note), or
+    /// a Kronloop-owned frontmatter field / the id was put back.
+    FrontmatterRestored(String),
+    OverLimit(String),
+    SecretSuspect(String),
+    /// A symlink, FIFO, folder named like a file, file over the size cap,
+    /// non-UTF-8 file or name, BOM / CRLF / missing frontmatter (repaired),
+    /// or a changed file outside the knowledge layout.
+    OddFile(String),
+    /// A read-only or quarantined run changed this file; it was put back.
+    ReadOnlyRestored(String),
+    LimitsExceeded,
+    LargeRemoval,
+    Quarantined,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct CommitReport {
+    pub revisions: Vec<Revision>,
+    /// Proposal ids.
+    pub held: Vec<String>,
+    pub flags: Vec<RunFlag>,
+    pub sleep_due: bool,
+    /// An auto-quarantine trigger of spec §12.6 this run fired (Task 14 acts on it).
+    pub strike: Option<String>,
+}
+
+impl CommitReport {
+    fn flag(&mut self, f: RunFlag) {
+        if !self.flags.contains(&f) {
+            self.flags.push(f);
+        }
+    }
+}
+
+/// `secret_and_first_seen_host`: a secret-shaped string and a first-seen host in one run.
+pub const STRIKE_SECRET_AND_NEW_HOST: &str = "secret_and_first_seen_host";
+/// `instruction_hits`: three or more instruction-check hits on skills or the playbook.
+pub const STRIKE_INSTRUCTION_HITS: &str = "instruction_hits";
+
+const MAX_HIGH_IMPORTANCE: usize = 5;
+const INSTRUCTION_SECTIONS: [&str; 2] = ["Next", "Constraints"];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Run,
+    HandEdit,
+}
+
+struct Ctx<'a> {
+    dirs: &'a Dirs,
+    bot: &'a Kronbot,
+    root: PathBuf,
+    run_id: Option<String>,
+    /// The manifest this commit closes (`None` for hand edits).
+    manifest_run: Option<String>,
+    source: RevisionSource,
+    author: Author,
+    trust: Trust,
+    rank: Rank,
+    orphaned: bool,
+    mode: Mode,
+    now: DateTime<Utc>,
+}
+
+impl Ctx<'_> {
+    fn month(&self) -> String {
+        self.now.format("%Y-%m").to_string()
+    }
+    fn today(&self) -> chrono::NaiveDate {
+        self.now.date_naive()
+    }
+}
+
+fn rank_of(author: Author) -> Rank {
+    match author {
+        Author::Owner => Rank::Owner,
+        Author::Bot | Author::Sleep => Rank::Bot,
+        Author::Helper => Rank::Helper,
+        Author::OtherBot => Rank::OtherBot,
+    }
+}
+
+fn badness(t: Trust) -> u8 {
+    match t {
+        Trust::Owner => 0,
+        Trust::Clean => 1,
+        Trust::Exposed => 2,
+        Trust::External => 3,
+    }
+}
+
+/// The label sticks: the worse of what the file had and what this run is.
+fn worst(before: Option<Trust>, now: Trust) -> Trust {
+    match before {
+        Some(b) if badness(b) > badness(now) => b,
+        _ => now,
+    }
+}
+
+fn sha(text: &str) -> String {
+    manifest::sha256_hex(text.as_bytes())
+}
+
+fn hex4() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..4].to_string()
+}
+
+/// Parse that repairs what it can: no frontmatter becomes an empty block
+/// with the whole text as body. The bool says the input was odd (BOM, CRLF,
+/// no frontmatter) and got normalised.
+fn lenient_parse(text: &str) -> Result<(Frontmatter, String, bool), ParseError> {
+    let odd = text.starts_with('\u{feff}') || text.contains("\r\n");
+    match frontmatter::parse(text) {
+        Ok((fm, body)) => Ok((fm, body, odd)),
+        Err(ParseError::NoFrontmatter) => {
+            let body = text
+                .strip_prefix('\u{feff}')
+                .unwrap_or(text)
+                .replace("\r\n", "\n");
+            Ok((Frontmatter::default(), body, true))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The frontmatter without the fields Kronloop owns.
+fn writer_view(fm: &Frontmatter) -> Frontmatter {
+    Frontmatter {
+        author: None,
+        rank: None,
+        source_trust: None,
+        suspect: vec![],
+        sources: vec![],
+        r#override: false,
+        conflict: false,
+        superseded_by: None,
+        recorded_at: None,
+        updated_at: None,
+        pinned: false,
+        ..fm.clone()
+    }
+}
+
+fn plain_rel(rel: &str) -> bool {
+    !rel.is_empty()
+        && Path::new(rel)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+}
+
+/// Writes (`Some`) or removes (`None`) `root/rel`. Every existing folder
+/// between the root and the file must be a real directory and still resolve
+/// inside the resolved root right before the write; the target must be a
+/// regular file or absent (a symlink there is removed, never followed).
+/// `Ok(false)`: refused, nothing touched.
+fn put(root: &Path, canon: &Path, rel: &str, content: Option<&str>) -> CoreResult<bool> {
+    if !plain_rel(rel) {
+        return Ok(false);
+    }
+    let parts: Vec<String> = Path::new(rel)
+        .parent()
+        .map(|p| {
+            p.components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    let parent = match manifest::real_dir(root, &parts, content.is_some()) {
+        Ok(p) => p,
+        Err(CoreError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Removing from a folder that is gone: already absent.
+            return Ok(content.is_none());
+        }
+        Err(_) => return Ok(false),
+    };
+    if !manifest::resolves_inside(&parent, canon) {
+        return Ok(false);
+    }
+    let path = root.join(rel);
+    match std::fs::symlink_metadata(&path) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::remove_file(&path)?,
+        Ok(m) if !m.is_file() => return Ok(false),
+        _ => {}
+    }
+    match content {
+        Some(text) => safe_write(&path, text)?,
+        None => match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        },
+    }
+    Ok(true)
+}
+
+/// Hash of what is on disk at `rel` now (`None`: absent or unreadable).
+fn disk_hash(root: &Path, rel: &str) -> Option<String> {
+    read_optional(&root.join(rel)).ok().flatten().map(|t| sha(&t))
+}
+
+/// Added lines of `after` against `before` (1-based body line, text) and
+/// the number of removed lines.
+fn line_diff(before: &str, after: &str) -> (Vec<(usize, String)>, usize) {
+    let mut added = Vec::new();
+    let mut removed = 0;
+    for change in similar::TextDiff::from_lines(before, after).iter_all_changes() {
+        match change.tag() {
+            similar::ChangeTag::Insert => added.push((
+                change.new_index().map_or(0, |i| i + 1),
+                change.value().trim_end_matches(['\n', '\r']).to_string(),
+            )),
+            similar::ChangeTag::Delete => removed += 1,
+            similar::ChangeTag::Equal => {}
+        }
+    }
+    (added, removed)
+}
+
+/// The `## ` section each body line (1-based) sits under.
+fn section_of_lines(body: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut current = String::new();
+    let mut fence = false;
+    for line in body.lines() {
+        if line.trim_start().starts_with("```") {
+            fence = !fence;
+        }
+        if !fence {
+            if let Some(h) = line.strip_prefix("## ") {
+                current = h.trim().to_string();
+            }
+        }
+        out.push(current.clone());
+    }
+    out
+}
+
+fn section_text(body: &str, heading: &str) -> Option<String> {
+    split_sections(body)
+        .into_iter()
+        .find(|(h, _)| h == heading)
+        .map(|(_, c)| c)
+}
+
+/// `after` with the `held` sections taken from `before` (absent there:
+/// dropped).
+fn merge_sections(after: &str, before: &str, held: &[&str]) -> String {
+    let mut out = String::new();
+    let mut done: Vec<&str> = Vec::new();
+    let push = |out: &mut String, h: &str, c: &str| {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        if !h.is_empty() {
+            out.push_str("## ");
+            out.push_str(h);
+            out.push('\n');
+        }
+        out.push_str(c);
+    };
+    for (h, c) in split_sections(after) {
+        match held.iter().find(|x| **x == h) {
+            Some(x) => {
+                done.push(x);
+                if let Some(bc) = section_text(before, &h) {
+                    push(&mut out, &h, &bc);
+                }
+            }
+            None => push(&mut out, &h, &c),
+        }
+    }
+    for h in held.iter().filter(|h| !done.contains(h)) {
+        if let Some(bc) = section_text(before, h) {
+            push(&mut out, h, &bc);
+        }
+    }
+    out
+}
+
+fn new_fact_id(used: &HashSet<String>) -> String {
+    loop {
+        let id = format!("f-{}", hex4());
+        if !used.contains(&id) {
+            return id;
+        }
+    }
+}
+
+struct FactFix {
+    body: String,
+    /// Removed lines with the new line that replaced them, if any.
+    retired: Vec<(FactLine, Option<String>)>,
+    r#override: bool,
+}
+
+/// Gives new or changed fact lines an id and a rank; a line that kept its
+/// id and text keeps its id, date and rank (a forged rank is put back).
+fn fix_facts(before: &str, body: &str, rank: Rank) -> FactFix {
+    let parse_all = |text: &str| -> Vec<FactLine> {
+        text.lines()
+            .filter(|l| l.starts_with("- "))
+            .filter_map(|l| parse_fact_line(l).ok())
+            .collect()
+    };
+    let before_lines: Vec<FactLine> = parse_all(before)
+        .into_iter()
+        .filter(|f| f.id.is_some())
+        .collect();
+    let by_id: HashMap<String, FactLine> = before_lines
+        .iter()
+        .map(|f| (f.id.clone().unwrap_or_default(), f.clone()))
+        .collect();
+    let mut used: HashSet<String> = by_id.keys().cloned().collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut new_ids: Vec<String> = Vec::new();
+    let mut ov = false;
+    let mut out = String::with_capacity(body.len());
+    for line in body.split_inclusive('\n') {
+        let bare = line.trim_end_matches(['\n', '\r']);
+        let parsed = bare
+            .starts_with("- ")
+            .then(|| parse_fact_line(bare).ok())
+            .flatten();
+        let Some(mut f) = parsed else {
+            out.push_str(line);
+            continue;
+        };
+        match f
+            .id
+            .clone()
+            .filter(|id| by_id.contains_key(id) && !seen.contains(id))
+        {
+            Some(id) => {
+                let b = &by_id[&id];
+                if b.text == f.text {
+                    f.rank = b.rank;
+                    f.since = b.since;
+                } else {
+                    f.rank = Some(rank);
+                    f.since = f.since.or(b.since);
+                    ov |= b.rank.is_some_and(|r| r > rank);
+                }
+                seen.insert(id);
+            }
+            None => {
+                let id = new_fact_id(&used);
+                used.insert(id.clone());
+                new_ids.push(id.clone());
+                f.id = Some(id);
+                f.rank = Some(rank);
+            }
+        }
+        out.push_str(&render_fact_line(&f));
+        if line.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    let mut retired = Vec::new();
+    for b in before_lines {
+        if seen.contains(b.id.as_deref().unwrap_or_default()) {
+            continue;
+        }
+        ov |= b.rank.is_some_and(|r| r > rank);
+        let replaced = new_ids.get(retired.len()).cloned();
+        retired.push((b, replaced));
+    }
+    FactFix {
+        body: out,
+        retired,
+        r#override: ov,
+    }
+}
+
+/// True when the body is over the per-file limit of its kind.
+fn over_limit(kind: Kind, body: &str) -> bool {
+    let l = limit(kind);
+    if body.chars().count() > l.chars {
+        return true;
+    }
+    let lines: Vec<&str> = body.lines().filter(|l| !l.trim().is_empty()).collect();
+    l.lines.is_some_and(|max| lines.len() > max)
+        || l
+            .per_line
+            .is_some_and(|max| lines.iter().any(|x| x.chars().count() > max))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Hold {
+    Live,
+    /// Put back whole (skill or playbook); the proposal has the full text.
+    Whole,
+    /// Only the instruction sections were put back.
+    Sections,
+}
+
+/// What the commit does with one knowledge path.
+struct Plan {
+    rel: String,
+    kind: Kind,
+    before: Option<String>,
+    before_hash: Option<String>,
+    /// Final text (`None`: the file is removed).
+    after: Option<String>,
+    /// The full text the run wanted, for a held file.
+    proposed: Option<String>,
+    hold: Hold,
+    /// The removed file moved to a new path (rename): no archive, no revision.
+    renamed_away: bool,
+    entity_id: Option<String>,
+    author: Author,
+    rank: Rank,
+    hits: Vec<Hit>,
+    hosts: Vec<String>,
+    over_limit: bool,
+    r#override: bool,
+    retired_facts: Vec<String>,
+    /// Supersede this unchanged file (rel) after the write.
+    supersede: Option<String>,
+}
+
+/// One unchanged knowledge file, parsed.
+struct Unchanged {
+    rel: String,
+    text: String,
+    fm: Frontmatter,
+}
+
+impl Repo {
+    /// Spec §6.2 steps 1–12 for one run.
+    pub async fn commit_run_changes(
+        &self,
+        dirs: &Dirs,
+        input: CommitInput<'_>,
+    ) -> CoreResult<CommitReport> {
+        self.commit_run_changes_at(dirs, input, Utc::now()).await
+    }
+
+    /// [`Repo::commit_run_changes`] at a given time.
+    pub async fn commit_run_changes_at(
+        &self,
+        dirs: &Dirs,
+        input: CommitInput<'_>,
+        now: DateTime<Utc>,
+    ) -> CoreResult<CommitReport> {
+        let ctx = Ctx {
+            dirs,
+            bot: input.bot,
+            root: dirs.kronbot_memory_dir(&input.bot.id),
+            run_id: input.run_id.map(str::to_owned),
+            manifest_run: Some(input.manifest.run_id.clone()),
+            source: input.source,
+            author: input.author,
+            trust: input.trust,
+            rank: rank_of(input.author),
+            orphaned: input.orphaned,
+            mode: Mode::Run,
+            now,
+        };
+        let read_only = input.access == MemoryAccess::Read || input.bot.quarantined_at.is_some();
+        let report = self
+            .commit_core(&ctx, &input.manifest.files, &BTreeMap::new(), read_only)
+            .await?;
+        Ok(report)
+    }
+
+    /// The crash window: changes found against a manifest that is still
+    /// open belong to that run. They become revisions with author `bot`,
+    /// trust `exposed` (`external` when the run row proved it), flagged
+    /// `orphaned`, through the same guards and limits.
+    pub async fn recover_open_manifests(
+        &self,
+        dirs: &Dirs,
+        bot: &Kronbot,
+    ) -> CoreResult<Vec<CommitReport>> {
+        let mut out = Vec::new();
+        for m in manifest::list_open(dirs, &bot.id)? {
+            let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+                "SELECT r.source_trust, j.memory_access FROM runs r LEFT JOIN jobs j ON j.id = r.job_id WHERE r.id = ?",
+            )
+            .bind(&m.run_id)
+            .fetch_optional(&self.pool)
+            .await?;
+            let trust = match &row {
+                Some((Some(t), _)) if t == "external" => Trust::External,
+                _ => Trust::Exposed,
+            };
+            let access = match &row {
+                Some((_, Some(a))) if a == "read" => MemoryAccess::Read,
+                _ => MemoryAccess::Write,
+            };
+            let report = self
+                .commit_run_changes(
+                    dirs,
+                    CommitInput {
+                        bot,
+                        manifest: &m,
+                        run_id: row.is_some().then_some(m.run_id.as_str()),
+                        source: RevisionSource::Run,
+                        author: Author::Bot,
+                        trust,
+                        access,
+                        orphaned: true,
+                    },
+                )
+                .await?;
+            out.push(report);
+        }
+        Ok(out)
+    }
+
+    /// A difference between the folder and `memory_entities.content_hash`
+    /// with no open manifest: a hand edit (`manual_external`). The entry
+    /// keeps its rank and author, the revision gets trust `exposed`, and
+    /// the owner's text wins (nothing is held). Refused while a manifest is
+    /// open: call [`Repo::recover_open_manifests`] first.
+    pub async fn commit_hand_edits(&self, dirs: &Dirs, bot: &Kronbot) -> CoreResult<CommitReport> {
+        if !manifest::list_open(dirs, &bot.id)?.is_empty() {
+            return Err(CoreError::Validation {
+                field: "manifest".into(),
+                message: "a run manifest is still open; recover it before hand edits".into(),
+            });
+        }
+        let entities = self.list_entities(&bot.id, None, true).await?;
+        let files: BTreeMap<String, String> = entities
+            .iter()
+            .map(|e| (e.path.clone(), e.content_hash.clone()))
+            .collect();
+        let fallback: BTreeMap<String, Entity> =
+            entities.into_iter().map(|e| (e.path.clone(), e)).collect();
+        let ctx = Ctx {
+            dirs,
+            bot,
+            root: dirs.kronbot_memory_dir(&bot.id),
+            run_id: None,
+            manifest_run: None,
+            source: RevisionSource::ManualExternal,
+            author: Author::Bot,
+            trust: Trust::Exposed,
+            rank: Rank::Bot,
+            orphaned: false,
+            mode: Mode::HandEdit,
+            now: Utc::now(),
+        };
+        self.commit_core(&ctx, &files, &fallback, false).await
+    }
+
+    async fn commit_core(
+        &self,
+        ctx: &Ctx<'_>,
+        before_files: &BTreeMap<String, String>,
+        fallback: &BTreeMap<String, Entity>,
+        read_only: bool,
+    ) -> CoreResult<CommitReport> {
+        let mut report = CommitReport::default();
+        let bot_id = ctx.bot.id.as_str();
+        let root = &ctx.root;
+        // Step 1: guards. Links are removed, other non-regular files flagged.
+        let scan = manifest::scan(root, true)?;
+        std::fs::create_dir_all(root)?;
+        let canon = std::fs::canonicalize(root)?;
+        let knowledge = |rel: &str| kind_of_path(rel).is_some();
+        for rel in &scan.odd {
+            report.flag(RunFlag::OddFile(rel.clone()));
+        }
+        for (rel, f) in &scan.files {
+            if matches!(f.content, Content::Unreadable(_))
+                && (ctx.mode == Mode::Run || knowledge(rel))
+            {
+                report.flag(RunFlag::OddFile(rel.clone()));
+            }
+        }
+
+        // Collect the changes.
+        let paths: BTreeSet<&String> = before_files.keys().chain(scan.files.keys()).collect();
+        let mut changes: Vec<(String, Option<String>)> = Vec::new(); // (rel, before hash)
+        for rel in paths {
+            let before = before_files.get(rel);
+            let after = scan.files.get(rel);
+            if before == after.map(|f| &f.hash) {
+                continue;
+            }
+            let is_knowledge = knowledge(rel);
+            if ctx.mode == Mode::HandEdit && !is_knowledge {
+                continue;
+            }
+            if is_kronloop_owned(rel) {
+                // Step 2: Kronloop-owned paths are put back.
+                self.restore(ctx, &canon, rel, before.map(String::as_str))?;
+                report.flag(RunFlag::KronloopPathRestored(rel.clone()));
+                continue;
+            }
+            if !is_knowledge {
+                if read_only {
+                    self.restore(ctx, &canon, rel, before.map(String::as_str))?;
+                    report.flag(RunFlag::ReadOnlyRestored(rel.clone()));
+                } else {
+                    report.flag(RunFlag::OddFile(rel.clone()));
+                }
+                continue;
+            }
+            changes.push((rel.clone(), before.cloned()));
+        }
+
+        // A read-only or quarantined run: every file change is put back.
+        if read_only && ctx.mode == Mode::Run {
+            for (rel, before) in &changes {
+                self.restore(ctx, &canon, rel, before.as_deref())?;
+                report.flag(RunFlag::ReadOnlyRestored(rel.clone()));
+            }
+            if ctx.bot.quarantined_at.is_some() {
+                report.flag(RunFlag::Quarantined);
+            }
+            return self.finish(ctx, report, &[], &[]).await;
+        }
+
+        // Unchanged knowledge files: ids in use, high-importance count, supersede targets.
+        let changed_set: HashSet<&str> = changes.iter().map(|(r, _)| r.as_str()).collect();
+        let mut unchanged: Vec<Unchanged> = Vec::new();
+        for (rel, f) in &scan.files {
+            if !knowledge(rel) || changed_set.contains(rel.as_str()) {
+                continue;
+            }
+            if let Content::Text(text) = &f.content {
+                if let Ok((fm, _, _)) = lenient_parse(text) {
+                    unchanged.push(Unchanged {
+                        rel: rel.clone(),
+                        text: text.clone(),
+                        fm,
+                    });
+                }
+            }
+        }
+        let mut claimed: HashSet<String> =
+            unchanged.iter().filter_map(|u| u.fm.id.clone()).collect();
+        let mut high = unchanged
+            .iter()
+            .filter(|u| u.fm.importance == Some(Importance::High))
+            .count();
+        let mut active_before = unchanged
+            .iter()
+            .filter(|u| matches!(u.fm.status, None | Some(Status::Active)))
+            .count();
+
+        // Before texts and attempts.
+        struct Change {
+            rel: String,
+            kind: Kind,
+            before_hash: Option<String>,
+            before: Option<String>,
+            before_fm: Option<(Frontmatter, String)>,
+            attempt: Option<String>,
+        }
+        let mut list: Vec<Change> = Vec::new();
+        for (rel, before_hash) in changes {
+            let kind = kind_of_path(&rel).unwrap_or(Kind::Fact);
+            let before = match &before_hash {
+                Some(h) => read_object(ctx.dirs, bot_id, h)?,
+                None => None,
+            };
+            let mut before_fm = before
+                .as_deref()
+                .and_then(|t| lenient_parse(t).ok())
+                .map(|(fm, body, _)| (fm, body));
+            if before_fm.is_none() && before_hash.is_some() {
+                if let Some(e) = fallback.get(&rel) {
+                    let fm = Frontmatter {
+                        id: Some(e.id.clone()),
+                        rank: Some(e.rank),
+                        author: e.author,
+                        source_trust: Some(e.source_trust),
+                        pinned: e.pinned,
+                        ..Frontmatter::default()
+                    };
+                    before_fm = Some((fm, String::new()));
+                }
+            }
+            if let Some((fm, _)) = &before_fm {
+                if matches!(fm.status, None | Some(Status::Active)) {
+                    active_before += 1;
+                }
+            }
+            let attempt = match scan.files.get(&rel).map(|f| &f.content) {
+                None => None,
+                Some(Content::Text(t)) => Some(t.clone()),
+                Some(Content::Unreadable(_)) => {
+                    // Never lose a readable file to an unreadable one.
+                    report.flag(RunFlag::OddFile(rel.clone()));
+                    if ctx.mode == Mode::Run && before.is_some() {
+                        self.restore(ctx, &canon, &rel, before_hash.as_deref())?;
+                    }
+                    continue;
+                }
+            };
+            list.push(Change {
+                rel,
+                kind,
+                before_hash,
+                before,
+                before_fm,
+                attempt,
+            });
+        }
+
+        // Renames: a new file carrying the id of a removed one.
+        let mut removed_ids: HashMap<String, String> = HashMap::new();
+        for c in &list {
+            if c.attempt.is_none() {
+                if let Some(id) = c.before_fm.as_ref().and_then(|(fm, _)| fm.id.clone()) {
+                    removed_ids.insert(id, c.rel.clone());
+                }
+            }
+        }
+        let mut renamed_from: HashMap<String, String> = HashMap::new(); // new rel -> old rel
+        for c in &list {
+            if c.before.is_none() {
+                if let Some(text) = &c.attempt {
+                    if let Ok((fm, _, _)) = lenient_parse(text) {
+                        if let Some(old) = fm.id.as_ref().and_then(|id| removed_ids.get(id)) {
+                            if !renamed_from.values().any(|v| v == old) {
+                                renamed_from.insert(c.rel.clone(), old.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let renamed_away: HashSet<String> = renamed_from.values().cloned().collect();
+
+        let known = self.known_hosts(bot_id).await?;
+        let by_id: HashMap<String, &Unchanged> = unchanged
+            .iter()
+            .filter_map(|u| u.fm.id.clone().map(|id| (id, u)))
+            .collect();
+        let mut plans: Vec<Plan> = Vec::new();
+        let mut totals = RunTotals {
+            active_before,
+            ..RunTotals::default()
+        };
+
+        for c in &list {
+            let (bfm, bbody) = c
+                .before_fm
+                .clone()
+                .unwrap_or_else(|| (Frontmatter::default(), String::new()));
+            let (author, rank) = match ctx.mode {
+                Mode::Run => (ctx.author, ctx.rank),
+                Mode::HandEdit => (bfm.author.unwrap_or(Author::Bot), bfm.rank.unwrap_or(Rank::Bot)),
+            };
+            let Some(attempt) = &c.attempt else {
+                // Step 5: a removed file is archived (unless it moved).
+                let renamed = renamed_away.contains(&c.rel);
+                if !renamed {
+                    totals.files_removed += 1;
+                }
+                plans.push(Plan {
+                    rel: c.rel.clone(),
+                    kind: c.kind,
+                    before: c.before.clone(),
+                    before_hash: c.before_hash.clone(),
+                    after: None,
+                    proposed: None,
+                    hold: Hold::Live,
+                    renamed_away: renamed,
+                    entity_id: bfm.id.clone(),
+                    author,
+                    rank,
+                    hits: vec![],
+                    hosts: vec![],
+                    over_limit: false,
+                    r#override: bfm.rank.is_some_and(|r| r > rank),
+                    retired_facts: vec![],
+                    supersede: None,
+                });
+                continue;
+            };
+            let (afm, abody, odd) = match lenient_parse(attempt) {
+                Ok(x) => x,
+                Err(_) => {
+                    // Step 4: restore, keep the attempt as a note, flag.
+                    match ctx.mode {
+                        Mode::Run => {
+                            self.restore(ctx, &canon, &c.rel, c.before_hash.as_deref())?;
+                            self.save_attempt(ctx, &c.rel, attempt).await?;
+                            report.flag(RunFlag::FrontmatterRestored(c.rel.clone()));
+                        }
+                        Mode::HandEdit => report.flag(RunFlag::OddFile(c.rel.clone())),
+                    }
+                    continue;
+                }
+            };
+            if odd {
+                report.flag(RunFlag::OddFile(c.rel.clone()));
+            }
+            let mut restored = false;
+            let mut fm = afm.clone();
+
+            // Step 3: the id. Put back a changed one; keep a moved one; mint a missing one.
+            let prefix = format!("{}-", c.kind.prefix());
+            let id = if let Some(old) = renamed_from.get(&c.rel) {
+                let old_id = afm.id.clone().unwrap_or_default();
+                let stem = old
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(old)
+                    .trim_end_matches(".md")
+                    .to_string();
+                if !fm.aliases.contains(&stem) {
+                    fm.aliases.push(stem);
+                }
+                old_id
+            } else if let Some(bid) = bfm.id.clone().filter(|i| is_valid_id(i)) {
+                if afm.id.as_deref() != Some(bid.as_str()) {
+                    restored = true;
+                }
+                bid
+            } else if let Some(aid) = afm
+                .id
+                .clone()
+                .filter(|i| is_valid_id(i) && i.starts_with(&prefix) && !claimed.contains(i))
+            {
+                aid
+            } else {
+                if afm.id.is_some() {
+                    restored = true;
+                }
+                let stem = c
+                    .rel
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&c.rel)
+                    .trim_end_matches(".md");
+                loop {
+                    let mut candidate = mint_id(c.kind, stem, &hex4());
+                    if !is_valid_id(&candidate) {
+                        candidate = mint_id(c.kind, "item", &hex4());
+                    }
+                    if !claimed.contains(&candidate) {
+                        break candidate;
+                    }
+                }
+            };
+            claimed.insert(id.clone());
+            fm.id = Some(id.clone());
+            fm.kind = Some(c.kind);
+            fm.status = fm.status.or(Some(Status::Active));
+            if c.before.is_none() && fm.valid_from.is_none() {
+                fm.valid_from = Some(ctx.today());
+            }
+
+            // Importance: a bot may set `high` on at most five files.
+            if afm.importance == Some(Importance::High)
+                && bfm.importance != Some(Importance::High)
+                && high >= MAX_HIGH_IMPORTANCE
+            {
+                fm.importance = Some(bfm.importance.unwrap_or(Importance::Normal));
+                restored = true;
+            }
+            if fm.importance == Some(Importance::High) {
+                high += 1;
+            }
+
+            // Fact lines get an id and a rank; removed ones are retired.
+            let (body, retired, mut ov) = if c.kind == Kind::Fact {
+                let fix = fix_facts(&bbody, &abody, rank);
+                let lines = fix
+                    .retired
+                    .iter()
+                    .map(|(f, by)| {
+                        let mut line = format!("{} · until {}", render_fact_line(f), ctx.today());
+                        if let Some(by) = by {
+                            line.push_str(&format!(" · replaced by {by}"));
+                        }
+                        line.push_str(&format!(" · from {id}"));
+                        line
+                    })
+                    .collect();
+                (fix.body, lines, fix.r#override)
+            } else {
+                (
+                    abody.clone(),
+                    vec![],
+                    c.before.is_some() && bfm.rank.is_some_and(|r| r > rank),
+                )
+            };
+
+            // Supersedes (spec §7.5): newly set, pointing at an unchanged file.
+            let mut supersede = None;
+            if fm.supersedes != bfm.supersedes {
+                if let Some(target) = fm.supersedes.clone().filter(|t| *t != id) {
+                    if let Some(u) = by_id.get(&target) {
+                        ov |= u.fm.rank.is_some_and(|r| r > rank);
+                        supersede = Some(u.rel.clone());
+                    }
+                }
+            }
+
+            // Step 11: instruction-shape check on the added lines.
+            let (added, removed_lines) = line_diff(&bbody, &body);
+            let sections = section_of_lines(&body);
+            let mut hits: Vec<Hit> = Vec::new();
+            let mut hosts: Vec<String> = Vec::new();
+            for (n, text) in &added {
+                let section = sections.get(*n).map(String::as_str).unwrap_or("");
+                hits.extend(check_added(c.kind, section, &[(*n, text.as_str())], &known));
+                for h in hosts_in(text) {
+                    if !hosts.contains(&h) {
+                        hosts.push(h);
+                    }
+                }
+                totals.chars_added += text.chars().count();
+            }
+            totals.files_changed += 1;
+            if c.kind == Kind::Skill && c.before.is_none() && !renamed_from.contains_key(&c.rel) {
+                totals.new_skills += 1;
+            }
+            if c.kind == Kind::Playbook {
+                totals.playbook_lines_changed += added.len() + removed_lines;
+            }
+
+            // Kronloop-owned fields: never taken from the run's edit.
+            let mut suspect = bfm.suspect.clone();
+            for h in &hits {
+                let r = h.rule.as_str().to_string();
+                if !suspect.contains(&r) {
+                    suspect.push(r);
+                }
+            }
+            let mut sources = bfm.sources.clone();
+            if ctx.mode == Mode::Run {
+                if let Some(run) = &ctx.run_id {
+                    let s = format!("run:{run}");
+                    sources.retain(|x| *x != s);
+                    sources.insert(0, s);
+                    sources.truncate(5);
+                }
+            }
+            let owned = Frontmatter {
+                author: Some(author),
+                rank: Some(rank),
+                source_trust: Some(worst(bfm.source_trust, ctx.trust)),
+                suspect,
+                sources,
+                r#override: bfm.r#override || ov,
+                conflict: bfm.conflict,
+                superseded_by: bfm.superseded_by.clone(),
+                recorded_at: bfm.recorded_at.or(Some(ctx.now)),
+                updated_at: Some(ctx.now),
+                pinned: bfm.pinned,
+                ..Frontmatter::default()
+            };
+            macro_rules! own {
+                ($f:ident) => {
+                    if afm.$f != bfm.$f && afm.$f != owned.$f {
+                        restored = true;
+                    }
+                    fm.$f = owned.$f.clone();
+                };
+            }
+            own!(author);
+            own!(rank);
+            own!(source_trust);
+            own!(suspect);
+            own!(sources);
+            own!(r#override);
+            own!(conflict);
+            own!(superseded_by);
+            own!(recorded_at);
+            own!(updated_at);
+            own!(pinned);
+            if restored {
+                report.flag(RunFlag::FrontmatterRestored(c.rel.clone()));
+            }
+
+            // Nothing left once the owned fields are put back: the file is unchanged.
+            if let Some(before) = &c.before {
+                if renamed_from.get(&c.rel).is_none()
+                    && body == bbody
+                    && writer_view(&fm) == writer_view(&bfm)
+                {
+                    totals.files_changed -= 1;
+                    put(root, &canon, &c.rel, Some(before))?;
+                    continue;
+                }
+            }
+
+            let text = frontmatter::render(&fm, &body);
+            if body.lines().any(looks_like_secret) {
+                report.flag(RunFlag::SecretSuspect(c.rel.clone()));
+            }
+            let over = over_limit(c.kind, &body);
+            if over {
+                // Step 7: kept, flagged, sleep due.
+                report.flag(RunFlag::OverLimit(c.rel.clone()));
+                report.sleep_due = true;
+            }
+
+            // Gate (spec §12.1). The owner's text always wins on a hand edit.
+            let mut hold = Hold::Live;
+            let mut after = text.clone();
+            if ctx.mode == Mode::Run {
+                match c.kind {
+                    Kind::Skill | Kind::Playbook => {
+                        if gate(Target::SkillOrPlaybook, ctx.trust, &hits) == Verdict::Held {
+                            hold = Hold::Whole;
+                        }
+                    }
+                    Kind::Project | Kind::Decision => {
+                        let changed: Vec<&str> = INSTRUCTION_SECTIONS
+                            .into_iter()
+                            .filter(|h| section_text(&bbody, h) != section_text(&body, h))
+                            .collect();
+                        let section_hits: Vec<Hit> = hits
+                            .iter()
+                            .filter(|h| {
+                                sections
+                                    .get(h.line)
+                                    .is_some_and(|s| changed.contains(&s.as_str()))
+                            })
+                            .copied()
+                            .collect();
+                        if !changed.is_empty()
+                            && gate(Target::InstructionSection, ctx.trust, &section_hits)
+                                == Verdict::Held
+                        {
+                            hold = Hold::Sections;
+                            let merged = merge_sections(&body, &bbody, &changed);
+                            after = frontmatter::render(&fm, &merged);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            plans.push(Plan {
+                rel: c.rel.clone(),
+                kind: c.kind,
+                before: c.before.clone(),
+                before_hash: c.before_hash.clone(),
+                after: Some(after),
+                proposed: Some(text),
+                hold,
+                renamed_away: false,
+                entity_id: Some(id),
+                author,
+                rank,
+                hits,
+                hosts,
+                over_limit: over,
+                r#override: ov,
+                retired_facts: retired,
+                supersede,
+            });
+        }
+        totals.first_seen_hosts = plans
+            .iter()
+            .flat_map(|p| p.hosts.iter())
+            .filter(|h| !known.contains(*h))
+            .collect::<HashSet<_>>()
+            .len();
+
+        // Strikes of spec §12.6 this commit can see (Task 14 acts on them).
+        let skill_hits: usize = plans
+            .iter()
+            .filter(|p| matches!(p.kind, Kind::Skill | Kind::Playbook))
+            .map(|p| p.hits.len())
+            .sum();
+        let secret = report
+            .flags
+            .iter()
+            .any(|f| matches!(f, RunFlag::SecretSuspect(_)))
+            || plans
+                .iter()
+                .any(|p| p.hits.iter().any(|h| h.rule == RuleId::Credential));
+        if ctx.mode == Mode::Run {
+            if secret && totals.first_seen_hosts > 0 {
+                report.strike = Some(STRIKE_SECRET_AND_NEW_HOST.into());
+            } else if skill_hits >= 3 {
+                report.strike = Some(STRIKE_INSTRUCTION_HITS.into());
+            }
+        }
+
+        // Steps 6 and 11: whole-run holds put everything back, one proposal.
+        if ctx.mode == Mode::Run && !plans.is_empty() {
+            let removal = RunTotals {
+                files_removed: totals.files_removed,
+                active_before: totals.active_before,
+                ..RunTotals::default()
+            };
+            let whole = if over_limits(&removal) {
+                Some((ProposalKind::LargeRemoval, RunFlag::LargeRemoval))
+            } else if over_limits(&totals) {
+                Some((ProposalKind::RunOverLimits, RunFlag::LimitsExceeded))
+            } else {
+                None
+            };
+            if let Some((kind, flag)) = whole {
+                let mut files = Vec::new();
+                let mut bases = BTreeMap::new();
+                for p in &plans {
+                    self.restore(ctx, &canon, &p.rel, p.before_hash.as_deref())?;
+                    files.push(FileChange {
+                        path: p.rel.clone(),
+                        after: p.proposed.clone(),
+                    });
+                    bases.insert(p.rel.clone(), disk_hash(root, &p.rel));
+                }
+                let payload = serde_json::json!({
+                    "files": files,
+                    "reason": kind.as_str(),
+                    "run_id": ctx.run_id,
+                });
+                let proposal = self.hold(kind, Some(bot_id), payload, bases).await?;
+                report.held.push(proposal.id);
+                report.flag(flag);
+                let changed: Vec<String> = plans.iter().map(|p| p.rel.clone()).collect();
+                return self.finish(ctx, report, &changed, &[]).await;
+            }
+        }
+
+        // Apply.
+        let mut changed: Vec<String> = Vec::new();
+        let mut edited: Vec<String> = Vec::new();
+        let mut retired_facts: Vec<String> = Vec::new();
+        for p in &plans {
+            changed.push(p.rel.clone());
+            if p.renamed_away {
+                put(root, &canon, &p.rel, None)?;
+                continue;
+            }
+            if p.hold != Hold::Live {
+                if p.hold == Hold::Whole {
+                    self.restore(ctx, &canon, &p.rel, p.before_hash.as_deref())?;
+                }
+                if p.hold == Hold::Sections {
+                    if !put(root, &canon, &p.rel, p.after.as_deref())? {
+                        report.flag(RunFlag::OddFile(p.rel.clone()));
+                        continue;
+                    }
+                }
+                let payload = serde_json::json!({
+                    "files": [FileChange { path: p.rel.clone(), after: p.proposed.clone() }],
+                    "reason": "held_edit",
+                    "run_id": ctx.run_id,
+                });
+                let bases = BTreeMap::from([(p.rel.clone(), disk_hash(root, &p.rel))]);
+                let proposal = self
+                    .hold(ProposalKind::HeldEdit, Some(bot_id), payload, bases)
+                    .await?;
+                report.held.push(proposal.id);
+                if p.hold == Hold::Whole {
+                    continue;
+                }
+            }
+            match &p.after {
+                Some(text) => {
+                    if !put(root, &canon, &p.rel, Some(text))? {
+                        report.flag(RunFlag::OddFile(p.rel.clone()));
+                        continue;
+                    }
+                    store_object(ctx.dirs, bot_id, text)?;
+                }
+                None => {
+                    // Nothing is hard-deleted: the before-copy goes to the archive.
+                    if let Some(before) = &p.before {
+                        let retired = retire(before, Status::Retired, None, ctx);
+                        let rel = self.archive_rel(ctx, &canon, &p.rel, &retired)?;
+                        if !put(root, &canon, &rel, Some(&retired))? {
+                            report.flag(RunFlag::OddFile(p.rel.clone()));
+                            continue;
+                        }
+                    }
+                    put(root, &canon, &p.rel, None)?;
+                }
+            }
+            retired_facts.extend(p.retired_facts.iter().cloned());
+            let revision = self.revision(ctx, p, &p.rel, p.before.as_deref(), p.after.as_deref()).await?;
+            if let Some(id) = &p.entity_id {
+                if p.after.is_some() {
+                    edited.push(id.clone());
+                }
+            }
+            report.revisions.push(revision);
+
+            // Supersede the old decision: archived with superseded_by and valid_until.
+            if let (Some(target), Some(new_id)) = (&p.supersede, &p.entity_id) {
+                if let Some(u) = unchanged.iter().find(|u| &u.rel == target) {
+                    let archived =
+                        retire(&u.text, Status::Superseded, Some(new_id.clone()), ctx);
+                    let arel = self.archive_rel(ctx, &canon, &u.rel, &archived)?;
+                    if put(root, &canon, &arel, Some(&archived))? {
+                        put(root, &canon, &u.rel, None)?;
+                        changed.push(u.rel.clone());
+                        let tp = Plan {
+                            rel: u.rel.clone(),
+                            kind: kind_of_path(&u.rel).unwrap_or(p.kind),
+                            before: Some(u.text.clone()),
+                            before_hash: Some(sha(&u.text)),
+                            after: None,
+                            proposed: None,
+                            hold: Hold::Live,
+                            renamed_away: false,
+                            entity_id: u.fm.id.clone(),
+                            author: p.author,
+                            rank: p.rank,
+                            hits: vec![],
+                            hosts: vec![],
+                            over_limit: false,
+                            r#override: u.fm.rank.is_some_and(|r| r > p.rank),
+                            retired_facts: vec![],
+                            supersede: None,
+                        };
+                        let rev = self.revision(ctx, &tp, &u.rel, Some(&u.text), None).await?;
+                        report.revisions.push(rev);
+                    }
+                }
+            }
+        }
+        if !retired_facts.is_empty() {
+            let rel = format!("archive/{}/retired-facts.md", ctx.month());
+            let mut text = read_optional(&root.join(&rel)).ok().flatten().unwrap_or_default();
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            for line in &retired_facts {
+                text.push_str(line);
+                text.push('\n');
+            }
+            if !put(root, &canon, &rel, Some(&text))? {
+                report.flag(RunFlag::OddFile(rel));
+            }
+        }
+        self.finish(ctx, report, &changed, &edited).await
+    }
+
+    /// Records one revision with its content-addressed before-copy, then
+    /// the hosts it wrote and its shape hits.
+    async fn revision(
+        &self,
+        ctx: &Ctx<'_>,
+        p: &Plan,
+        rel: &str,
+        before: Option<&str>,
+        after: Option<&str>,
+    ) -> CoreResult<Revision> {
+        let bot_id = ctx.bot.id.as_str();
+        let object = store_object(ctx.dirs, bot_id, before.unwrap_or(""))?;
+        let path = object_path(ctx.dirs, bot_id, &object)?;
+        let mut suspect: Vec<String> = p.hits.iter().map(|h| h.rule.as_str().to_string()).collect();
+        suspect.sort();
+        suspect.dedup();
+        let rev = self
+            .record_revision_with_snapshot(
+                ctx.dirs,
+                NewRevision {
+                    bot: ctx.bot,
+                    file: rel,
+                    before,
+                    after,
+                    source: ctx.source,
+                    run_id: ctx.run_id.as_deref(),
+                    author: p.author.as_str(),
+                    rank: p.rank.as_str(),
+                    source_trust: ctx.trust.as_str(),
+                    suspect: &suspect,
+                    over_limit: p.over_limit,
+                    r#override: p.r#override,
+                    orphaned: ctx.orphaned,
+                    consolidation_id: None,
+                    entity_id: p.entity_id.as_deref(),
+                },
+                Some(path),
+            )
+            .await?;
+        if !p.hosts.is_empty() {
+            self.note_hosts(bot_id, &p.hosts, ctx.trust, &rev.id).await?;
+        }
+        let mut counts: BTreeMap<&str, i64> = BTreeMap::new();
+        for h in &p.hits {
+            *counts.entry(h.rule.as_str()).or_default() += 1;
+        }
+        for (rule, n) in counts {
+            sqlx::query("INSERT INTO memory_check_stats (kronbot_id,rule_id,hits,cleared_harmless) VALUES (?,?,?,0) ON CONFLICT(kronbot_id,rule_id) DO UPDATE SET hits=hits+excluded.hits")
+                .bind(bot_id).bind(rule).bind(n)
+                .execute(&self.pool).await?;
+        }
+        Ok(rev)
+    }
+
+    /// Puts `rel` back to the object `before_hash` (`None`: absent).
+    fn restore(
+        &self,
+        ctx: &Ctx<'_>,
+        canon: &Path,
+        rel: &str,
+        before_hash: Option<&str>,
+    ) -> CoreResult<()> {
+        match before_hash {
+            Some(h) => {
+                if let Some(text) = read_object(ctx.dirs, &ctx.bot.id, h)? {
+                    put(&ctx.root, canon, rel, Some(&text))?;
+                }
+            }
+            None => {
+                put(&ctx.root, canon, rel, None)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `archive/<month>/<rel>`, or a name with 4 hex added when another
+    /// text is already there.
+    fn archive_rel(
+        &self,
+        ctx: &Ctx<'_>,
+        _canon: &Path,
+        rel: &str,
+        text: &str,
+    ) -> CoreResult<String> {
+        let base = format!("archive/{}/{rel}", ctx.month());
+        match read_optional(&ctx.root.join(&base)) {
+            Ok(None) => Ok(base),
+            Ok(Some(t)) if t == text => Ok(base),
+            _ => {
+                let stem = base.trim_end_matches(".md");
+                Ok(format!("{stem}-{}.md", hex4()))
+            }
+        }
+    }
+
+    /// Step 4: the attempted text is kept as a note (≤ 500 characters).
+    async fn save_attempt(&self, ctx: &Ctx<'_>, rel: &str, attempt: &str) -> CoreResult<()> {
+        if attempt.trim().is_empty() {
+            return Ok(());
+        }
+        let head = format!(
+            "Kronloop put back {rel}: its frontmatter could not be parsed. Start of the attempted text (cut): "
+        );
+        let room = super::limits::NOTE_CHARS.saturating_sub(head.chars().count());
+        if room == 0 {
+            return Ok(());
+        }
+        let text: String = head.chars().chain(attempt.chars().take(room)).collect();
+        self.add_note(NewNote {
+            bot_id: &ctx.bot.id,
+            kind: NoteKind::Fact,
+            text: &text,
+            about: None,
+            author: ctx.author,
+            rank: ctx.rank,
+            trust: ctx.trust,
+            origin: NoteOrigin::Restore,
+            run_id: ctx.run_id.as_deref(),
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Step 12 (and closing the manifest): mark committed, refresh the index,
+    /// record each edited entity as used by the run.
+    async fn finish(
+        &self,
+        ctx: &Ctx<'_>,
+        report: CommitReport,
+        changed: &[String],
+        edited: &[String],
+    ) -> CoreResult<CommitReport> {
+        if ctx.mode == Mode::Run {
+            if let Some(m) = &ctx.manifest_run {
+                match manifest::mark_committed(ctx.dirs, &ctx.bot.id, m) {
+                    Ok(()) => {}
+                    Err(CoreError::Validation { .. }) => {}
+                    Err(CoreError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        if !changed.is_empty() {
+            self.refresh_after_change_at(
+                ctx.dirs,
+                ctx.bot,
+                changed,
+                ctx.now.timestamp_millis(),
+            )
+            .await?;
+        }
+        if let Some(run) = &ctx.run_id {
+            for id in edited {
+                self.record_use(id, run, UseKind::Edited, ctx.now.timestamp_millis())
+                    .await?;
+            }
+        }
+        Ok(report)
+    }
+}
+
+/// The archived copy of a removed or superseded file.
+fn retire(text: &str, status: Status, superseded_by: Option<String>, ctx: &Ctx<'_>) -> String {
+    match lenient_parse(text) {
+        Ok((mut fm, body, _)) => {
+            fm.status = Some(status);
+            fm.valid_until = fm.valid_until.or(Some(ctx.today()));
+            fm.updated_at = Some(ctx.now);
+            if superseded_by.is_some() {
+                fm.superseded_by = superseded_by;
+            }
+            frontmatter::render(&fm, &body)
+        }
+        Err(_) => text.to_string(),
+    }
+}

@@ -220,16 +220,44 @@ impl Repo {
         dirs: &Dirs,
         new: NewRevision<'_>,
     ) -> CoreResult<Revision> {
+        self.record_revision_with_snapshot(dirs, new, None).await
+    }
+
+    /// `record_revision`, but with `object = Some(path)` the before-copy is
+    /// an existing content-addressed object (layout 2, `objects/<sha256>`):
+    /// no per-revision snapshot is written, and the shared object is never
+    /// removed when the insert fails. `None` is the layout 1 behaviour.
+    pub(crate) async fn record_revision_with_snapshot(
+        &self,
+        dirs: &Dirs,
+        new: NewRevision<'_>,
+        object: Option<std::path::PathBuf>,
+    ) -> CoreResult<Revision> {
         validate_relative_file(new.file)?;
         let id = uuid::Uuid::now_v7().to_string();
-        let filename = Path::new(new.file).file_name().unwrap().to_string_lossy();
-        let snapshot_path = dirs
-            .kronbot_snapshots_dir(&new.bot.id)
-            .join(format!("{id}-{filename}"));
-        std::fs::create_dir_all(dirs.kronbot_snapshots_dir(&new.bot.id))?;
-        #[cfg(test)]
-        tests::before_snapshot_write(&snapshot_path);
-        safe_write(&snapshot_path, new.before.unwrap_or(""))?;
+        let owns_snapshot = object.is_none();
+        let snapshot_path = match object {
+            Some(path) => {
+                if !path.starts_with(dirs.kronbot_snapshots_dir(&new.bot.id)) {
+                    return Err(std::io::Error::other(
+                        "revision object is outside the Kronbot's snapshot dir",
+                    )
+                    .into());
+                }
+                path
+            }
+            None => {
+                let filename = Path::new(new.file).file_name().unwrap().to_string_lossy();
+                let snapshot_path = dirs
+                    .kronbot_snapshots_dir(&new.bot.id)
+                    .join(format!("{id}-{filename}"));
+                std::fs::create_dir_all(dirs.kronbot_snapshots_dir(&new.bot.id))?;
+                #[cfg(test)]
+                tests::before_snapshot_write(&snapshot_path);
+                safe_write(&snapshot_path, new.before.unwrap_or(""))?;
+                snapshot_path
+            }
+        };
         let diff = similar::TextDiff::from_lines(new.before.unwrap_or(""), new.after.unwrap_or(""))
             .unified_diff()
             .header("before", "after")
@@ -268,7 +296,9 @@ impl Repo {
             .bind(revision.orphaned).bind(revision.purged_at)
             .execute(&self.pool).await;
         if let Err(e) = result {
-            let _ = std::fs::remove_file(snapshot_path);
+            if owns_snapshot {
+                let _ = std::fs::remove_file(snapshot_path);
+            }
             return Err(e.into());
         }
         Ok(revision)

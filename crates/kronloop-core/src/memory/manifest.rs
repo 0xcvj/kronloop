@@ -176,13 +176,22 @@ pub(crate) fn scan(root: &Path, remove_links: bool) -> CoreResult<Scan> {
         }
         Ok(_) => {}
     }
+    // Resolved once: every folder walked and every file opened must still
+    // resolve inside it (a folder swapped for a link mid-walk is refused).
+    let canon = std::fs::canonicalize(root)?;
     let mut seen = 0usize;
-    walk(root, "", 0, remove_links, &mut seen, &mut out)?;
+    walk(root, &canon, "", 0, remove_links, &mut seen, &mut out)?;
     Ok(out)
+}
+
+/// True when `path` (an existing folder) still resolves inside `canon`.
+pub(crate) fn resolves_inside(path: &Path, canon: &Path) -> bool {
+    std::fs::canonicalize(path).is_ok_and(|p| p.starts_with(canon))
 }
 
 fn walk(
     dir: &Path,
+    canon: &Path,
     prefix: &str,
     depth: usize,
     remove_links: bool,
@@ -196,6 +205,10 @@ fn walk(
             format!("{prefix}/{name}")
         }
     };
+    if !resolves_inside(dir, canon) {
+        out.odd.push(if prefix.is_empty() { "." } else { prefix }.into());
+        return Ok(());
+    }
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(_) => {
@@ -235,7 +248,7 @@ fn walk(
             if name.ends_with(".md") || depth + 1 >= MAX_DEPTH {
                 out.odd.push(rel);
             } else {
-                walk(&path, &rel, depth + 1, remove_links, seen, out)?;
+                walk(&path, canon, &rel, depth + 1, remove_links, seen, out)?;
             }
         } else if !ft.is_file() {
             out.odd.push(rel);
@@ -254,7 +267,7 @@ fn walk(
                 },
             );
         } else {
-            match read_capped(&path) {
+            match read_capped(&path, canon) {
                 Some(bytes) => {
                     let hash = sha256_hex(&bytes);
                     let content = match String::from_utf8(bytes) {
@@ -270,11 +283,13 @@ fn walk(
     Ok(())
 }
 
-/// Reads a regular file (no link, no FIFO) of at most `MAX_FILE_BYTES`.
-fn read_capped(path: &Path) -> Option<Vec<u8>> {
+/// Reads a regular file (no link, no FIFO) of at most `MAX_FILE_BYTES`,
+/// and only when, right after the open, its folder still resolves inside
+/// `canon` (the resolved memory root).
+fn read_capped(path: &Path, canon: &Path) -> Option<Vec<u8>> {
     use std::io::Read as _;
     let file = open_nofollow(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
+    if !file.metadata().ok()?.is_file() || !resolves_inside(path.parent()?, canon) {
         return None;
     }
     let mut bytes = Vec::new();

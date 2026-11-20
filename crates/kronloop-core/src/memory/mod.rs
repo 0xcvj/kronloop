@@ -2,6 +2,7 @@
 //! post-run commit, the index and sleep. Layout 1 (`MEMORY.md`) stays in
 //! `crate::kronbot::memory` and is not touched by this module.
 
+pub mod commit;
 pub mod entity;
 pub mod frontmatter;
 pub mod fts;
