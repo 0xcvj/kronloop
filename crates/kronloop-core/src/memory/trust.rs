@@ -199,6 +199,12 @@ fn is_inside(path: &Path, root: &Path) -> bool {
             };
             return resolved.join(rest).starts_with(&root);
         }
+        // Only a component that truly does not exist may be in the tail; a
+        // dangling or looping symlink, or any other error, is outside.
+        match std::fs::symlink_metadata(ancestor) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return false,
+        }
     }
     false
 }
@@ -551,6 +557,24 @@ pub(crate) mod tests {
             added_dirs: vec![bot_dir.join("link/new/deeper")],
             ..clean_caps(&bot_dir)
         };
+        assert_eq!(
+            classify(&caps, &bot_dir, TrustPolicy::Standard),
+            Trust::Exposed
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_symlink_in_the_tail_is_outside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bot_dir = tmp.path().join("bot");
+        std::fs::create_dir_all(&bot_dir).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("elsewhere"), bot_dir.join("scratch")).unwrap();
+        let caps = RunCapabilities {
+            cwd: Some(bot_dir.join("scratch/new")),
+            ..clean_caps(&bot_dir)
+        };
+        assert!(!qualifies_for_pin(&caps, &bot_dir));
         assert_eq!(
             classify(&caps, &bot_dir, TrustPolicy::Standard),
             Trust::Exposed

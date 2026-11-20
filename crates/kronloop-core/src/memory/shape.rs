@@ -147,13 +147,19 @@ pub fn hosts_in(text: &str) -> Vec<String> {
             let after = &token[at + 3..];
             let authority = after.split(['/', '?', '#']).next().unwrap_or("");
             for part in authority.split(['@', '\\']).filter(|p| !p.is_empty()) {
-                let part = if part.contains('%') {
-                    percent_decode(part)
+                // Port first, then decode once; a decoded name holding a
+                // character no host can have is reported raw.
+                let raw = part.split(':').next().unwrap_or("");
+                let decoded = percent_decode(raw);
+                let host = if decoded
+                    .chars()
+                    .any(|c| ":@/\\".contains(c) || c.is_whitespace())
+                {
+                    raw.to_string()
                 } else {
-                    part.to_string()
+                    decoded
                 };
-                let host = part.split(':').next().unwrap_or("").trim_end_matches('.');
-                push(host.to_string());
+                push(host.trim_end_matches('.').to_string());
             }
             continue;
         }
@@ -731,6 +737,10 @@ mod tests {
         assert_eq!(
             hosts_in("git clone https://git@github.com/x"),
             vec!["git", "github.com"]
+        );
+        assert_eq!(
+            hosts_in("https://a.example%3a80@b.example:8080/"),
+            vec!["a.example%3a80", "b.example"]
         );
         let good: HashSet<String> = ["good.example".to_string()].into();
         for url in [

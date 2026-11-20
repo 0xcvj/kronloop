@@ -183,6 +183,45 @@ fn checked_rel(rel: &str) -> CoreResult<()> {
     Ok(())
 }
 
+/// Refuses to touch `rel` through a link: `rel` is relative with no `..`,
+/// the memory root and every existing folder between it and the file are
+/// real directories (not symlinks), and the file itself is absent or a
+/// regular file. Creates nothing; a missing folder ends the walk.
+fn check_path(root: &Path, rel: &str) -> CoreResult<()> {
+    let plain = !rel.is_empty()
+        && Path::new(rel)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)));
+    if !plain {
+        return Err(invalid(format!(
+            "`{rel}` must be a relative path inside memory"
+        )));
+    }
+    let refuse = |what: &str| invalid(format!("`{rel}`: {what}; nothing was written"));
+    let real_dir =
+        |p: &Path| std::fs::symlink_metadata(p).map(|m| m.is_dir() && !m.file_type().is_symlink());
+    if !matches!(real_dir(root), Ok(true)) {
+        return Err(refuse("the memory folder is not a regular directory"));
+    }
+    let path = root.join(rel);
+    let mut dir = root.to_path_buf();
+    if let Some(parent) = Path::new(rel).parent() {
+        for part in parent.components() {
+            dir.push(part);
+            match real_dir(&dir) {
+                Ok(true) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                _ => return Err(refuse("a parent folder is a symlink or not a directory")),
+            }
+        }
+    }
+    match std::fs::symlink_metadata(&path) {
+        Ok(m) if m.is_file() && !m.file_type().is_symlink() => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(refuse("the file is a symlink or not a regular file")),
+    }
+}
+
 /// Creates the folders between `root` and `path`, refusing any that is a
 /// symlink or not a directory.
 fn ensure_parents(root: &Path, path: &Path) -> CoreResult<()> {
@@ -337,6 +376,14 @@ impl Repo {
         };
 
         let root = dirs.kronbot_memory_dir(&bot.id);
+        // Nothing is read, hashed or written through a link (proposal stays open).
+        for rel in proposal
+            .base_hashes
+            .keys()
+            .chain(payload.files.iter().map(|c| &c.path))
+        {
+            check_path(&root, rel)?;
+        }
         for (rel, base) in &proposal.base_hashes {
             let current = read_optional(&root.join(rel))?;
             if current.as_deref().map(sha256_hex) != *base {
@@ -351,6 +398,7 @@ impl Repo {
         let mut applied: Vec<(String, PathBuf, Option<String>, Option<String>)> = Vec::new();
         let mut write_all = || -> CoreResult<()> {
             for change in &payload.files {
+                check_path(&root, &change.path)?;
                 let path = root.join(&change.path);
                 let before = read_optional(&path)?;
                 match &change.after {
@@ -367,7 +415,9 @@ impl Repo {
                     None => {
                         let Some(old) = before else { continue };
                         // Nothing is hard-deleted: the last text goes to the archive.
-                        let archived = root.join("archive").join(&month).join(&change.path);
+                        let archived_rel = format!("archive/{month}/{}", change.path);
+                        check_path(&root, &archived_rel)?;
+                        let archived = root.join(&archived_rel);
                         ensure_parents(&root, &archived)?;
                         safe_write(&archived, &old)?;
                         applied.push((change.path.clone(), path.clone(), Some(old), None));
@@ -710,6 +760,119 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn approve_refuses_symlinked_parent_and_writes_nothing() {
+        let (tmp, dirs, repo, bot) = setup().await;
+        write(&dirs, &bot.id, "skills/keep.md", "# Keep\n");
+        write(&dirs, &bot.id, "facts/b.md", "# B\n");
+        let write_p = repo
+            .hold(
+                ProposalKind::HeldEdit,
+                Some(&bot.id),
+                json!({"files": [{"path": "skills/a.md", "after": "# A\n"}]}),
+                BTreeMap::from([("skills/a.md".to_string(), None)]),
+            )
+            .await
+            .unwrap();
+        let remove_p = repo
+            .hold(
+                ProposalKind::LargeRemoval,
+                Some(&bot.id),
+                json!({"files": [{"path": "facts/b.md", "after": null}]}),
+                BTreeMap::from([("facts/b.md".to_string(), Some(sha256_hex("# B\n")))]),
+            )
+            .await
+            .unwrap();
+        // The bot swaps both folders for links to folders outside its memory,
+        // the removal target with the same text so the hash would still match.
+        let out_skills = tmp.path().join("outside-skills");
+        let out_facts = tmp.path().join("outside-facts");
+        std::fs::create_dir_all(&out_skills).unwrap();
+        std::fs::create_dir_all(&out_facts).unwrap();
+        std::fs::write(out_facts.join("b.md"), "# B\n").unwrap();
+        let mem = dirs.kronbot_memory_dir(&bot.id);
+        std::fs::remove_dir_all(mem.join("skills")).unwrap();
+        std::fs::remove_dir_all(mem.join("facts")).unwrap();
+        std::os::unix::fs::symlink(&out_skills, mem.join("skills")).unwrap();
+        std::os::unix::fs::symlink(&out_facts, mem.join("facts")).unwrap();
+
+        for p in [&write_p, &remove_p] {
+            let err = repo.approve_proposal(&dirs, &p.id, "owner").await;
+            assert!(err.is_err(), "{:?}", p.kind);
+        }
+        assert_eq!(std::fs::read_dir(&out_skills).unwrap().count(), 0);
+        assert_eq!(
+            std::fs::read_to_string(out_facts.join("b.md")).unwrap(),
+            "# B\n"
+        );
+        assert!(!mem
+            .join("archive")
+            .read_dir()
+            .map(|mut d| d.next().is_some())
+            .unwrap_or(false));
+        let open = repo
+            .list_proposals(Some(&bot.id), Some(ProposalState::Proposed))
+            .await
+            .unwrap();
+        assert_eq!(open.len(), 2);
+        assert!(repo
+            .list_memory_revisions(&bot.id, 10)
+            .await
+            .unwrap()
+            .is_empty());
+
+        // A target that is itself a symlink is refused too.
+        std::fs::remove_file(mem.join("skills")).unwrap();
+        std::fs::create_dir(mem.join("skills")).unwrap();
+        std::os::unix::fs::symlink(out_facts.join("b.md"), mem.join("skills/a.md")).unwrap();
+        assert!(repo
+            .approve_proposal(&dirs, &write_p.id, "owner")
+            .await
+            .is_err());
+        assert_eq!(
+            std::fs::read_to_string(out_facts.join("b.md")).unwrap(),
+            "# B\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn approve_refuses_dotdot_or_absolute_path() {
+        let (tmp, dirs, repo, bot) = setup().await;
+        let abs = tmp.path().join("abs.md").to_string_lossy().into_owned();
+        for path in [
+            "../x.md",
+            "skills/../../x.md",
+            abs.as_str(),
+            "./skills/x.md",
+        ] {
+            let p = repo
+                .hold(
+                    ProposalKind::HeldEdit,
+                    Some(&bot.id),
+                    json!({"files": [{"path": path, "after": "x"}]}),
+                    BTreeMap::from([(path.to_string(), None)]),
+                )
+                .await
+                .unwrap();
+            assert!(
+                repo.approve_proposal(&dirs, &p.id, "owner").await.is_err(),
+                "{path}"
+            );
+            let state = repo
+                .list_proposals(Some(&bot.id), None)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|q| q.id == p.id)
+                .unwrap()
+                .state;
+            assert_eq!(state, ProposalState::Proposed, "{path}");
+        }
+        assert!(!tmp.path().join("abs.md").exists());
+        assert!(!dirs.kronbot_dir(&bot.id).join("x.md").exists());
     }
 
     #[tokio::test]
