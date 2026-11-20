@@ -1,0 +1,62 @@
+//! `memory restore --at <RFC 3339>`.
+use super::memory_common::{owner_only, print_json, retry_on_busy};
+use crate::cli::MemRestore;
+use crate::exit::UsageError;
+use crate::memory_ops;
+use crate::runtime::Runtime;
+
+pub fn rfc3339_ms(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        .unwrap_or_else(|| ms.to_string())
+}
+
+pub async fn run(rt: &Runtime, args: MemRestore, json: bool) -> anyhow::Result<()> {
+    owner_only("restoring memory")?;
+    let at = chrono::DateTime::parse_from_rfc3339(&args.at)
+        .map_err(|e| {
+            UsageError::new(format!(
+                "--at `{}` is not an RFC 3339 time (e.g. 2026-11-20T09:00:00Z): {e}",
+                args.at
+            ))
+        })?
+        .timestamp_millis();
+    let bot = memory_ops::layout2_bot(&rt.repo, &args.bot).await?;
+    let report = retry_on_busy(|| rt.repo.restore_at(&rt.dirs, &bot, at)).await?;
+    if json {
+        return print_json(&serde_json::json!({
+            "at": rfc3339_ms(report.at),
+            "undo_at": report.undo_at.map(rfc3339_ms),
+            "report": report,
+        }));
+    }
+    println!(
+        "restored {} to {}: {} file(s) written back, {} archived, {} revision(s)",
+        bot.slug,
+        rfc3339_ms(report.at),
+        report.restored.len(),
+        report.archived.len(),
+        report.revisions.len()
+    );
+    for path in &report.restored {
+        println!("restored\t{path}");
+    }
+    for (live, archived) in &report.archived {
+        println!("archived\t{live} -> {archived}");
+    }
+    if !report.notes_after.is_empty() {
+        println!(
+            "{} note(s) written after that time are kept",
+            report.notes_after.len()
+        );
+    }
+    match report.undo_at {
+        Some(undo) => println!(
+            "undo: kronloopctl memory restore --bot {} --at {}",
+            bot.slug,
+            rfc3339_ms(undo)
+        ),
+        None => println!("nothing changed"),
+    }
+    Ok(())
+}

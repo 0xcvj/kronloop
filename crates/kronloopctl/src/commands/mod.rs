@@ -17,7 +17,22 @@ pub mod kronbot_settings;
 pub mod kronbot_show;
 pub mod kronbot_update;
 
-use crate::cli::{Cli, Cmd, JobCmd, KronbotCmd};
+pub mod memory_common;
+pub mod memory_config;
+pub mod memory_edit;
+pub mod memory_health;
+pub mod memory_index;
+pub mod memory_notes;
+pub mod memory_owner;
+pub mod memory_proposals;
+pub mod memory_quarantine;
+pub mod memory_restore;
+pub mod memory_review;
+pub mod memory_revisions;
+pub mod memory_show;
+pub mod memory_upgrade;
+
+use crate::cli::{Cli, Cmd, JobCmd, KronbotCmd, MemoryCmd};
 
 pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
     let rt = crate::runtime::Runtime::bootstrap(cli.data_dir.clone(), cli.agent.clone()).await?;
@@ -44,6 +59,25 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
             JobCmd::Enable(a) => job_toggle::enable(&rt, a).await,
             JobCmd::Disable(a) => job_toggle::disable(&rt, a).await,
             JobCmd::RunNow(a) => job_run_now::run(&rt, a).await,
+        },
+        Cmd::Memory { cmd } => match cmd {
+            MemoryCmd::Show(a) => memory_show::run(&rt, a, json).await,
+            MemoryCmd::Related(a) => memory_show::related(&rt, a, json).await,
+            MemoryCmd::Edit(a) => memory_edit::run(&rt, a, json).await,
+            MemoryCmd::Notes(a) => memory_notes::list(&rt, a, json).await,
+            MemoryCmd::Note(a) => memory_notes::add(&rt, a, json).await,
+            MemoryCmd::Revisions(a) => memory_revisions::run(&rt, a, json).await,
+            MemoryCmd::Review(a) => memory_review::run(&rt, a, json).await,
+            MemoryCmd::Proposals(a) => memory_proposals::run(&rt, a, json).await,
+            MemoryCmd::Owner { cmd } => memory_owner::run(&rt, cmd, json).await,
+            MemoryCmd::Upgrade(a) => memory_upgrade::upgrade(&rt, a, json).await,
+            MemoryCmd::Downgrade(a) => memory_upgrade::downgrade(&rt, a, json).await,
+            MemoryCmd::Quarantine(a) => memory_quarantine::quarantine(&rt, a, json).await,
+            MemoryCmd::Release(a) => memory_quarantine::release(&rt, a, json).await,
+            MemoryCmd::Restore(a) => memory_restore::run(&rt, a, json).await,
+            MemoryCmd::Health(a) => memory_health::run(&rt, a, json).await,
+            MemoryCmd::Index { cmd } => memory_index::run(&rt, cmd, json).await,
+            MemoryCmd::Config(a) => memory_config::run(&rt, a, json).await,
         },
         Cmd::Reconcile => reconcile::run(&rt, json).await,
     }

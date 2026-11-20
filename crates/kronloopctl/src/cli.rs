@@ -47,6 +47,25 @@ kronloopctl kronbot memory threads-writer --revisions"
         #[command(subcommand)]
         cmd: KronbotCmd,
     },
+    /// Kronbot memory (layout 2): show, edit, review, upgrade, quarantine, restore, health.
+    #[command(
+        long_about = "Kronbot memory (layout 2).\n\n\
+A layout 2 bot keeps its memory as small files (playbook, skills, projects, \
+decisions, facts, people) plus notes and proposals. Every change is a revision \
+you can list, trust or revert. Owner writes here take the bot's lock; while a \
+run holds it the command waits up to 30 seconds, then gives up with the reason. \
+None of the write commands work from inside a run.",
+        after_help = "Examples:\n  \
+kronloopctl memory upgrade --bot threads-writer\n  \
+kronloopctl memory show --bot threads-writer --context --job daily-threads\n  \
+kronloopctl memory edit --bot threads-writer skills/hooks.md --set-file hooks.md\n  \
+kronloopctl memory proposals --bot threads-writer --approve <ID>\n  \
+kronloopctl memory health"
+    )]
+    Memory {
+        #[command(subcommand)]
+        cmd: MemoryCmd,
+    },
     /// Manage scheduled jobs: list, add, update, enable/disable, run now, delete.
     Job {
         #[command(subcommand)]
@@ -291,4 +310,242 @@ pub struct KronbotMemory {
     /// Print HISTORY.md: one line per run (date, job, exit code, duration), newest first.
     #[arg(long)]
     pub history: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MemoryCmd {
+    /// Print a bot's memory: its entries, one entry, the folder tree, or what the next run loads.
+    Show(MemShow),
+    /// List what one entry links to and what links to it.
+    Related(MemRelated),
+    /// Replace one knowledge file as the owner (owner revision; refused over the per-file limit).
+    Edit(MemEdit),
+    /// List a bot's notes, newest first (all, pending, in conflict or quarantined).
+    Notes(MemNotes),
+    /// Add an owner note (rank owner, at most 500 characters).
+    Note(MemNote),
+    /// List memory revisions, or revert one (`revisions --bot <slug> revert <REV>`).
+    Revisions(MemRevisions),
+    /// The review list (labelled revisions and open proposals), or trust / revert / clear a host.
+    Review(MemReview),
+    /// List open proposals, or approve / reject one.
+    Proposals(MemProposals),
+    /// The owner profile every bot loads: show it, or replace it.
+    Owner {
+        #[command(subcommand)]
+        cmd: OwnerCmd,
+    },
+    /// Move a bot from MEMORY.md to layout 2 folders (no model call; reversible with `downgrade`).
+    Upgrade(MemUpgrade),
+    /// Put a layout 2 bot back on MEMORY.md and HISTORY.md (layout 2 files stay where they are).
+    Downgrade(MemBot),
+    /// Quarantine a bot: its runs keep going but change nothing until you release it.
+    Quarantine(MemQuarantine),
+    /// Release a quarantined bot (clears its strikes).
+    Release(MemBot),
+    /// Bring every knowledge file back to how it was at a time (prints the time that undoes it).
+    Restore(MemRestore),
+    /// Memory health per bot. Exit code: 0 ok, 1 needs a look, 2 error or quarantined.
+    Health(MemHealth),
+    /// Rebuild the index of a bot's memory from its files.
+    Index {
+        #[command(subcommand)]
+        cmd: IndexCmd,
+    },
+    /// Show or set how layout 2 Claude runs get their memory (no flag: print the current values).
+    Config(MemConfig),
+}
+
+#[derive(Debug, clap::Args)]
+pub struct MemBot {
+    /// Kronbot slug (from `kronbot list`) or id.
+    #[arg(long)]
+    pub bot: String,
+}
+
+#[derive(Debug, clap::Args)]
+#[command(group(clap::ArgGroup::new("show_mode").args(["context", "tree", "target"]).multiple(false)))]
+pub struct MemShow {
+    /// Kronbot slug (from `kronbot list`) or id.
+    #[arg(long)]
+    pub bot: String,
+    /// Print what the next run loads: every block with its size, why each primed file is in, and the total.
+    #[arg(long)]
+    pub context: bool,
+    /// With --context: preview for this job (id or name), primed on its prompt.
+    #[arg(long, requires = "context")]
+    pub job: Option<String>,
+    /// Print the memory folder as a tree of kinds and entries.
+    #[arg(long)]
+    pub tree: bool,
+    /// Print one entry: its id or its path under memory/ (e.g. skills/hooks.md).
+    pub target: Option<String>,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct MemRelated {
+    /// Kronbot slug (from `kronbot list`) or id.
+    #[arg(long)]
+    pub bot: String,
+    /// The entry id.
+    pub id: String,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct MemEdit {
+    /// Kronbot slug (from `kronbot list`) or id.
+    #[arg(long)]
+    pub bot: String,
+    /// The entry id, or a path under memory/ (a new path creates the file).
+    pub target: String,
+    /// The full new file, frontmatter included; `-` reads stdin.
+    #[arg(long, value_name = "PATH")]
+    pub set_file: PathBuf,
+}
+
+#[derive(Debug, clap::Args)]
+#[command(group(clap::ArgGroup::new("note_state").args(["pending", "conflicts", "quarantined"]).multiple(false)))]
+pub struct MemNotes {
+    /// Kronbot slug (from `kronbot list`) or id.
+    #[arg(long)]
+    pub bot: String,
+    /// Only notes waiting to be filed.
+    #[arg(long)]
+    pub pending: bool,
+    /// Only notes that conflict with what memory says.
+    #[arg(long)]
+    pub conflicts: bool,
+    /// Only notes set aside (token-shaped text, or written while quarantined).
+    #[arg(long)]
+    pub quarantined: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct MemNote {
+    /// Kronbot slug (from `kronbot list`) or id.
+    #[arg(long)]
+    pub bot: String,
+    /// The note text (at most 500 characters); `-` reads stdin.
+    #[arg(long, value_name = "PATH")]
+    pub file: PathBuf,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct MemRevisions {
+    /// Kronbot slug (from `kronbot list`) or id.
+    #[arg(long)]
+    pub bot: String,
+    /// Only revisions that overrode an owner-ranked entry.
+    #[arg(long)]
+    pub overrides: bool,
+    #[command(subcommand)]
+    pub action: Option<RevisionsAction>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RevisionsAction {
+    /// Put the file back as it was before this revision (a new revision; a file changed since is a conflict).
+    Revert {
+        /// Revision id (from `memory revisions`).
+        rev: String,
+    },
+}
+
+#[derive(Debug, clap::Args)]
+#[command(group(clap::ArgGroup::new("review_action").args(["trust", "revert", "clear_host"]).multiple(false)))]
+pub struct MemReview {
+    /// Kronbot slug (from `kronbot list`) or id.
+    #[arg(long)]
+    pub bot: String,
+    /// Trust this revision: clears its label; the hosts it wrote become known.
+    #[arg(long, value_name = "REV")]
+    pub trust: Option<String>,
+    /// Revert this revision (as `memory revisions revert`).
+    #[arg(long, value_name = "REV")]
+    pub revert: Option<String>,
+    /// Mark a first-seen host as known for this bot.
+    #[arg(long, value_name = "HOST")]
+    pub clear_host: Option<String>,
+}
+
+#[derive(Debug, clap::Args)]
+#[command(group(clap::ArgGroup::new("proposal_action").args(["approve", "reject"]).multiple(false)))]
+pub struct MemProposals {
+    /// Only this bot's proposals (slug or id). Default: every bot.
+    #[arg(long)]
+    pub bot: Option<String>,
+    /// Apply this proposal as an owner revision (superseded if a file changed since it was held).
+    #[arg(long, value_name = "ID")]
+    pub approve: Option<String>,
+    /// Reject this proposal; nothing is written.
+    #[arg(long, value_name = "ID")]
+    pub reject: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum OwnerCmd {
+    /// Print the approved owner profile and its character count.
+    Show,
+    /// Replace the owner profile (at most 1,500 characters).
+    Edit {
+        /// The new profile; `-` reads stdin.
+        #[arg(long, value_name = "PATH")]
+        set_file: PathBuf,
+    },
+}
+
+#[derive(Debug, clap::Args)]
+pub struct MemUpgrade {
+    /// Kronbot slug (from `kronbot list`) or id.
+    #[arg(long)]
+    pub bot: String,
+    /// Instead of upgrading: stop loading the legacy MEMORY.md block of an upgraded bot.
+    #[arg(long)]
+    pub dismiss_legacy: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct MemQuarantine {
+    /// Kronbot slug (from `kronbot list`) or id.
+    #[arg(long)]
+    pub bot: String,
+    /// Also disable the bot's jobs and remove their scheduler units.
+    #[arg(long)]
+    pub stop_jobs: bool,
+    /// Why (kept with the quarantine and shown in health).
+    #[arg(long, default_value = "quarantined by the owner")]
+    pub reason: String,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct MemRestore {
+    /// Kronbot slug (from `kronbot list`) or id.
+    #[arg(long)]
+    pub bot: String,
+    /// The time to go back to, RFC 3339 (e.g. 2026-11-20T09:00:00Z).
+    #[arg(long, value_name = "TIME")]
+    pub at: String,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct MemHealth {
+    /// Only this bot (slug or id). Default: every bot.
+    #[arg(long)]
+    pub bot: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum IndexCmd {
+    /// Drop and rebuild the bot's index rows and index.md from its files.
+    Rebuild(MemBot),
+}
+
+#[derive(Debug, clap::Args)]
+pub struct MemConfig {
+    /// How Claude gets the memory block: `file` (--append-system-prompt-file, default) or `arg`.
+    #[arg(long, value_parser = ["file", "arg"])]
+    pub claude_block: Option<String>,
+    /// Pin Claude's settings sources on clean runs: `on` (default) or `off` (no run is clean then).
+    #[arg(long, value_parser = ["on", "off"])]
+    pub claude_pin: Option<String>,
 }

@@ -117,6 +117,8 @@ pub async fn run(rt: &Runtime, args: JobUpdate, json: bool) -> anyhow::Result<()
         rt.scheduler.install(&updated, &rt.runner_path)?;
     }
 
+    super::memory_common::warn_collisions(rt, &updated.id).await;
+
     let fields: Vec<&str> = changed.iter().copied().collect();
     job_events::emit_job_update(&*rt.audit_sink, &updated.id, &fields, &rt.ctx);
 
