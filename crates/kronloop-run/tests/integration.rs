@@ -617,6 +617,219 @@ fn codex_kronbot_memory_revision_recorded() {
     runtime_run("codex", false, false, true);
 }
 
+/// Run the runner once so sqlx migrates the bootstrap DB up to the current
+/// schema; afterwards post-migration columns (`env_mode`, `secret_keys`, …)
+/// can be set with a raw `UPDATE`, matching the bot-lock fixture's pattern.
+#[cfg(unix)]
+fn migrate_via_first_run(dir: &std::path::Path, name: &str, path: &str) {
+    assert!(Command::new(bin())
+        .env("KRONLOOP_DATA_DIR", dir)
+        .env("PATH", path)
+        .arg(name)
+        .status()
+        .unwrap()
+        .success());
+}
+
+/// C56 (M0 half): a `clean` job's CLI child inherits only the Appendix H.3
+/// allowlist. Host secrets (Telegram token, SSH agent, D-Bus/keyring address,
+/// another runtime's key) are dropped; `PATH`, `HOME`, the job's own env, this
+/// runtime's sign-in variable and the run marker survive.
+#[test]
+#[cfg(unix)]
+fn clean_job_child_sees_no_host_secret() {
+    let tmp = tempfile::tempdir().unwrap();
+    bootstrap(tmp.path(), "clean-job", "* * * * *", "task", 60, None, None);
+    let path = make_test_path(tmp.path());
+    migrate_via_first_run(tmp.path(), "clean-job", &path);
+
+    // The fixture is driven by FAKE_CLAUDE_* host variables, which `clean`
+    // mode would strip — so the env-dump control and a probe variable ride in
+    // through the job's own `env`, which survives in both modes.
+    let env_sink = tmp.path().join("child-env");
+    let job_env = serde_json::json!({
+        "FAKE_CLAUDE_ENV_SINK": env_sink.to_string_lossy(),
+        "MY_JOB_VAR": "job-value",
+    })
+    .to_string();
+    let conn = rusqlite::Connection::open(tmp.path().join("kronloop.db")).unwrap();
+    conn.execute(
+        "UPDATE jobs SET env_mode='clean', env=?1 WHERE name='clean-job'",
+        [job_env],
+    )
+    .unwrap();
+
+    // Clear the runner's own environment so the host is exactly what we set.
+    let out = Command::new(bin())
+        .env_clear()
+        .env("KRONLOOP_DATA_DIR", tmp.path())
+        .env("PATH", &path)
+        .env("HOME", tmp.path())
+        .env("TELEGRAM_BOT_TOKEN", "telegram-secret")
+        .env("SSH_AUTH_SOCK", "/run/user/1000/ssh")
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus")
+        .env("OPENAI_API_KEY", "sk-openai")
+        .env("ANTHROPIC_API_KEY", "sk-anthropic")
+        // Dropped from the allowlist by clean mode, then re-added after
+        // child_env — it must reach the child in clean mode too.
+        .env("KRONLOOP_RUN_TRIGGER", "scheduled")
+        .arg("clean-job")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let dumped = std::fs::read_to_string(&env_sink).expect("child env not dumped");
+    let has = |key: &str| {
+        dumped
+            .lines()
+            .any(|line| line.starts_with(&format!("{key}=")))
+    };
+    for secret in [
+        "TELEGRAM_BOT_TOKEN",
+        "SSH_AUTH_SOCK",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "OPENAI_API_KEY",
+    ] {
+        assert!(
+            !has(secret),
+            "{secret} leaked into clean child env:\n{dumped}"
+        );
+    }
+    assert!(has("PATH"), "PATH missing:\n{dumped}");
+    assert!(has("HOME"), "HOME missing:\n{dumped}");
+    assert!(has("MY_JOB_VAR"), "job env missing:\n{dumped}");
+    assert!(
+        has("ANTHROPIC_API_KEY"),
+        "own runtime sign-in dropped:\n{dumped}"
+    );
+    assert!(has("KRONLOOP_RUN_ID"), "run marker missing:\n{dumped}");
+    assert!(
+        dumped
+            .lines()
+            .any(|line| line == "KRONLOOP_RUN_TRIGGER=scheduled"),
+        "run trigger did not survive clean mode:\n{dumped}"
+    );
+}
+
+/// The run marker reaches the child in the default (inherit) env mode too.
+#[test]
+#[cfg(unix)]
+fn inherit_job_child_has_run_marker() {
+    let tmp = tempfile::tempdir().unwrap();
+    bootstrap(
+        tmp.path(),
+        "inherit-job",
+        "* * * * *",
+        "task",
+        60,
+        None,
+        None,
+    );
+    let path = make_test_path(tmp.path());
+
+    // Inherit mode passes FAKE_CLAUDE_* host variables through, so the env-dump
+    // control can ride in on the host env directly.
+    let env_sink = tmp.path().join("child-env");
+    let out = Command::new(bin())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
+        .env("PATH", &path)
+        .env("FAKE_CLAUDE_ENV_SINK", &env_sink)
+        .arg("inherit-job")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let dumped = std::fs::read_to_string(&env_sink).expect("child env not dumped");
+    assert!(
+        dumped
+            .lines()
+            .any(|line| line.starts_with("KRONLOOP_RUN_ID=")),
+        "run marker missing in inherit mode:\n{dumped}"
+    );
+}
+
+/// C58 (M0 half): when a listed secret's backend is unavailable the run is
+/// deferred — no CLI is started, no exit code is invented, nothing falls back.
+#[test]
+#[cfg(all(unix, debug_assertions))]
+fn locked_backend_defers_and_starts_no_cli() {
+    let tmp = tempfile::tempdir().unwrap();
+    bootstrap(
+        tmp.path(),
+        "locked-job",
+        "* * * * *",
+        "task",
+        60,
+        None,
+        None,
+    );
+    let path = make_test_path(tmp.path());
+    migrate_via_first_run(tmp.path(), "locked-job", &path);
+
+    let conn = rusqlite::Connection::open(tmp.path().join("kronloop.db")).unwrap();
+    conn.execute(
+        "UPDATE jobs SET secret_keys=?1 WHERE name='locked-job'",
+        [serde_json::json!(["SOME_SECRET"]).to_string()],
+    )
+    .unwrap();
+
+    let argv_sink = tmp.path().join("argv");
+    let out = Command::new(bin())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
+        .env("PATH", &path)
+        .env("KRONLOOP_FAKE_SECRET_BACKEND", "locked")
+        .env("FAKE_CLAUDE_ARGV_SINK", &argv_sink)
+        .arg("locked-job")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !argv_sink.exists(),
+        "the CLI was started despite a locked backend"
+    );
+
+    let (disposition, exit_code, detail): (String, Option<i64>, String) = conn
+        .query_row(
+            "SELECT disposition, exit_code, disposition_detail FROM runs \
+             WHERE disposition='deferred_secrets_locked'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(disposition, "deferred_secrets_locked");
+    assert_eq!(exit_code, None);
+    assert!(
+        detail.starts_with("SOME_SECRET: backend locked"),
+        "{detail}"
+    );
+    // A deferral must not leave a half-open run behind that reconcile would
+    // later reap as interrupted: the deferred row is closed (ended_at set) and
+    // no run is in-flight.
+    let open_runs: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM runs WHERE ended_at IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(open_runs, 0, "a deferral left an open/in-flight run row");
+}
+
 #[cfg(all(target_os = "linux", debug_assertions))]
 mod bot_lock_tests {
     use super::*;

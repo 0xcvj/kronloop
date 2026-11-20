@@ -16,6 +16,9 @@ pub struct SpawnSpec {
     /// Opt in only for memory-enabled bot runs; plain jobs keep inherited
     /// stdin, group membership and their existing direct-child timeout policy.
     pub manage_process_group: bool,
+    /// `clean` env mode: clear the child's inherited environment before
+    /// applying `env`, so only the allowlist (Appendix H.3) reaches the CLI.
+    pub clear_env: bool,
     pub stdin: Option<String>,
     pub on_spawn: Option<Box<dyn FnOnce(i32) + Send>>,
 }
@@ -52,6 +55,9 @@ pub async fn spawn_and_stream(spec: SpawnSpec) -> anyhow::Result<SpawnOutcome> {
     }
     if let Some(cwd) = &spec.cwd {
         cmd.current_dir(cwd);
+    }
+    if spec.clear_env {
+        cmd.env_clear();
     }
     for (k, v) in &spec.env {
         cmd.env(k, v);
@@ -219,6 +225,7 @@ mod tests {
             log_path: tmp.path().join("run.log"),
             timeout: Duration::from_millis(150),
             manage_process_group: true,
+            clear_env: false,
             stdin: None,
             on_spawn: None,
         }

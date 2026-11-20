@@ -8,6 +8,7 @@ pub use errors::{CoreError, CoreResult};
 pub mod audit;
 pub mod cron;
 pub mod db;
+pub mod env_mode;
 pub mod job;
 pub mod job_install;
 pub mod kronbot;
