@@ -1,6 +1,6 @@
 # Kronbot memory — handoff after M1
 
-Written 2026-11-20 at the end of the M1 build session. Start here for the next session.
+Written 2026-11-20 at the end of the M1 build session. Updated 2026-11-22 after the first M2 task.
 
 ## Rules that hold in every session (read first)
 
@@ -14,11 +14,11 @@ Written 2026-11-20 at the end of the M1 build session. Start here for the next s
 
 ## Where things stand
 
-- **Branch:** `feat/kronbot-memory` in `~/dev/relay-kronbot`, tip `bee467c` plus this handoff commit. Not pushed, not merged to main. 97 commits and about 28,500 lines since the M0 tip `2ffdc40`.
+- **Branch:** local `feat/kronbot-memory` in `~/dev/relay-kronbot`. M1 ended at `64c8afc`.
 - **M0:** done last session. **M1:** every task (6–16) is built, reviewed and merged, plus the Task 11 fixture prep, the keyring block and the gate's read-path test.
-- **M2:** not started.
+- **M2:** Task 17 is implemented locally. Next are Tasks 18–20.
 - **Gate commands, run on the tip with everything merged (2026-11-20):** `cargo fmt --check` clean · `cargo clippy --workspace --all-targets --offline -- -D warnings` clean · `./scripts/check-no-unknown-context.sh` OK · `cargo test --workspace --offline` 596 passed, 0 failed · `pnpm typecheck` clean · `pnpm test -- --run` 87 passed in 22 files · the three golden tests pass by name.
-- **Not checked by anyone yet:** the app has not been built, installed or opened in the preview with this branch. Nothing here has run against a real CLI.
+- **Desktop check (2026-11-22):** the isolated preview opened on the M1 tip and its database migrated from schema 9 to 11. Jace approved starting M2. The live CLI check is unverified.
 
 ### M1 merges
 
@@ -81,7 +81,7 @@ The calls most worth a look, because they depart from the spec or the plan:
 - **`SystemRun.run_id` is still not written to `audit_log.run_id`** (routed since M0).
 - **Windows:** clean-env mode, the memory guards and the new runner paths have never been compiled or run there.
 - **Flaky under load:** `bot_lock_tests::manual_writer_waits_then_runs`, `bot_lock_tests::escaped_stdout_holder_does_not_hang_runner` and `concurrent_second_run_exits_5` (M0 runner tests with 3-second waits) fail when two workspace suites run at once and pass alone.
-- **Timestamps on revisions, notes and run rows use the real clock**, whatever `now` a caller passes. M2's Task 24 (180-day simulation) and Task 21's clock tests need the debug-only `KRONLOOP_FAKE_NOW_MS` hook the plan's Global Constraints name; it does not exist yet.
+- **Timestamps on revisions, notes and run rows use the real clock**, whatever `now` a caller passes. Task 17 added the debug-only `KRONLOOP_FAKE_NOW_MS` hook for sleep claims and reservations. The Task 21 and Task 24 tests need it in the rest of the runner path.
 
 ## Known confusions (what misled me or an agent this session, and the truth)
 
@@ -103,7 +103,7 @@ The calls most worth a look, because they depart from the spec or the plan:
 - **The "cannot find module" TypeScript notices during a UI lane** are its tests written before the components.
 - **Security-review notices arrive in the coordinator's conversation, about an agent's commit.** The agent does not see them; they must be routed.
 - **`KM-M1-ISSUES-FOR-REVIEW.md` was saved word for word on Jace's request** and has one stale line ("an agent is writing it now" about the read-path gate test, which is merged as `76f5bc2`).
-- **`~/.cache/kronbot-preview/run-preview.sh` has not been run on this branch.** Its database will migrate from schema 9 or 10 to 11 on first start; that is preview data, not the live app's.
+- **Preview port 1420 was already occupied on 2026-11-22.** The existing Vite server was serving the same checkout. The successful launch used the preview environment with `tauri dev --no-watch --config '{"build":{"beforeDevCommand":null}}'`.
 
 ## How the lanes were run (so the next session does it the same way)
 
@@ -116,21 +116,29 @@ The calls most worth a look, because they depart from the spec or the plan:
 - **The automated security review** runs on each agent commit and reports back to the coordinator. Most findings were real; route them to the owning agent with a test for each. On heuristics (the shape rules) stop after the rounds that fail closed, and put the rest on the unsure list.
 - **Leftover branches:** `km/t6` … `km/t16`, `km/t11-fixtures`, `km/dbus-block`, `km/m1-gate-c4`, `km/a-core`, `km/b-runner`, `km/c-surfaces` are all merged and can be deleted. The three slot worktrees currently sit on `km/m1-gate-c4`, `km/t11`, `km/t16`.
 
-## Where M2 starts
+## Where M2 picks up
 
 Plan: `docs/superpowers/plans/2026-11-19-kronbot-memory-m0-m2.md`, "Phase M2: Sleep and the memory test" (Tasks 17–24). Spec: `docs/superpowers/specs/2026-11-19-kronbot-memory-design.md`, §7 in full, §7.6–§7.8 for guards and bounds.
 
 | Wave | Tasks |
 |---|---|
-| 2.1 | T17 — migration 0012, the claim, the budget, due logic, notifier |
+| 2.1 | T17 — complete: migration 0012, the claim, the budget, due logic, notifier |
 | 2.2 | T18 ∥ T19 ∥ T20 — sleep part A, sleep parts B and C, the memory test |
 | 2.3 | T21 — runner modes: consolidate, due-check, schedules |
 | 2.4 | T22 ∥ T24 — CLI and Tauri commands; six-month simulations |
 | 2.5 | T23 — Sleep and Test parts in the UI → M2 gate → stop and evaluate |
 
+Task 17 added schema 12, atomic claims, due checks, retry backoff, and upkeep budgets. The runner wiring starts in Task 21.
+Linux verification passed: 616 Rust workspace tests, core Clippy, formatting, and the audit-context check.
+
+- Reserve budget with `record_upkeep_invocation` before starting each model invocation. The `memory_upkeep_invocations` ledger tracks individual calls and reserved timeouts because one run row can contain zero or several calls. Weekly priming has its own budget.
+- Choose the initial slot with `next_free_sleep_slot` before switching a new bot to layout 2. The query counts the slots of existing enabled layout 2 bots.
+- Due checks use indexed facts and their topic timestamps, notes, oversized files, unresolved overrides, exact skill duplicates, and skill outcome counts. Task 18 adds detailed candidate discovery, including near-duplicate skills.
+- `memory::sleep::now_ms` reads the debug-only test clock. The clock still needs to reach the other time producers used by the runner simulation.
+
 Things M2 must know from M1 as built:
 
-- `Kronbot` and `Job` structs do not carry the 0011 columns; settings go through `memory/settings.rs` (`memory_settings`, `job_pins`). Do the same for the 0012 columns.
+- The settings columns live behind `memory/settings.rs` (`memory_settings`, `job_pins`, `sleep_settings`).
 - `upgrade_to_layout2` installs no schedule yet; Task 21 extends it behind the same interface.
 - Digests are written by `close_days` (day `YYYY-MM-DD.md`, week `YYYY-Www.md`, month `YYYY-MM.md`), always with `source_trust`; a late event rewrites the whole day digest, which matters once sleep writes prose into them.
 - A file without `source_trust` loads as unreviewed, so everything sleep writes must carry it.
@@ -139,4 +147,4 @@ Things M2 must know from M1 as built:
 - The runner takes the bot lock exclusively for every layout 2 run; sleep and the test take it exclusively for their whole operation, after the host upkeep lock.
 - The health "review items" count and the status segment are in `memory/health.rs`; the T5 note about generalising History's status helper for `skipped_unchanged` / `probe_failed` / `interrupted` is still open and becomes real in M2.
 
-Do not start M2 before Jace's hand checks: check 4 can flip `memory.claude_block_via` and `memory.claude_pin_settings`, and a wrong scoped-rule syntax changes what a clean run can do.
+On 2026-11-22 Jace approved starting M2 after opening the isolated preview on M1 (`64c8afc`, preview schema 9 → 11). The live Claude check is still unverified. Its result can affect `memory.claude_block_via`, `memory.claude_pin_settings`, and the scoped file rules needed by later runner work.

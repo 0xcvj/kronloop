@@ -83,7 +83,7 @@ mod tests {
     async fn repo_opens_and_migrates_in_memory() {
         let repo = db::Repo::open_in_memory().await.unwrap();
         let v = repo.settings_get("schema_version").await.unwrap();
-        assert_eq!(v.as_deref(), Some("11"));
+        assert_eq!(v.as_deref(), Some("12"));
     }
 
     #[test]

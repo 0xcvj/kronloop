@@ -24,6 +24,26 @@ pub struct MemorySettings {
     pub legacy_block: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(rename_all = "snake_case")]
+pub enum ConsolidationMode {
+    Full,
+    Mechanical,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, sqlx::FromRow)]
+pub struct SleepSettings {
+    pub consolidation_cron: String,
+    pub consolidation_mode: ConsolidationMode,
+    #[sqlx(json(nullable))]
+    pub consolidation_runtime: Option<crate::runtime::RuntimeSpec>,
+    pub consolidation_model: Option<String>,
+    pub upkeep_invocations_per_day: i64,
+    pub upkeep_seconds_per_day: i64,
+    pub priming_check_cron: String,
+}
+
 /// What a job pins for priming (spec §5.3 step 1).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JobPins {
@@ -46,6 +66,18 @@ fn bad_id(field: &str, id: &str) -> CoreError {
 }
 
 impl Repo {
+    pub async fn sleep_settings(&self, bot_id: &str) -> CoreResult<SleepSettings> {
+        let row = sqlx::query_as(
+            "SELECT consolidation_cron,consolidation_mode,consolidation_runtime,consolidation_model,
+                    upkeep_invocations_per_day,upkeep_seconds_per_day,priming_check_cron
+             FROM kronbots WHERE id=? AND deleted_at IS NULL",
+        )
+        .bind(bot_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.ok_or_else(|| unknown_bot(bot_id))
+    }
+
     pub async fn memory_settings(&self, bot_id: &str) -> CoreResult<MemorySettings> {
         let row: Option<(i64, String, i64)> = sqlx::query_as(
             "SELECT memory_budget_chars, memory_trust_policy, legacy_block FROM kronbots WHERE id = ?1",
