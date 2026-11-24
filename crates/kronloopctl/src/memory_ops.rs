@@ -1,7 +1,9 @@
 //! Owner-side memory operations shared by `kronloopctl memory` and the
 //! desktop's memory commands. This one file is compiled into both crates
 //! (`src-tauri` includes it with `#[path]`), so the CLI and the app run the
-//! same steps and cannot drift. It uses only `kronloop_core`, `uuid` and std.
+//! same steps and cannot drift. It uses `kronloop_core`, `kronloop_scheduler`,
+//! `kronloop_run` (unit names), `uuid`, `chrono`, `serde_json`, `tracing`
+//! and std: dependencies both crates have.
 //!
 //! Everything here composes core methods; nothing re-implements them.
 
@@ -610,4 +612,649 @@ pub fn related_json(r: &kronloop_core::memory::links::Related) -> serde_json::Va
         })).collect::<Vec<_>>(),
         "dangling": r.dangling, "truncated": r.truncated, "text": r.text,
     })
+}
+
+// ---- Sleep and the memory test (plan Task 22) ----
+
+use kronloop_core::audit::{AuditContext, AuditEvent, AuditSink};
+use kronloop_core::memory::sleep::revert::RevertReport;
+use kronloop_core::memory::sleep::{Consolidation, SleepState};
+use kronloop_core::memory::test::questions::{question_id, TestRunRow};
+use kronloop_core::memory::test::{
+    parse_question_file, render_question_file, ImportLine, Imported, Layer1Report,
+    NewQuestion, Origin, Phase, Question,
+};
+
+/// Where an owner write is recorded: the audit sink and the surface's
+/// context (`Cli { agent }` from kronloopctl, `UiEdit` from the desktop).
+pub struct Audit<'a> {
+    pub sink: &'a dyn AuditSink,
+    pub ctx: &'a AuditContext,
+}
+
+impl Audit<'_> {
+    /// One audit row for one owner write, refused or done. Never fails the
+    /// write: a sink error is logged.
+    pub fn record<T>(&self, action: &str, bot_id: Option<&str>, target: &str, r: &CoreResult<T>) {
+        let mut detail = serde_json::json!({ "kronbot_id": bot_id, "target": target });
+        if let AuditContext::Cli { agent } = self.ctx {
+            detail["cli_agent"] = serde_json::Value::String(agent.clone());
+        }
+        let event = AuditEvent {
+            ts: chrono::Utc::now(),
+            action: action.into(),
+            key_name: None,
+            principal: "local".into(),
+            context: self.ctx.clone(),
+            detail: Some(detail),
+            success: r.is_ok(),
+            error: r.as_ref().err().map(|e| e.to_string()),
+        };
+        if let Err(e) = self.sink.record(event) {
+            tracing::warn!(error = %e, "memory audit emit failed");
+        }
+    }
+}
+
+fn now_ms() -> i64 {
+    kronloop_core::memory::sleep::now_ms()
+}
+
+/// A sleep row and its bot; an unknown id is a plain validation error.
+pub async fn sleep_row(repo: &Repo, id: &str) -> CoreResult<(Kronbot, Consolidation)> {
+    let row = repo
+        .get_consolidation(id)
+        .await?
+        .ok_or_else(|| invalid("sleep", format!("no sleep with id `{id}`")))?;
+    let bot = layout2_bot(repo, &row.bot_id).await?;
+    Ok((bot, row))
+}
+
+/// `memory sleeps` / `memory_list_sleeps`: newest first.
+pub async fn list_sleeps(
+    repo: &Repo,
+    bot_ident: &str,
+    limit: i64,
+) -> CoreResult<Vec<Consolidation>> {
+    let bot = layout2_bot(repo, bot_ident).await?;
+    repo.list_consolidations(&bot.id, limit).await
+}
+
+/// `memory sleep-show` / `memory_get_sleep`: the row and the revisions it
+/// wrote (with their diffs), newest first.
+pub async fn get_sleep(repo: &Repo, id: &str) -> CoreResult<(Consolidation, Vec<Revision>)> {
+    let (bot, row) = sleep_row(repo, id).await?;
+    let revisions = repo
+        .list_memory_revisions(&bot.id, 1000)
+        .await?
+        .into_iter()
+        .filter(|r| r.consolidation_id.as_deref() == Some(id))
+        .collect();
+    Ok((row, revisions))
+}
+
+/// One sleep row as JSON, with its revisions when given.
+pub fn sleep_json(c: &Consolidation, revisions: Option<&[Revision]>) -> serde_json::Value {
+    let mut v = serde_json::to_value(c).unwrap_or(serde_json::Value::Null);
+    if let Some(revs) = revisions {
+        v["revisions"] = serde_json::to_value(revs).unwrap_or(serde_json::Value::Null);
+    }
+    v
+}
+
+/// Refuses a manual sleep that could not start or would do nothing.
+async fn sleepable(repo: &Repo, bot_ident: &str) -> CoreResult<Kronbot> {
+    let bot = layout2_bot(repo, bot_ident).await?;
+    if !bot.memory_enabled {
+        return Err(invalid(
+            "memory_enabled",
+            format!("`{}` has memory off; nothing to consolidate", bot.slug),
+        ));
+    }
+    if bot.quarantined_at.is_some() {
+        return Err(invalid(
+            "quarantined",
+            format!(
+                "`{}` is quarantined; its sleep is paused until you release it",
+                bot.slug
+            ),
+        ));
+    }
+    if let Some(running) = repo
+        .list_consolidations(&bot.id, 1)
+        .await?
+        .into_iter()
+        .find(|c| c.state == SleepState::Running)
+    {
+        return Err(invalid(
+            "sleep",
+            format!(
+                "a sleep is running for `{}` ({}); wait for it to end",
+                bot.slug, running.id
+            ),
+        ));
+    }
+    Ok(bot)
+}
+
+/// `memory sleep` / `memory_sleep_now`: starts one sleep (trigger `manual`)
+/// as its own scheduler unit, never in this process. Returns the unit name.
+/// Refused (nothing started) while a sleep runs, for a quarantined bot, a
+/// bot with memory off and a layout 1 bot.
+#[allow(clippy::too_many_arguments)]
+pub async fn sleep_now<R: kronloop_scheduler::CommandRunner>(
+    repo: &Repo,
+    bot_ident: &str,
+    mechanical_only: bool,
+    runner: &R,
+    kind: kronloop_scheduler::DriverKind,
+    runner_path: &Path,
+    in_run: bool,
+    audit: &Audit<'_>,
+) -> CoreResult<String> {
+    let result = async {
+        refuse_in_run(in_run, "starting a sleep")?;
+        let bot = sleepable(repo, bot_ident).await?;
+        let unit = kronloop_run::due::sleep_unit(&bot, now_ms());
+        let mut args = vec![
+            "--consolidate",
+            bot.id.as_str(),
+            "--trigger",
+            kronloop_run::due::trigger_arg(kronloop_core::memory::sleep::SleepTrigger::Manual),
+        ];
+        if mechanical_only {
+            args.push("--mechanical-only");
+        }
+        kronloop_scheduler::start_detached(runner, kind, runner_path, &unit, &args)
+            .map_err(|e| CoreError::Internal(format!("the sleep could not be started: {e:#}")))?;
+        Ok((bot.id.clone(), unit))
+    }
+    .await;
+    let bot_id = result.as_ref().ok().map(|(b, _)| b.clone());
+    audit.record("memory_sleep_now", bot_id.as_deref(), bot_ident, &result);
+    result.map(|(_, unit)| unit)
+}
+
+/// `memory sleep --dry-run`: the work part A would hand to the model now,
+/// from the read-only work finder. Changes nothing and starts nothing.
+pub async fn sleep_dry_run(
+    repo: &Repo,
+    dirs: &Dirs,
+    bot_ident: &str,
+) -> CoreResult<serde_json::Value> {
+    let bot = layout2_bot(repo, bot_ident).await?;
+    let w = repo.find_model_work(dirs, &bot, now_ms()).await?;
+    Ok(serde_json::json!({
+        "needs_model": w.needs_model(),
+        "pending_notes": w.pending_notes.iter().map(|n| serde_json::json!({
+            "id": n.id, "text": n.text,
+        })).collect::<Vec<_>>(),
+        "candidates": w.candidates.iter().map(|c| serde_json::json!({
+            "id": c.id, "text": c.text, "similar": c.similar.len(),
+        })).collect::<Vec<_>>(),
+        "duplicate_skills": w.duplicate_skills,
+        "over_limit": w.over_limit,
+        "overrides": w.overrides,
+        "review_skills": w.review_skills,
+        "digests_to_polish": w.digests_to_polish,
+    }))
+}
+
+/// `memory sleep-revert` / `memory_sleep_revert`: a `completed` sleep goes
+/// back (row `reverted`); later-changed files are listed as conflicts.
+pub async fn sleep_revert(
+    repo: &Repo,
+    dirs: &Dirs,
+    id: &str,
+    in_run: bool,
+    audit: &Audit<'_>,
+) -> CoreResult<RevertReport> {
+    let mut bot_id = None;
+    let result = async {
+        refuse_in_run(in_run, "reverting a sleep")?;
+        let (bot, _) = sleep_row(repo, id).await?;
+        bot_id = Some(bot.id.clone());
+        let _lock = exclusive(dirs, &bot.id, "revert the sleep")?;
+        repo.revert_consolidation(dirs, &bot, id, RevisionSource::Revert)
+            .await
+    }
+    .await;
+    audit.record("memory_sleep_revert", bot_id.as_deref(), id, &result);
+    result
+}
+
+/// `memory sleep-apply` / `memory_sleep_apply`: the compare-and-swap of a
+/// held sleep. A stale one becomes `superseded` and is a refusal here.
+pub async fn sleep_apply(
+    repo: &Repo,
+    dirs: &Dirs,
+    id: &str,
+    in_run: bool,
+    audit: &Audit<'_>,
+) -> CoreResult<SleepState> {
+    let mut bot_id = None;
+    let result = async {
+        refuse_in_run(in_run, "applying a held sleep")?;
+        let (bot, _) = sleep_row(repo, id).await?;
+        bot_id = Some(bot.id.clone());
+        let _lock = exclusive(dirs, &bot.id, "apply the sleep")?;
+        match repo.apply_held(dirs, &bot, id).await? {
+            SleepState::Superseded => Err(invalid(
+                "superseded",
+                format!(
+                    "sleep {id} is superseded: a file changed since it was held; nothing was applied and the next sleep redoes the work"
+                ),
+            )),
+            state => Ok(state),
+        }
+    }
+    .await;
+    audit.record("memory_sleep_apply", bot_id.as_deref(), id, &result);
+    result
+}
+
+/// `memory sleep-discard` / `memory_sleep_discard`: a held sleep ends
+/// `discarded`; nothing goes live.
+pub async fn sleep_discard(
+    repo: &Repo,
+    dirs: &Dirs,
+    id: &str,
+    in_run: bool,
+    audit: &Audit<'_>,
+) -> CoreResult<SleepState> {
+    let mut bot_id = None;
+    let result = async {
+        refuse_in_run(in_run, "discarding a held sleep")?;
+        let (bot, row) = sleep_row(repo, id).await?;
+        bot_id = Some(bot.id.clone());
+        if row.state != SleepState::Held {
+            return Err(invalid(
+                "sleep",
+                format!("sleep {id} is {:?}, not held; only a held sleep is discarded", row.state),
+            ));
+        }
+        let _lock = exclusive(dirs, &bot.id, "discard the sleep")?;
+        repo.discard_held(id).await?;
+        repo.consolidation_state(id)
+            .await?
+            .ok_or_else(|| invalid("sleep", "the sleep row is gone"))
+    }
+    .await;
+    audit.record("memory_sleep_discard", bot_id.as_deref(), id, &result);
+    result
+}
+
+/// `HH:MM` (24 h) → the daily cron `M H * * *`.
+pub fn sleep_time_cron(hhmm: &str) -> CoreResult<String> {
+    let bad = || {
+        invalid(
+            "time",
+            format!("`{hhmm}` is not a time; use HH:MM, 24 hours (e.g. 22:30)"),
+        )
+    };
+    let (h, m) = hhmm.trim().split_once(':').ok_or_else(bad)?;
+    let digits = |s: &str, n: usize| !s.is_empty() && s.len() <= n && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(h, 2) || m.len() != 2 || !digits(m, 2) {
+        return Err(bad());
+    }
+    let (h, m): (u32, u32) = (h.parse().map_err(|_| bad())?, m.parse().map_err(|_| bad())?);
+    if h > 23 || m > 59 {
+        return Err(bad());
+    }
+    Ok(format!("{m} {h} * * *"))
+}
+
+/// A daily cron `M H * * *` as `HH:MM`; anything else as it is.
+pub fn cron_time(cron: &str) -> String {
+    let f: Vec<&str> = cron.split_whitespace().collect();
+    match f.as_slice() {
+        [m, h, "*", "*", "*"] => match (h.parse::<u32>(), m.parse::<u32>()) {
+            (Ok(h), Ok(m)) => format!("{h:02}:{m:02}"),
+            _ => cron.to_string(),
+        },
+        _ => cron.to_string(),
+    }
+}
+
+/// `memory sleep-time` / `memory_set_sleep_time`: the new time goes into
+/// `consolidation_cron` and the sleep job, and the job is installed again.
+/// An installer failure puts the old time back (row and unit) and says so.
+#[allow(clippy::too_many_arguments)]
+pub async fn set_sleep_time(
+    repo: &Repo,
+    bot_ident: &str,
+    hhmm: &str,
+    installer: &dyn kronloop_core::job_install::JobInstaller,
+    runner_path: &Path,
+    in_run: bool,
+    audit: &Audit<'_>,
+) -> CoreResult<serde_json::Value> {
+    let mut bot_id = None;
+    let result = async {
+        refuse_in_run(in_run, "changing the sleep time")?;
+        let bot = layout2_bot(repo, bot_ident).await?;
+        bot_id = Some(bot.id.clone());
+        let cron = sleep_time_cron(hhmm)?;
+        let old = repo.sleep_settings(&bot.id).await?.consolidation_cron;
+        repo.set_consolidation_cron(&bot.id, &cron).await?;
+        let name = kronloop_core::memory::upgrade::sleep_job_name(&bot);
+        let job = repo.get_job_by_name(&name).await?;
+        let mut installed = false;
+        if let Some(job) = job.filter(|j| j.enabled) {
+            if let Err(e) = installer.install(&job, runner_path) {
+                repo.set_consolidation_cron(&bot.id, &old).await?;
+                if let Ok(back) = repo.get_job(&job.id).await {
+                    let _ = installer.install(&back, runner_path);
+                }
+                return Err(CoreError::Internal(format!(
+                    "the scheduler could not install the new sleep time: {e}; the sleep time stays {}",
+                    cron_time(&old)
+                )));
+            }
+            installed = true;
+        }
+        let now = repo.sleep_settings(&bot.id).await?.consolidation_cron;
+        Ok(serde_json::json!({
+            "cron": now, "time": cron_time(&now), "job": name, "installed": installed,
+        }))
+    }
+    .await;
+    audit.record("memory_set_sleep_time", bot_id.as_deref(), hhmm, &result);
+    result
+}
+
+/// `memory test list` / `memory_test_list`: `status` `None` = every status.
+pub async fn test_list(
+    repo: &Repo,
+    bot_ident: &str,
+    status: Option<&str>,
+) -> CoreResult<Vec<Question>> {
+    let bot = layout2_bot(repo, bot_ident).await?;
+    if let Some(s) = status {
+        if !["active", "stale", "needs_confirm", "retired"].contains(&s) {
+            return Err(invalid("status", format!("unknown question status `{s}`")));
+        }
+    }
+    repo.list_test_questions(&bot.id, status).await
+}
+
+/// `memory test history` / `memory_test_history`: newest first.
+pub async fn test_history(
+    repo: &Repo,
+    bot_ident: &str,
+    limit: i64,
+) -> CoreResult<Vec<TestRunRow>> {
+    let bot = layout2_bot(repo, bot_ident).await?;
+    repo.list_test_runs(&bot.id, limit).await
+}
+
+/// `memory test run --layer 1`: layer 1 now (Rust only, no model); one
+/// `memory_test_runs` row (phase `after`, no sleep).
+pub async fn test_run_layer1(
+    repo: &Repo,
+    dirs: &Dirs,
+    bot_ident: &str,
+    in_run: bool,
+    audit: &Audit<'_>,
+) -> CoreResult<Layer1Report> {
+    let mut bot_id = None;
+    let result = async {
+        refuse_in_run(in_run, "running the memory test")?;
+        let bot = layout2_bot(repo, bot_ident).await?;
+        bot_id = Some(bot.id.clone());
+        repo.layer1(dirs, &bot, Phase::After, None).await
+    }
+    .await;
+    audit.record("memory_test_run", bot_id.as_deref(), "layer1", &result);
+    result
+}
+
+/// `memory test import` / `memory_test_import`: one line per block. The
+/// dry run checks everything and writes nothing (allowed inside a run).
+pub async fn test_import(
+    repo: &Repo,
+    dirs: &Dirs,
+    bot_ident: &str,
+    path: &Path,
+    dry_run: bool,
+    in_run: bool,
+    audit: &Audit<'_>,
+) -> CoreResult<Vec<ImportLine>> {
+    let mut bot_id = None;
+    let result = async {
+        if !dry_run {
+            refuse_in_run(in_run, "importing test questions")?;
+        }
+        let bot = layout2_bot(repo, bot_ident).await?;
+        bot_id = Some(bot.id.clone());
+        repo.import_questions(dirs, &bot, path, dry_run).await
+    }
+    .await;
+    if !dry_run {
+        let target = path.to_string_lossy();
+        audit.record("memory_test_import", bot_id.as_deref(), &target, &result);
+    }
+    result
+}
+
+/// The import report as JSON: `result` is `new`, `already_there`,
+/// `skipped` or `rejected` (with `reason`).
+pub fn import_json(lines: &[ImportLine]) -> serde_json::Value {
+    serde_json::Value::Array(
+        lines
+            .iter()
+            .map(|l| {
+                let (result, reason) = match &l.result {
+                    Ok(Imported::New) => ("new", None),
+                    Ok(Imported::AlreadyThere) => ("already_there", None),
+                    Ok(Imported::Skipped) => ("skipped", None),
+                    Err(why) => ("rejected", Some(why.clone())),
+                };
+                serde_json::json!({ "block": l.block, "line": l.line, "result": result, "reason": reason })
+            })
+            .collect(),
+    )
+}
+
+/// `memory test export` / `memory_test_export`: the active owner questions
+/// in the import format, to `out` or to
+/// `<owner dir>/test-drafts/<slug>-export-<date>.md`. Returns the path and
+/// the number of questions written.
+pub async fn test_export(
+    repo: &Repo,
+    dirs: &Dirs,
+    bot_ident: &str,
+    out: Option<&Path>,
+    audit: &Audit<'_>,
+) -> CoreResult<(std::path::PathBuf, usize)> {
+    let mut bot_id = None;
+    let result = async {
+        let bot = layout2_bot(repo, bot_ident).await?;
+        bot_id = Some(bot.id.clone());
+        let qs: Vec<Question> = repo
+            .list_test_questions(&bot.id, Some("active"))
+            .await?
+            .into_iter()
+            .filter(|q| q.origin == Origin::Owner)
+            .collect();
+        let text = render_question_file(&bot.slug, &qs);
+        let path = match out {
+            Some(p) => p.to_path_buf(),
+            None => {
+                let dir = dirs.owner_dir().join("test-drafts");
+                std::fs::create_dir_all(&dir)?;
+                let day = chrono::Utc::now().format("%Y-%m-%d");
+                free_name(&dir, &format!("{}-export-{day}", bot.slug))
+            }
+        };
+        std::fs::write(&path, text).map_err(|e| {
+            invalid("path", format!("cannot write {}: {e}", path.display()))
+        })?;
+        Ok((path, qs.len()))
+    }
+    .await;
+    audit.record("memory_test_export", bot_id.as_deref(), bot_ident, &result);
+    result
+}
+
+/// `<dir>/<stem>.md`, or `<stem>-2.md`, … when taken.
+pub fn free_name(dir: &Path, stem: &str) -> std::path::PathBuf {
+    let mut p = dir.join(format!("{stem}.md"));
+    let mut n = 2;
+    while p.exists() {
+        p = dir.join(format!("{stem}-{n}.md"));
+        n += 1;
+    }
+    p
+}
+
+/// One owner question as the owner writes it (CLI flags, desktop form),
+/// in the fields of the import format (spec §7.7).
+#[derive(Debug, Clone)]
+pub struct QuestionInput {
+    pub category: String,
+    /// `en` or `nl`.
+    pub lang: String,
+    pub question: String,
+    pub answer: String,
+    pub must_contain: Option<String>,
+    pub sources: Vec<String>,
+}
+
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `memory test add | edit` / `memory_test_save_question`: the owner's
+/// question, checked by the import's own strict parser and evidence check,
+/// stored with origin `owner`. With `replace`, the old question is retired
+/// after the new one is stored (the id follows the wording, so an edit
+/// must change the wording).
+#[allow(clippy::too_many_arguments)]
+pub async fn test_save_question(
+    repo: &Repo,
+    dirs: &Dirs,
+    bot_ident: &str,
+    replace: Option<&str>,
+    input: &QuestionInput,
+    in_run: bool,
+    audit: &Audit<'_>,
+) -> CoreResult<Question> {
+    let mut bot_id = None;
+    let result = async {
+        refuse_in_run(in_run, "saving a test question")?;
+        let bot = layout2_bot(repo, bot_ident).await?;
+        bot_id = Some(bot.id.clone());
+        let block = format!(
+            "## Q1\ncategory: {}\nlang: {}\nquestion: {}\nanswer: {}\nmust_contain: {}\nsources: {}\n",
+            one_line(&input.category),
+            one_line(&input.lang),
+            one_line(&input.question),
+            one_line(&input.answer),
+            one_line(input.must_contain.as_deref().unwrap_or("")),
+            input.sources.iter().map(|s| one_line(s)).collect::<Vec<_>>().join(", "),
+        );
+        let draft = match parse_question_file(&block).into_iter().next() {
+            Some(Ok(d)) => d,
+            Some(Err((_, why))) => return Err(invalid("question", why)),
+            None => return Err(invalid("question", "empty question")),
+        };
+        let old = match replace {
+            Some(id) => {
+                let q = repo
+                    .list_test_questions(&bot.id, None)
+                    .await?
+                    .into_iter()
+                    .find(|q| q.id == id)
+                    .ok_or_else(|| invalid("question", format!("no question `{id}` for this bot")))?;
+                if q.status == "retired" {
+                    return Err(invalid("question", format!("question `{id}` is retired")));
+                }
+                let scope = kronloop_core::memory::index::scope_of(&bot.id);
+                if question_id(&scope, Origin::Owner, &draft.question) == q.id {
+                    return Err(invalid(
+                        "question",
+                        "an edit must change the question's wording; to change only the answer, retire it and add it again",
+                    ));
+                }
+                Some(q)
+            }
+            None => None,
+        };
+        let terms = draft.key_terms();
+        let evidence = match repo.check_evidence(dirs, &bot, &draft.sources, &terms).await? {
+            Ok(ev) => ev,
+            Err(why) => return Err(invalid("evidence", why)),
+        };
+        let tags = if draft.lang == "nl" {
+            vec!["cross_language".to_string()]
+        } else {
+            vec![]
+        };
+        let id = repo
+            .store_question(
+                &bot.id,
+                NewQuestion {
+                    category: draft.category,
+                    tags,
+                    lang: draft.lang.clone(),
+                    text: draft.question.clone(),
+                    answer: draft.answer.clone(),
+                    key_terms: terms,
+                    evidence,
+                    origin: Origin::Owner,
+                    seeded_kind: None,
+                    paraphrase_of: None,
+                },
+                now_ms(),
+            )
+            .await?
+            .ok_or_else(|| invalid("question", "the same question is already there"))?;
+        if let Some(old) = old {
+            repo.set_question_status(&old.id, "retired").await?;
+        }
+        repo.get_test_question(&id)
+            .await?
+            .ok_or_else(|| invalid("question", "the question was not stored"))
+    }
+    .await;
+    audit.record(
+        if replace.is_some() { "memory_test_edit_question" } else { "memory_test_add_question" },
+        bot_id.as_deref(),
+        replace.unwrap_or(&input.question),
+        &result,
+    );
+    result
+}
+
+/// `memory test retire` / `memory_test_retire_question`.
+pub async fn test_retire_question(
+    repo: &Repo,
+    bot_ident: &str,
+    id: &str,
+    in_run: bool,
+    audit: &Audit<'_>,
+) -> CoreResult<Question> {
+    let mut bot_id = None;
+    let result = async {
+        refuse_in_run(in_run, "retiring a test question")?;
+        let bot = layout2_bot(repo, bot_ident).await?;
+        bot_id = Some(bot.id.clone());
+        let q = repo
+            .list_test_questions(&bot.id, None)
+            .await?
+            .into_iter()
+            .find(|q| q.id == id)
+            .ok_or_else(|| invalid("question", format!("no question `{id}` for this bot")))?;
+        if q.status == "retired" {
+            return Err(invalid("question", format!("question `{id}` is already retired")));
+        }
+        repo.set_question_status(id, "retired").await?;
+        repo.get_test_question(id)
+            .await?
+            .ok_or_else(|| invalid("question", "the question is gone"))
+    }
+    .await;
+    audit.record("memory_test_retire_question", bot_id.as_deref(), id, &result);
+    result
 }

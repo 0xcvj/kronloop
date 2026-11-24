@@ -23,6 +23,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-shell = "2"
 kronloop-core = { path = "../crates/kronloop-core" }
 kronloop-scheduler = { path = "../crates/kronloop-scheduler" }
+kronloop-run = { path = "../crates/kronloop-run" }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

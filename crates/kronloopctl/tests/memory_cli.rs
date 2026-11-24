@@ -13,11 +13,16 @@ use std::collections::BTreeMap;
 use std::process::Output;
 use tempfile::TempDir;
 
+mod support;
+
+/// The binary on a temp data dir, with the fake scheduler alone on PATH
+/// (`support::fake_env`): an upgrade installs schedules.
 fn cmd(td: &TempDir) -> Command {
     let mut c = Command::cargo_bin("kronloopctl").unwrap();
     c.env("KRONLOOP_DATA_DIR", td.path())
         .env_remove("KRONLOOP_RUN_ID")
         .env("KRONLOOP_BOT_LOCK_WAIT_MS", "300");
+    support::fake_env(&mut c, td);
     c
 }
 
@@ -500,6 +505,13 @@ fn upgrade_then_downgrade_roundtrip() {
 
     let up = ok(&td, &["memory", "upgrade", "--bot", "bot"]);
     assert_eq!(up["memory_layout"], 2);
+    // The fake scheduler got the installs: the shadowing on PATH works.
+    let log = support::systemd_log(&td);
+    assert!(
+        log.iter().any(|l| l.starts_with("systemctl --user enable --now")
+            && l.contains("kronloop-sleep-bot")),
+        "{log:?}"
+    );
     // Failure path: already upgraded.
     let err = refused(&td, &["memory", "upgrade", "--bot", "bot"]);
     assert!(err.contains("already on layout 2"), "{err}");

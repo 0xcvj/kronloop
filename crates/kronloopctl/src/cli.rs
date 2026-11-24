@@ -354,6 +354,186 @@ pub enum MemoryCmd {
     },
     /// Show or set how layout 2 Claude runs get their memory (no flag: print the current values).
     Config(MemConfig),
+    /// Start a sleep now as its own scheduler unit (prints the unit), or print its work list.
+    Sleep(MemSleep),
+    /// List a bot's sleeps, newest first: id, trigger, state, start, figures.
+    Sleeps(MemSleeps),
+    /// Show one sleep: state, figures and the revisions it wrote, with diffs.
+    SleepShow(MemSleepId),
+    /// Revert a completed sleep (files back, notes pending again); later-changed files are conflicts.
+    SleepRevert(MemSleepId),
+    /// Apply a held sleep; refused as superseded when a file changed since it was held.
+    SleepApply(MemSleepId),
+    /// Discard a held sleep; nothing goes live.
+    SleepDiscard(MemSleepId),
+    /// Set the bot's nightly sleep time (HH:MM, 24 h) and install its schedule again.
+    SleepTime(MemSleepTime),
+    /// The memory test: questions, import and export, runs and history.
+    Test {
+        #[command(subcommand)]
+        cmd: TestCmd,
+    },
+}
+
+#[derive(Debug, clap::Args)]
+pub struct MemSleep {
+    /// Kronbot slug (from `kronbot list`) or id.
+    #[arg(long)]
+    pub bot: String,
+    /// Part A and layer 1 only: no model call, no upkeep budget used.
+    #[arg(long, conflicts_with = "dry_run")]
+    pub mechanical_only: bool,
+    /// Start nothing: print the work part A would hand to the model now.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct MemSleeps {
+    /// Kronbot slug (from `kronbot list`) or id.
+    #[arg(long)]
+    pub bot: String,
+    /// At most this many, newest first.
+    #[arg(long, default_value_t = 20)]
+    pub limit: i64,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct MemSleepId {
+    /// Sleep id (from `memory sleeps`).
+    pub id: String,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct MemSleepTime {
+    /// Kronbot slug (from `kronbot list`) or id.
+    #[arg(long)]
+    pub bot: String,
+    /// The new time, HH:MM in 24 hours (e.g. 22:30).
+    pub time: String,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TestCmd {
+    /// Import a question file (spec format); one line per block. Exit non-zero when a block was rejected.
+    Import(TestImport),
+    /// Write the active owner questions in the import format, for editing.
+    Export(TestExport),
+    /// Let the bot's runtime draft questions (one upkeep invocation, memory read-only).
+    Draft(TestDraft),
+    /// Run the memory test now and print its scores.
+    Run(TestRun),
+    /// Past test runs with their score per category, newest first.
+    History(MemBot),
+    /// List the bot's questions.
+    List(TestList),
+    /// Add one owner question.
+    Add(TestAdd),
+    /// Replace one question with a reworded one (the old one is retired).
+    Edit(TestEdit),
+    /// Retire one question.
+    Retire(TestRetire),
+}
+
+#[derive(Debug, clap::Args)]
+pub struct TestImport {
+    /// Kronbot slug (from `kronbot list`) or id.
+    #[arg(long)]
+    pub bot: String,
+    /// The question file.
+    pub file: PathBuf,
+    /// Check every block and write nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct TestExport {
+    /// Kronbot slug (from `kronbot list`) or id.
+    #[arg(long)]
+    pub bot: String,
+    /// Where to write (default: <data dir>/owner/test-drafts/<slug>-export-<date>.md).
+    #[arg(long, value_name = "FILE")]
+    pub out: Option<PathBuf>,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct TestDraft {
+    /// Kronbot slug (from `kronbot list`) or id.
+    #[arg(long)]
+    pub bot: String,
+    /// About this many questions.
+    #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u32).range(1..=30))]
+    pub count: u32,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct TestRun {
+    /// Kronbot slug (from `kronbot list`) or id.
+    #[arg(long)]
+    pub bot: String,
+    /// 1: Rust only, no model. 2 (model answers) runs inside each nightly sleep and is refused here.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=2))]
+    pub layer: u8,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct TestList {
+    /// Kronbot slug (from `kronbot list`) or id.
+    #[arg(long)]
+    pub bot: String,
+    /// Only questions with this status.
+    #[arg(long, value_parser = ["active", "stale", "needs_confirm", "retired"])]
+    pub status: Option<String>,
+}
+
+/// The fields of one question, as in the import format.
+#[derive(Debug, clap::Args)]
+pub struct QuestionArgs {
+    /// single_fact | multi_source | temporal | update | abstention
+    #[arg(long)]
+    pub category: String,
+    #[arg(long, default_value = "en", value_parser = ["en", "nl"])]
+    pub lang: String,
+    #[arg(long)]
+    pub question: String,
+    #[arg(long)]
+    pub answer: String,
+    /// `;`-separated terms the answer must contain (default: taken from the answer).
+    #[arg(long)]
+    pub must_contain: Option<String>,
+    /// Memory ids that hold the answer (repeat or comma-separate); none for abstention.
+    #[arg(long = "source", value_delimiter = ',')]
+    pub sources: Vec<String>,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct TestAdd {
+    /// Kronbot slug (from `kronbot list`) or id.
+    #[arg(long)]
+    pub bot: String,
+    #[command(flatten)]
+    pub q: QuestionArgs,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct TestEdit {
+    /// Kronbot slug (from `kronbot list`) or id.
+    #[arg(long)]
+    pub bot: String,
+    /// The question id to replace (from `memory test list`).
+    pub id: String,
+    #[command(flatten)]
+    pub q: QuestionArgs,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct TestRetire {
+    /// Kronbot slug (from `kronbot list`) or id.
+    #[arg(long)]
+    pub bot: String,
+    /// The question id (from `memory test list`).
+    pub id: String,
 }
 
 #[derive(Debug, clap::Args)]
