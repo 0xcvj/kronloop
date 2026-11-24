@@ -24,6 +24,7 @@ pub mod rules;
 pub mod settings;
 pub mod shape;
 pub mod sleep;
+pub mod test;
 pub mod trust;
 pub mod upgrade;
 pub mod usage;
