@@ -513,7 +513,8 @@ pub fn check_scratch(
     // candidates' target fact ids. Support is checked after the outputs
     // are known (fail closed).
     let mut owner_filed: Vec<(String, String)> = Vec::new();
-    let mut owner_cand_facts: HashSet<String> = HashSet::new();
+    // Owner-rank candidate decisions: target fact id → (is UPDATE, text).
+    let mut owner_cand_facts: HashMap<String, (bool, String)> = HashMap::new();
     let mut note_ranks: HashMap<String, Rank> = HashMap::new();
     if let Some(Some(text)) = top.get(NOTES_MD) {
         let mut seen = HashSet::new();
@@ -603,6 +604,16 @@ pub fn check_scratch(
             let target = match &decision {
                 Decision::Update(fid) | Decision::Supersede(fid) => {
                     match live_facts.get(fid).map(|(rel, _)| rel.clone()) {
+                        // An owner fact may only be targeted from the list
+                        // Rust offered for this candidate.
+                        Some(_)
+                            if live_facts.get(fid).is_some_and(|(_, l)| {
+                                l.rank == Some(Rank::Owner) && !cand.similar.contains(fid)
+                            }) =>
+                        {
+                            reject(&mut checked, what, Reject::BadReconcileId);
+                            continue;
+                        }
                         Some(rel) if scratch.base_hashes.get(&rel).is_some_and(Option::is_some) => {
                             Some((fid.clone(), rel))
                         }
@@ -661,7 +672,7 @@ pub fn check_scratch(
                     }
                     update_ranks.insert(fid.clone(), cand.rank);
                     if cand.rank == Rank::Owner {
-                        owner_cand_facts.insert(fid.clone());
+                        owner_cand_facts.insert(fid.clone(), (true, ctext.clone()));
                     }
                 }
                 Decision::Supersede(_) => {
@@ -678,13 +689,20 @@ pub fn check_scratch(
                             if !t.ends_with('\n') {
                                 t.push('\n');
                             }
-                            t.push_str(&format!("- {ctext}\n"));
+                            let line = FactLine {
+                                id: None,
+                                since: Some(today),
+                                rank: (cand.rank == Rank::Owner).then_some(Rank::Owner),
+                                text: ctext.clone(),
+                            };
+                            t.push_str(&render_fact_line(&line));
+                            t.push('\n');
                             wanted.insert(trel.clone(), Some(t));
                         }
                     }
                     supersede_texts.insert(fid.clone(), ctext.clone());
                     if cand.rank == Rank::Owner {
-                        owner_cand_facts.insert(fid.clone());
+                        owner_cand_facts.insert(fid.clone(), (false, ctext.clone()));
                     }
                 }
             }
@@ -765,8 +783,29 @@ pub fn check_scratch(
         .collect();
     owner_lines.sort_by(|a, b| a.0.cmp(b.0));
     for (fid, (from, line)) in owner_lines {
-        if owner_cand_facts.contains(fid) {
-            continue;
+        // An owner candidate's decision is exempt only when the outcome is
+        // what it decided: UPDATE → the line keeps its id, has the
+        // candidate's text and rank owner; SUPERSEDE → the candidate's text
+        // is a line of rank owner.
+        if let Some((is_update, ctext)) = owner_cand_facts.get(fid) {
+            let lines: Vec<FactLine> = fact_out_rels
+                .iter()
+                .filter_map(|rel| current_text(&wanted, &outputs, rel))
+                .flat_map(|t| fact_texts(&t))
+                .collect();
+            let owner_text = |l: &FactLine| l.text.trim() == ctext && l.rank == Some(Rank::Owner);
+            let matches = if *is_update {
+                let at: Vec<&FactLine> = lines
+                    .iter()
+                    .filter(|l| l.id.as_deref() == Some(fid.as_str()))
+                    .collect();
+                !at.is_empty() && at.iter().all(|l| owner_text(l))
+            } else {
+                lines.iter().any(owner_text)
+            };
+            if matches {
+                continue;
+            }
         }
         let mut locations: Vec<String> = Vec::new();
         let mut changed = false;
@@ -1035,7 +1074,13 @@ pub fn check_scratch(
                             }
                         };
                         let text_key = f.text.trim().to_string();
-                        f.rank = Some(*note_ranks.get(&text_key).unwrap_or(&Rank::Bot));
+                        let owner_cand_line = f.rank == Some(Rank::Owner)
+                            && owner_cand_facts.values().any(|(_, t)| *t == text_key);
+                        f.rank = Some(if owner_cand_line {
+                            Rank::Owner
+                        } else {
+                            *note_ranks.get(&text_key).unwrap_or(&Rank::Bot)
+                        });
                         f.since = f.since.or(Some(today));
                         new_line_ids.insert(text_key, id.clone());
                         f.id = Some(id);
@@ -2334,6 +2379,111 @@ pub(crate) mod tests {
             &s,
             "facts/a.md",
             &srd(&s, "facts/a.md").replace("on Fridays", "on Mondays"),
+        );
+        let (c, _) = check(&f, &s);
+        assert_eq!(rejected(&c, "facts/a.md"), Some(Reject::NeedsOwner));
+    }
+
+    fn owner_cand(similar: &str) -> crate::memory::sleep::ReconcileCandidate {
+        crate::memory::sleep::ReconcileCandidate {
+            id: "c-01".into(),
+            text: "Builds are signed everywhere".into(),
+            rank: Rank::Owner,
+            trust: Trust::Owner,
+            similar: vec![(similar.into(), "x".into(), "fct-a-0001".into())],
+        }
+    }
+
+    fn decide(s: &Scratch, decision: &str) {
+        let reconcile = std::fs::read_to_string(s.dir.join(RECONCILE_MD)).unwrap();
+        sw(
+            s,
+            RECONCILE_MD,
+            &reconcile.replace("ADD | UPDATE f-…  | SUPERSEDE f-… | NOOP", decision),
+        );
+    }
+
+    #[tokio::test]
+    async fn owner_candidate_cannot_target_owner_fact_outside_its_similar_list() {
+        let f = bot_fixture().await;
+        let s = owner_facts(
+            &f,
+            &[
+                ("f-00a1", "owner", "Builds are signed on macOS only"),
+                ("f-00a2", "owner", "Releases go out on Fridays"),
+            ],
+            vec![],
+            vec![owner_cand("f-00a1")],
+        )
+        .await;
+        for d in ["UPDATE f-00a2", "SUPERSEDE f-00a2"] {
+            decide(&s, d);
+            let (c, _) = check(&f, &s);
+            assert_eq!(
+                rejected(&c, "RECONCILE.md c-01"),
+                Some(Reject::BadReconcileId),
+                "{d}"
+            );
+            assert!(c.decisions.is_empty(), "{d}");
+            assert!(accepted(&c, "facts/a.md").is_none(), "{d}: nothing applied");
+            sw(
+                &s,
+                RECONCILE_MD,
+                &std::fs::read_to_string(s.dir.join(RECONCILE_MD))
+                    .unwrap()
+                    .replace(d, "ADD | UPDATE f-…  | SUPERSEDE f-… | NOOP"),
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn owner_candidate_exemption_needs_matching_outcome() {
+        let f = bot_fixture().await;
+        let s = owner_facts(
+            &f,
+            &[("f-00a1", "owner", "Builds are signed on macOS only")],
+            vec![],
+            vec![owner_cand("f-00a1")],
+        )
+        .await;
+        // UPDATE, but the model lowered the line's rank: no exemption.
+        decide(&s, "UPDATE f-00a1");
+        let original = srd(&s, "facts/a.md");
+        sw(
+            &s,
+            "facts/a.md",
+            &original.replace("2026-10-02 \u{b7} owner)", "2026-10-02 \u{b7} bot)"),
+        );
+        let (c, _) = check(&f, &s);
+        assert_eq!(rejected(&c, "facts/a.md"), Some(Reject::NeedsOwner));
+        // The same UPDATE with the outcome intact goes through, rank owner kept.
+        sw(&s, "facts/a.md", &original);
+        let (c, _) = check(&f, &s);
+        let a = accepted(&c, "facts/a.md").expect("matching outcome");
+        assert!(a.content.as_deref().unwrap().contains(
+            "(f-00a1 \u{b7} since 2026-10-02 \u{b7} owner) Builds are signed everywhere"
+        ));
+        // SUPERSEDE: the new line Rust adds carries rank owner.
+        let reconcile = std::fs::read_to_string(s.dir.join(RECONCILE_MD)).unwrap();
+        sw(
+            &s,
+            RECONCILE_MD,
+            &reconcile.replace("UPDATE f-00a1", "SUPERSEDE f-00a1"),
+        );
+        let (c, _) = check(&f, &s);
+        let a = accepted(&c, "facts/a.md").expect("matching outcome");
+        let text = a.content.as_deref().unwrap();
+        assert!(
+            text.contains("owner) Builds are signed everywhere"),
+            "{text}"
+        );
+        assert!(!text.contains("macOS only"));
+        assert_eq!(a.retired_facts.len(), 1);
+        // SUPERSEDE whose new text the model wrote as a bot line: no exemption.
+        sw(
+            &s,
+            "facts/a.md",
+            &format!("{original}- Builds are signed everywhere\n"),
         );
         let (c, _) = check(&f, &s);
         assert_eq!(rejected(&c, "facts/a.md"), Some(Reject::NeedsOwner));
