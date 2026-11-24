@@ -119,6 +119,24 @@ impl Repo {
         Ok(())
     }
 
+    /// The bot's sleep time (`consolidation_cron`, a 5-field cron
+    /// expression). An invalid expression is refused (`Cron`); an unknown
+    /// bot is a `Validation` error. The scheduler unit is the caller's.
+    pub async fn set_consolidation_cron(&self, bot_id: &str, cron: &str) -> CoreResult<()> {
+        crate::cron::validate_expression(cron)?;
+        let done = sqlx::query(
+            "UPDATE kronbots SET consolidation_cron = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+        )
+        .bind(bot_id)
+        .bind(cron.trim())
+        .execute(&self.pool)
+        .await?;
+        if done.rows_affected() == 0 {
+            return Err(unknown_bot(bot_id));
+        }
+        Ok(())
+    }
+
     pub async fn set_legacy_block(&self, bot_id: &str, on: bool) -> CoreResult<()> {
         self.set_bot_column(bot_id, "legacy_block", on as i64).await
     }
@@ -215,6 +233,38 @@ pub(crate) mod tests {
         )
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn set_consolidation_cron_validates_and_stores() {
+        let (_tmp, _dirs, repo, bot) = setup().await;
+        repo.set_consolidation_cron(&bot.id, "15 3 * * *")
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.sleep_settings(&bot.id)
+                .await
+                .unwrap()
+                .consolidation_cron,
+            "15 3 * * *"
+        );
+        for bad in ["", "61 3 * * *", "3 * *"] {
+            assert!(matches!(
+                repo.set_consolidation_cron(&bot.id, bad).await,
+                Err(CoreError::Cron(_))
+            ));
+        }
+        assert!(matches!(
+            repo.set_consolidation_cron("nope", "0 22 * * *").await,
+            Err(CoreError::Validation { .. })
+        ));
+        assert_eq!(
+            repo.sleep_settings(&bot.id)
+                .await
+                .unwrap()
+                .consolidation_cron,
+            "15 3 * * *"
+        );
     }
 
     #[tokio::test]

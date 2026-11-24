@@ -388,7 +388,7 @@ impl Repo {
     }
 
     /// Spec §7.2 step 7.
-    async fn find_model_work(&self, dirs: &Dirs, bot: &Kronbot, now: i64) -> CoreResult<ModelWork> {
+    pub async fn find_model_work(&self, dirs: &Dirs, bot: &Kronbot, now: i64) -> CoreResult<ModelWork> {
         let memory = dirs.kronbot_memory_dir(&bot.id);
         let cutoff = self.last_good_sleep_end(&bot.id).await?.unwrap_or(i64::MIN);
         let pending_notes = self.list_notes(&bot.id, Some(NoteState::Pending)).await?;
