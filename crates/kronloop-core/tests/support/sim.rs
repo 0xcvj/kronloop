@@ -256,6 +256,7 @@ impl Sim {
     /// the bot (trust `exposed`). Every 5th run one project grows past its
     /// limit, so sleep has over-limit work. Panics on a held commit, a
     /// strike, or a revision count that does not match the files written.
+    #[allow(clippy::too_many_arguments)]
     pub async fn run_with(
         &mut self,
         repo: &Repo,

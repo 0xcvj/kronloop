@@ -7,9 +7,10 @@
 //!
 //! The spec's six months are not simulated day by day (each test must stay
 //! at about 3 seconds). Two simulated days run on top of pre-dated state
-//! that stands for the months before: closed day digests for the 30 days
-//! and week digests for the 12 weeks before day 0 (one more crosses the
-//! line each night, so each night's age-out has work), 40 knowledge files
+//! that stands for the months before: closed day digests for the 31 days
+//! and week digests for the 12 weeks before day 0, as the night before day
+//! 0 left them (one more day digest crosses the 30-day line each night, so
+//! each night's age-out has work), 40 knowledge files
 //! made just under 180 days before day 0 and never used (more than the
 //! index holds, crossing the 180-day line on night 0), and pending notes
 //! already offered to 13 model passes. C4 also starts after two failed
@@ -18,7 +19,7 @@
 //! Digest age: day digests are aged out by sleep (spec §7.2 step 5), so
 //! the "older than 30 days" bound is counted from the date of the last
 //! sleep: after a night from that night's date, after a run from the date
-//! of the sleep before it (day 0 before the first sleep).
+//! of the sleep before it (the night before day 0 for the first runs).
 //!
 //! The tests share process environment variables, so they run one at a
 //! time (`SERIAL`).
@@ -102,7 +103,7 @@ struct H {
     pending_by_day: Vec<i64>,
     max_loaded: usize,
     max_index: usize,
-    /// The night's sleep model: `None` fails, `Some` files notes.
+    /// The night's sleep model: `false` fails, `true` files notes.
     files_notes: bool,
     started: Instant,
 }
@@ -342,6 +343,14 @@ impl H {
             .filter(|n| !n.starts_with("20"))
             .count()
     }
+
+    /// Day digests on disk under `archive/`.
+    fn archived_days(&self) -> usize {
+        sim::archived(&self.memory())
+            .keys()
+            .filter(|n| n.len() == "2026-01-01.md".len() && n.starts_with("20"))
+            .count()
+    }
 }
 
 impl Host for H {
@@ -381,18 +390,19 @@ async fn seed_long_run(h: &mut H, sim: &mut Sim, day0: i64, notes: usize) {
     // than the index holds, and they cross the 180-day line on night 0.
     sim.seed_things(&h.repo, &h.dirs, &h.bot, day0 - 180 * DAY + 10 * HOUR, 40)
         .await;
-    // Closed day digests for the 30 days and week digests for the 12 weeks
-    // before day 0: each night one more crosses its line.
-    sim::seed_digests(&h.memory(), date_of(day0), 30, 12);
+    // Closed day digests for the 31 days and week digests for the 12 weeks
+    // before day 0, as aged by the night before day 0: each night one more
+    // day digest crosses its line.
+    sim::seed_digests(&h.memory(), date_of(day0), 31, 12);
     h.seed_notes(day0 - 10 * DAY, notes, 10).await;
     h.record_pending(0);
-    h.aged_on = date_of(day0);
+    h.aged_on = date_of(day0 - DAY);
 }
 
 /// C4. Span: 2 simulated days of 3 runs each and a sleep each night, the
 /// sleep's model failing every time. Seeded: 40 knowledge files made just
 /// under 180 days before day 0 and never used, closed day digests for the
-/// 30 days and week digests for the 12 weeks before day 0, 15 pending notes
+/// 31 days and week digests for the 12 weeks before day 0, 15 pending notes
 /// (10 already offered to 13 model passes), and the two nights before day
 /// 0 as failed sleeps. So night 0 is the third failure in a row (mechanical
 /// mode from then on) and night 1 runs in mechanical mode. After every run
@@ -418,16 +428,10 @@ async fn long_run_model_never_runs() {
     );
     assert_eq!(h.mode(), "mechanical", "{states:?}");
     assert_eq!(h.expired(), 0);
-    let end = day0 + (DAYS as i64 - 1) * DAY + 23 * HOUR;
-    let bot = h.repo.get_kronbot(&h.bot.id).await.unwrap();
-    let health = h.repo.sleep_health(&bot, end).await.unwrap();
-    assert!(
-        !health.errors.is_empty(),
-        "health is Error at the end; states {states:?}, health {health:?}"
-    );
     // Not vacuous: seeded state was aged out.
     let archived = h.archived_knowledge();
     assert!(archived > 0, "no unused knowledge file was archived");
+    assert_eq!(h.archived_days(), DAYS, "one day digest aged out a night");
     println!(
         "C4 short: {DAYS} days, {} runs, {} nights, states {states:?}, largest load {}, \
          index lines {}, {archived} knowledge files archived, {} pending, {:.1?}",
@@ -437,6 +441,13 @@ async fn long_run_model_never_runs() {
         h.max_index,
         h.pending(),
         h.started.elapsed()
+    );
+    let end = day0 + (DAYS as i64 - 1) * DAY + 23 * HOUR;
+    let bot = h.repo.get_kronbot(&h.bot.id).await.unwrap();
+    let health = h.repo.sleep_health(&bot, end).await.unwrap();
+    assert!(
+        !health.errors.is_empty(),
+        "health is Error at the end; states {states:?}, health {health:?}"
     );
 }
 
@@ -486,6 +497,11 @@ async fn long_run_model_follows_rules() {
     assert_eq!(per_night, vec![1; DAYS], "test score rows per night");
     let filed = h.one_i64("SELECT count(*) FROM memory_notes WHERE state='merged'");
     assert!(filed > 0, "the model filed nothing");
+    assert!(
+        h.archived_knowledge() > 0,
+        "no unused knowledge file was archived"
+    );
+    assert_eq!(h.archived_days(), DAYS, "one day digest aged out a night");
     println!(
         "C5 short: {DAYS} days, {} runs, {} nights, pending by day {by_day:?}, {filed} filed, \
          largest load {}, index lines {}, {} knowledge files archived, {:.1?}",
