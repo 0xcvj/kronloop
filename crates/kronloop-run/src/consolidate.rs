@@ -569,7 +569,7 @@ pub async fn run_consolidation(
         drop_legacy_block_when_filed(&mut up).await;
     }
     after_sleep(&mut up).await;
-    cleanup_old_scratch(dirs, bot_id, &c.id);
+    cleanup_old_scratch(repo, dirs, bot_id, &c.id).await;
     up.flush().await;
     let timed_out = up.timed_out;
     drop(up);
@@ -1057,16 +1057,19 @@ impl kronloop_core::job_install::JobInstaller for NoInstaller {
     }
 }
 
-/// Removes this bot's consolidation folders older than 14 days (never the
-/// current one).
-fn cleanup_old_scratch(dirs: &Dirs, bot_id: &str, current: &str) {
+/// Removes this bot's consolidation folders older than 14 days, never the
+/// current one and never one whose row is `held` or `running` (a held sleep
+/// may wait longer for the owner). A folder whose state cannot be read is
+/// kept; one with no row, or a finished row, goes.
+pub async fn cleanup_old_scratch(repo: &Repo, dirs: &Dirs, bot_id: &str, current: &str) {
     let root = dirs.kronbot_dir(bot_id).join("consolidations");
     let Ok(entries) = std::fs::read_dir(&root) else {
         return;
     };
     let now = std::time::SystemTime::now();
     for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy() == current {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == current {
             continue;
         }
         let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
@@ -1080,7 +1083,15 @@ fn cleanup_old_scratch(dirs: &Dirs, bot_id: &str, current: &str) {
             .ok()
             .and_then(|m| now.duration_since(m).ok())
             .is_some_and(|age| age > SCRATCH_KEEP);
-        if old {
+        if !old {
+            continue;
+        }
+        let open = match repo.consolidation_state(&name).await {
+            Ok(Some(SleepState::Held | SleepState::Running)) => true,
+            Ok(_) => false,
+            Err(_) => true,
+        };
+        if !open {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }

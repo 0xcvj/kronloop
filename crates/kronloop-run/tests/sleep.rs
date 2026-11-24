@@ -1162,3 +1162,61 @@ async fn failed_probe_answer_raises_strike() {
         "strike raised"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cleanup_keeps_held_sleep_scratch() {
+    use kronloop_core::memory::sleep::{SleepFigures, SleepState};
+    let h = H::new().await;
+    let mut ids = Vec::new();
+    for state in [SleepState::Held, SleepState::Completed] {
+        let c = h
+            .repo
+            .claim_consolidation(&h.bot.id, SleepTrigger::Manual, std::process::id())
+            .await
+            .unwrap()
+            .expect("claimed");
+        h.repo
+            .finish_consolidation(&c.id, state, &SleepFigures::default())
+            .await
+            .unwrap();
+        ids.push(c.id);
+    }
+    let running = h
+        .repo
+        .claim_consolidation(&h.bot.id, SleepTrigger::Manual, std::process::id())
+        .await
+        .unwrap()
+        .expect("claimed")
+        .id;
+    let (held, done) = (ids[0].clone(), ids[1].clone());
+    let folder = |id: &str| h.dirs.kronbot_consolidation_dir(&h.bot.id, id);
+    let old = std::time::SystemTime::now() - Duration::from_secs(20 * 24 * 3600);
+    for id in [
+        held.as_str(),
+        done.as_str(),
+        running.as_str(),
+        "no-row-old",
+        "no-row-new",
+    ] {
+        std::fs::create_dir_all(folder(id).join("work")).unwrap();
+        std::fs::write(folder(id).join("scratch.json"), "{}").unwrap();
+        if id != "no-row-new" {
+            std::fs::File::open(folder(id))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+    }
+    kronloop_run::consolidate::cleanup_old_scratch(&h.repo, &h.dirs, &h.bot.id, "current").await;
+    assert!(folder(&held).join("scratch.json").exists(), "held kept");
+    assert!(folder(&running).exists(), "running kept");
+    assert!(folder("no-row-new").exists(), "young folder kept");
+    assert!(
+        !folder(&done).exists(),
+        "finished sleep's old folder removed"
+    );
+    assert!(
+        !folder("no-row-old").exists(),
+        "old folder with no row removed"
+    );
+}
