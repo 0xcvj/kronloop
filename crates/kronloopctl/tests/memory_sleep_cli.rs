@@ -939,3 +939,60 @@ fn test_draft_writes_file_outside_memory_folder_ten_blocks() {
 fn text_of(out: &Output) -> (String, String) {
     text(out)
 }
+
+#[test]
+fn test_read_commands_refused_inside_a_run() {
+    let td = tempfile::tempdir().unwrap();
+    let (_, entity) = bot_with_project(&td);
+    let path = file(&td, "questions.md", &questions(&entity));
+    ok(&td, &["memory", "test", "import", "--bot", "bot", &path]);
+    let path = file(&td, "questions.md", &questions(&entity));
+    let out_file = td.path().join("leak.md");
+    let out_arg = out_file.to_str().unwrap().to_string();
+    for args in [
+        vec!["memory", "test", "list", "--bot", "bot"],
+        vec!["--json", "memory", "test", "list", "--bot", "bot"],
+        vec!["memory", "test", "history", "--bot", "bot"],
+        vec![
+            "memory", "test", "export", "--bot", "bot", "--out", &out_arg,
+        ],
+        vec![
+            "memory",
+            "test",
+            "import",
+            "--bot",
+            "bot",
+            &path,
+            "--dry-run",
+        ],
+        vec!["memory", "test", "run", "--bot", "bot"],
+        vec!["memory", "test", "draft", "--bot", "bot"],
+        vec!["memory", "test", "retire", "--bot", "bot", "x"],
+    ] {
+        let out = cmd(&td)
+            .env("KRONLOOP_RUN_ID", "run-1")
+            .args(&args)
+            .output()
+            .unwrap();
+        let (stdout, stderr) = text(&out);
+        assert!(!out.status.success(), "{args:?}: {stdout}");
+        assert!(
+            stderr.contains("refused inside a run"),
+            "{args:?}: {stderr}"
+        );
+        for secret in ["Rotterdam", "office move", "cat called"] {
+            assert!(
+                !stdout.contains(secret) && !stderr.contains(secret),
+                "{args:?} leaked: {stdout}{stderr}"
+            );
+        }
+    }
+    assert!(!out_file.exists(), "export wrote no file");
+    // Sleeps stay readable inside a run.
+    let out = cmd(&td)
+        .env("KRONLOOP_RUN_ID", "run-1")
+        .args(["memory", "sleeps", "--bot", "bot"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+}

@@ -46,9 +46,15 @@ pub async fn run(rt: &Runtime, cmd: TestCmd, json: bool) -> anyhow::Result<()> {
     match cmd {
         TestCmd::Import(a) => import(rt, a, json).await,
         TestCmd::Export(a) => {
-            let (path, n) =
-                memory_ops::test_export(&rt.repo, &rt.dirs, &a.bot, a.out.as_deref(), &audit(rt))
-                    .await?;
+            let (path, n) = memory_ops::test_export(
+                &rt.repo,
+                &rt.dirs,
+                &a.bot,
+                a.out.as_deref(),
+                kronloop_core::env_mode::in_run(),
+                &audit(rt),
+            )
+            .await?;
             if json {
                 return print_json(&serde_json::json!({ "path": path, "questions": n }));
             }
@@ -87,7 +93,9 @@ pub async fn run(rt: &Runtime, cmd: TestCmd, json: bool) -> anyhow::Result<()> {
             Ok(())
         }
         TestCmd::History(a) => {
-            let runs = memory_ops::test_history(&rt.repo, &a.bot, 50).await?;
+            let runs =
+                memory_ops::test_history(&rt.repo, &a.bot, 50, kronloop_core::env_mode::in_run())
+                    .await?;
             if json {
                 return print_json(&serde_json::to_value(&runs)?);
             }
@@ -120,7 +128,13 @@ pub async fn run(rt: &Runtime, cmd: TestCmd, json: bool) -> anyhow::Result<()> {
             Ok(())
         }
         TestCmd::List(a) => {
-            let qs = memory_ops::test_list(&rt.repo, &a.bot, a.status.as_deref()).await?;
+            let qs = memory_ops::test_list(
+                &rt.repo,
+                &a.bot,
+                a.status.as_deref(),
+                kronloop_core::env_mode::in_run(),
+            )
+            .await?;
             if json {
                 return print_json(&serde_json::to_value(&qs)?);
             }

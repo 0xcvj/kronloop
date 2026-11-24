@@ -972,7 +972,10 @@ pub async fn test_list(
     repo: &Repo,
     bot_ident: &str,
     status: Option<&str>,
+    in_run: bool,
 ) -> CoreResult<Vec<Question>> {
+    // A bot must never read the answers it is graded on.
+    refuse_in_run(in_run, "reading the memory test")?;
     let bot = layout2_bot(repo, bot_ident).await?;
     if let Some(s) = status {
         if !["active", "stale", "needs_confirm", "retired"].contains(&s) {
@@ -983,7 +986,13 @@ pub async fn test_list(
 }
 
 /// `memory test history` / `memory_test_history`: newest first.
-pub async fn test_history(repo: &Repo, bot_ident: &str, limit: i64) -> CoreResult<Vec<TestRunRow>> {
+pub async fn test_history(
+    repo: &Repo,
+    bot_ident: &str,
+    limit: i64,
+    in_run: bool,
+) -> CoreResult<Vec<TestRunRow>> {
+    refuse_in_run(in_run, "reading the memory test")?;
     let bot = layout2_bot(repo, bot_ident).await?;
     repo.list_test_runs(&bot.id, limit).await
 }
@@ -1010,7 +1019,7 @@ pub async fn test_run_layer1(
 }
 
 /// `memory test import` / `memory_test_import`: one line per block. The
-/// dry run checks everything and writes nothing (allowed inside a run).
+/// dry run checks everything and writes nothing. Refused inside a run.
 pub async fn test_import(
     repo: &Repo,
     dirs: &Dirs,
@@ -1022,9 +1031,8 @@ pub async fn test_import(
 ) -> CoreResult<Vec<ImportLine>> {
     let mut bot_id = None;
     let result = async {
-        if !dry_run {
-            refuse_in_run(in_run, "importing test questions")?;
-        }
+        // A dry run too: its report tells which answers check out.
+        refuse_in_run(in_run, "importing test questions")?;
         let bot = layout2_bot(repo, bot_ident).await?;
         bot_id = Some(bot.id.clone());
         repo.import_questions(dirs, &bot, path, dry_run).await
@@ -1065,10 +1073,12 @@ pub async fn test_export(
     dirs: &Dirs,
     bot_ident: &str,
     out: Option<&Path>,
+    in_run: bool,
     audit: &Audit<'_>,
 ) -> CoreResult<(std::path::PathBuf, usize)> {
     let mut bot_id = None;
     let result = async {
+        refuse_in_run(in_run, "exporting the memory test")?;
         let bot = layout2_bot(repo, bot_ident).await?;
         bot_id = Some(bot.id.clone());
         let qs: Vec<Question> = repo

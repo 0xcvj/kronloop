@@ -410,9 +410,11 @@ pub(crate) async fn test_export(
     dirs: &Dirs,
     bot: &str,
     path: Option<&str>,
+    in_run: bool,
     audit: &memory_ops::Audit<'_>,
 ) -> CoreResult<Value> {
-    let (path, n) = memory_ops::test_export(repo, dirs, bot, path.map(Path::new), audit).await?;
+    let (path, n) =
+        memory_ops::test_export(repo, dirs, bot, path.map(Path::new), in_run, audit).await?;
     Ok(json!({ "path": path.to_string_lossy(), "questions": n }))
 }
 
@@ -763,7 +765,7 @@ pub async fn memory_test_history(
     bot: String,
     limit: Option<i64>,
 ) -> Res<Vec<kronloop_core::memory::test::questions::TestRunRow>> {
-    api(memory_ops::test_history(&state.repo, &bot, limit.unwrap_or(60)).await)
+    api(memory_ops::test_history(&state.repo, &bot, limit.unwrap_or(60), in_run()).await)
 }
 
 #[tauri::command]
@@ -772,7 +774,7 @@ pub async fn memory_test_list(
     bot: String,
     status: Option<String>,
 ) -> Res<Vec<kronloop_core::memory::test::Question>> {
-    api(memory_ops::test_list(&state.repo, &bot, status.as_deref()).await)
+    api(memory_ops::test_list(&state.repo, &bot, status.as_deref(), in_run()).await)
 }
 
 #[tauri::command]
@@ -850,7 +852,15 @@ pub async fn memory_test_export(
         sink: &*state.audit_sink,
         ctx: &ctx,
     };
-    api(test_export(&state.repo, &state.dirs, &bot, path.as_deref(), &audit).await)
+    api(test_export(
+        &state.repo,
+        &state.dirs,
+        &bot,
+        path.as_deref(),
+        in_run(),
+        &audit,
+    )
+    .await)
 }
 
 #[cfg(test)]
@@ -1300,26 +1310,31 @@ mod tests {
         .is_err());
 
         let out = f.root.join("export.md");
-        let v = test_export(&f.repo, &f.dirs, "bot", out.to_str(), &ui.audit())
+        let v = test_export(&f.repo, &f.dirs, "bot", out.to_str(), false, &ui.audit())
             .await
             .unwrap();
         assert_eq!(v["questions"], 1);
         assert!(std::fs::read_to_string(&out)
             .unwrap()
             .contains("Which city?"));
-        assert!(
-            test_export(&f.repo, &f.dirs, "bot", Some("/proc/no/x.md"), &ui.audit())
-                .await
-                .is_err()
-        );
+        assert!(test_export(
+            &f.repo,
+            &f.dirs,
+            "bot",
+            Some("/proc/no/x.md"),
+            false,
+            &ui.audit()
+        )
+        .await
+        .is_err());
         assert_eq!(
-            memory_ops::test_list(&f.repo, "bot", Some("active"))
+            memory_ops::test_list(&f.repo, "bot", Some("active"), false)
                 .await
                 .unwrap()
                 .len(),
             1
         );
-        assert!(memory_ops::test_history(&f.repo, "bot", 10)
+        assert!(memory_ops::test_history(&f.repo, "bot", 10, false)
             .await
             .unwrap()
             .is_empty());
@@ -1379,6 +1394,44 @@ mod tests {
             assert!(msg(e).contains("refused inside a run"));
         }
         assert!(runner.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_reads_refused_inside_a_run() {
+        let f = fx(true).await;
+        let ui = Ui::new();
+        let id = hooks_id(&f, "Hooks work in Rotterdam.\n").await;
+        memory_ops::test_save_question(
+            &f.repo,
+            &f.dirs,
+            "bot",
+            None,
+            &form("Where do hooks work?", vec![id]),
+            false,
+            &ui.audit(),
+        )
+        .await
+        .unwrap();
+        let out = f.root.join("leak.md");
+        let errs = vec![
+            memory_ops::test_list(&f.repo, "bot", None, true)
+                .await
+                .unwrap_err(),
+            memory_ops::test_history(&f.repo, "bot", 10, true)
+                .await
+                .unwrap_err(),
+            test_export(&f.repo, &f.dirs, "bot", out.to_str(), true, &ui.audit())
+                .await
+                .unwrap_err(),
+        ];
+        for e in errs {
+            let m = msg(e);
+            assert!(m.contains("refused inside a run"), "{m}");
+            assert!(!m.contains("Rotterdam"), "{m}");
+        }
+        assert!(!out.exists(), "export wrote no file");
+        // Sleeps stay readable.
+        assert!(list_sleeps(&f.repo, "bot", 10).await.is_ok());
     }
 
     #[tokio::test]
