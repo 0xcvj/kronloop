@@ -222,3 +222,17 @@ it("reduced_motion_runs_no_tween", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Apply" }));
   await waitFor(() => expect(to).toHaveBeenCalled());
 });
+
+it("apply_superseded_is_said_once_in_the_row", async () => {
+  const state = { rows: [heldRow()] };
+  setup(state, { memory_sleep_apply: () => {
+    state.rows = [sleep({ id: "h1", state: "superseded" })];
+    throw { kind: "validation", field: "superseded", message: "sleep h1 is superseded: a file changed since it was held; nothing was applied and the next sleep redoes the work" };
+  } });
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  fireEvent.click(await screen.findByRole("button", { name: "Apply" }));
+  expect(await screen.findAllByText(/nothing was applied/)).toHaveLength(1);
+  expect(screen.getByText(/Files changed since this sleep was held/)).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(screen.queryByText("Held for you")).not.toBeInTheDocument();
+});

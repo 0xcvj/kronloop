@@ -28,6 +28,7 @@ function setup(state: { questions: TestQuestion[]; history?: TestRunRow[] }, ext
     memory_test_history: () => state.history ?? [],
     memory_test_list: () => state.questions,
     memory_list_entities: () => [{ id: "fact-ci-1a2b", title: "CI on macOS", status: "superseded" }],
+    memory_test_failing: () => [],
     ...extra,
   });
   return renderWithClient(<TestPart bot={fakeBot()} />);
@@ -222,4 +223,26 @@ it("reduced_motion_runs_no_tween", async () => {
   expect(to).not.toHaveBeenCalled();
   expect(fromTo).not.toHaveBeenCalled();
   expect(flip).not.toHaveBeenCalled();
+});
+
+it("failing_questions_listed_from_backend", async () => {
+  setup({ questions: [] }, { memory_test_failing: () => [
+    { question_id: "q1", text: "How long does CI take on macOS?", category: "single_fact", layer: 1, run_id: "t1", run_at: 1 },
+    { question_id: "q2", text: "Is in-app chat still the plan?", category: "update", layer: 2, run_id: "t1", run_at: 1 },
+  ] });
+  const list = await screen.findByRole("list", { name: "Failing questions" });
+  const items = within(list).getAllByRole("listitem");
+  expect(items[0]).toHaveTextContent("Single factHow long does CI take on macOS?evidence not reached");
+  expect(items[1]).toHaveTextContent("UpdateIs in-app chat still the plan?not answered");
+  expect(invoke).toHaveBeenCalledWith("memory_test_failing", { bot: "bot1" });
+});
+
+it("failing_questions_empty_state", async () => {
+  setup({ questions: [] }, { memory_test_failing: () => [] });
+  expect(await screen.findByText("No question failed in the latest test.")).toBeInTheDocument();
+});
+
+it("failing_questions_failure_shows_reason", async () => {
+  setup({ questions: [] }, { memory_test_failing: () => { throw refused("reading the memory test is refused inside a run"); } });
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the failing questions: reading the memory test is refused inside a run");
 });

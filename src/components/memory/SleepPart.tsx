@@ -62,6 +62,11 @@ function figures(row: SleepRow): string {
   return parts.join(" · ");
 }
 
+/** The backend's refusal of a stale apply: a validation error on field `superseded`. */
+function isSuperseded(error: unknown): boolean {
+  return !!error && typeof error === "object" && (error as { field?: unknown }).field === "superseded";
+}
+
 function guardWords(reason: string | null): string {
   return reason ? GUARD_WORDS[reason] ?? reason : "a safety check tripped";
 }
@@ -151,8 +156,12 @@ export function SleepPart({ bot }: { bot: Kronbot }) {
       : "Discard the held sleep? Nothing from it goes live.";
     if (!confirm(question)) return;
     void action.run(choice, async () => {
-      const result = await (choice === "apply" ? apply : discard).mutateAsync(row.id);
+      // A stale apply is refused as superseded; the refetch has already moved the
+      // row into the list with its own explanation, so it is said there, once.
+      const result = await (choice === "apply" ? apply : discard).mutateAsync(row.id)
+        .catch((error: unknown) => { if (isSuperseded(error)) return null; throw error; });
       if (selected === row.id) setSelected(undefined);
+      if (!result) return "";
       if (choice === "apply") return result.state === "completed" ? "Applied. The held changes are live." : `The sleep is now ${SLEEP_STATE_WORDS[result.state]}.`;
       return result.state === "discarded" ? "Discarded. Nothing from this sleep went live." : `The sleep is now ${SLEEP_STATE_WORDS[result.state]}.`;
     }, { failure: choice === "apply" ? "Could not apply" : "Could not discard", leave: card });

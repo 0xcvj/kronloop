@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import type { TestCategory, TestImportResult, TestQuestion, TestQuestionInput, TestRunRow } from "@/lib/ipc";
 import {
-  useMemoryEntities, useMemoryTestExport, useMemoryTestHistory, useMemoryTestImport, useMemoryTestQuestions,
+  useMemoryEntities, useMemoryTestExport, useMemoryTestFailing, useMemoryTestHistory, useMemoryTestImport, useMemoryTestQuestions,
   useMemoryTestRetireQuestion, useMemoryTestSaveQuestion,
 } from "@/lib/queries";
 import type { Kronbot, MemoryEntity } from "@/types/relay";
@@ -55,6 +55,7 @@ export function TestPart({ bot }: { bot: Kronbot }) {
   const confirmable = live.filter(q => q.status === "needs_confirm");
   const listed = live.filter(q => q.status !== "needs_confirm");
   const entities = useMemoryEntities(bot.id);
+  const failing = useMemoryTestFailing(bot.id);
 
   const save = useMemoryTestSaveQuestion(bot.id);
   const retire = useMemoryTestRetireQuestion(bot.id);
@@ -116,6 +117,18 @@ export function TestPart({ bot }: { bot: Kronbot }) {
       {history.isError ? <p role="alert" className="text-sm text-destructive">Could not load the test history: {errorText(history.error)}</p>
         : !history.data ? <p className="text-sm text-muted-foreground">Loading test history…</p>
         : <Trend rows={history.data} reduced={action.reduced} />}
+    </section>
+
+    <section className="space-y-2 max-w-3xl">
+      <SectionHead>Failing now</SectionHead>
+      {failing.isError ? <p role="alert" className="text-sm text-destructive">Could not load the failing questions: {errorText(failing.error)}</p>
+        : !failing.data ? <p className="text-sm text-muted-foreground">Loading failing questions…</p>
+        : failing.data.length === 0 ? <p className="text-sm text-muted-foreground">No question failed in the latest test.</p>
+        : <ul aria-label="Failing questions" className="divide-y rounded-lg border bg-card">{failing.data.map(item => <li key={`${item.question_id}:${item.layer}`} className="px-4 py-3 flex flex-wrap items-center gap-3 text-sm">
+          <Tag>{CATEGORY_WORDS[item.category] ?? item.category}</Tag>
+          <span>{item.text}</span>
+          <span className="ml-auto text-xs text-muted-foreground">{item.layer === 1 ? "evidence not reached" : "not answered"}</span>
+        </li>)}</ul>}
     </section>
 
     <section className="space-y-3 max-w-2xl">
