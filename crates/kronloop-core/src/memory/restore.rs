@@ -339,6 +339,154 @@ impl Repo {
     }
 }
 
+/// Nightly snapshots kept per bot: the newest 30 days (spec §12.6).
+pub const SNAPSHOT_DAILY_KEEP: i64 = 30;
+/// And the first snapshot of each of the newest 12 months.
+pub const SNAPSHOT_MONTHLY_KEEP: i64 = 12;
+
+/// Copies the regular files and real folders under `from` into `to`.
+/// Symlinks and other special files are skipped. Returns the bytes copied.
+fn copy_tree(from: &Path, to: &Path) -> CoreResult<u64> {
+    std::fs::create_dir_all(to)?;
+    let mut size = 0;
+    let mut entries: Vec<_> = std::fs::read_dir(from)?.filter_map(|e| e.ok()).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let meta = std::fs::symlink_metadata(entry.path())?;
+        let dest = to.join(entry.file_name());
+        if meta.file_type().is_dir() {
+            size += copy_tree(&entry.path(), &dest)?;
+        } else if meta.file_type().is_file() {
+            size += std::fs::copy(entry.path(), &dest)?;
+        }
+    }
+    Ok(size)
+}
+
+impl Repo {
+    /// The nightly snapshot of spec §12.6: one plain copy (no tar) of the
+    /// bot's memory folder in `memory-snapshots/nightly/<date>/` (UTC date
+    /// of `now`), recorded in `memory_snapshots` as that day's `daily` row
+    /// and, for the first snapshot of a month, as the month's `monthly` row.
+    /// A day that already has its snapshot is left as it is. Then only the
+    /// newest [`SNAPSHOT_DAILY_KEEP`] daily and [`SNAPSHOT_MONTHLY_KEEP`]
+    /// monthly rows are kept, and a `nightly/` folder no row points at is
+    /// removed. `memory-snapshots/objects/` (the before-copies revisions
+    /// point at) and every other folder are never touched. Takes no lock:
+    /// sleep already holds the bot lock. Returns tonight's folder.
+    pub async fn snapshot_nightly(
+        &self,
+        dirs: &Dirs,
+        bot: &Kronbot,
+        now: i64,
+    ) -> CoreResult<PathBuf> {
+        let day = chrono::DateTime::from_timestamp_millis(now)
+            .ok_or_else(|| invalid("now", format!("{now} is not a time")))?
+            .date_naive();
+        let date = day.format("%Y-%m-%d").to_string();
+        let month = day.format("%Y-%m").to_string();
+        let scope = bot_scope(&bot.id);
+        let memory = manifest::real_dir(&dirs.kronbot_dir(&bot.id), &["memory"], false)?;
+        let nightly = manifest::real_dir(
+            &dirs.kronbot_dir(&bot.id),
+            &["memory-snapshots", "nightly"],
+            true,
+        )?;
+        let folder = nightly.join(&date);
+        let path = folder.to_string_lossy().into_owned();
+
+        let have: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM memory_snapshots WHERE scope=? AND date=? AND kind='daily')",
+        )
+        .bind(&scope)
+        .bind(&date)
+        .fetch_one(&self.pool)
+        .await?;
+        if !(have && manifest::real_dir(&nightly, &[&date], false).is_ok()) {
+            // Copy into a temporary folder first, so a crash never leaves a
+            // half copy under tonight's name.
+            let tmp = nightly.join(format!(".{date}.{}.tmp", uuid::Uuid::new_v4().simple()));
+            let size = match copy_tree(&memory, &tmp) {
+                Ok(size) => size,
+                Err(e) => {
+                    let _ = std::fs::remove_dir_all(&tmp);
+                    return Err(e);
+                }
+            };
+            match std::fs::symlink_metadata(&folder) {
+                Ok(m) if m.file_type().is_dir() => std::fs::remove_dir_all(&folder)?,
+                Ok(_) => std::fs::remove_file(&folder)?,
+                Err(_) => {}
+            }
+            std::fs::rename(&tmp, &folder)?;
+            let mut tx = self.pool.begin().await?;
+            sqlx::query(
+                "INSERT INTO memory_snapshots(scope,date,kind,path,size) VALUES(?1,?2,'daily',?3,?4)
+                 ON CONFLICT(scope,date,kind) DO UPDATE SET path=excluded.path,size=excluded.size",
+            )
+            .bind(&scope)
+            .bind(&date)
+            .bind(&path)
+            .bind(size as i64)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "INSERT OR IGNORE INTO memory_snapshots(scope,date,kind,path,size) VALUES(?1,?2,'monthly',?3,?4)",
+            )
+            .bind(&scope)
+            .bind(&month)
+            .bind(&path)
+            .bind(size as i64)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+        }
+
+        for (kind, keep) in [
+            ("daily", SNAPSHOT_DAILY_KEEP),
+            ("monthly", SNAPSHOT_MONTHLY_KEEP),
+        ] {
+            sqlx::query(
+                "DELETE FROM memory_snapshots WHERE scope=?1 AND kind=?2 AND date NOT IN
+                   (SELECT date FROM memory_snapshots WHERE scope=?1 AND kind=?2 ORDER BY date DESC LIMIT ?3)",
+            )
+            .bind(&scope)
+            .bind(kind)
+            .bind(keep)
+            .execute(&self.pool)
+            .await?;
+        }
+        // Kept by folder name, not by absolute path: a data directory that
+        // was moved (a restored backup, another host) must not lose its
+        // snapshots because the stored paths name the old place.
+        let kept: Vec<String> = sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT path FROM memory_snapshots WHERE scope=?",
+        )
+        .bind(&scope)
+        .fetch_all(&self.pool)
+        .await?
+        .iter()
+        .filter_map(|p| {
+            Path::new(p)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+        })
+        .collect();
+        for entry in std::fs::read_dir(&nightly)?.filter_map(|e| e.ok()) {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let dated =
+                name.len() == 10 && chrono::NaiveDate::parse_from_str(&name, "%Y-%m-%d").is_ok();
+            let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+            if dated && is_dir && !kept.contains(&name) {
+                std::fs::remove_dir_all(entry.path())?;
+            }
+        }
+        Ok(folder)
+    }
+}
+
 /// `archive/<month>/<rel>`, or a name with 4 hex added when another text
 /// is already there.
 fn archive_rel(

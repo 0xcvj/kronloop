@@ -4,6 +4,7 @@ pub mod budget;
 pub mod checks;
 pub mod claim;
 pub mod golive;
+pub mod part_a;
 pub mod reconcile;
 pub mod revert;
 pub mod scratch;
