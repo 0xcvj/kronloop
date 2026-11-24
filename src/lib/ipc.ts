@@ -131,6 +131,17 @@ export interface TestImportBlock {
 }
 export interface TestImportResult { dry_run: boolean; rejected: number; blocks: TestImportBlock[] }
 export interface TestExportResult { path: string; questions: number }
+/** A question that failed in the newest test run with results. No answer or evidence. */
+export interface FailingQuestion {
+  question_id: string;
+  text: string;
+  category: TestCategory;
+  /** 1 = the evidence could not be reached; 2 = the bot could not answer. */
+  layer: 1 | 2;
+  run_id: string;
+  /** Epoch ms. */
+  run_at: number;
+}
 
 export const ipc = {
   listKronbots: () => invoke<Kronbot[]>("list_kronbots"),
@@ -220,6 +231,7 @@ export const ipc = {
   // The memory test.
   memoryTestHistory: (bot: string, limit?: number | null) =>
     invoke<TestRunRow[]>("memory_test_history", { bot, limit: limit ?? null }),
+  memoryTestFailing: (bot: string) => invoke<FailingQuestion[]>("memory_test_failing", { bot }),
   memoryTestList: (bot: string, status?: TestQuestionStatus | null) =>
     invoke<TestQuestion[]>("memory_test_list", { bot, status: status ?? null }),
   /** `replace`: the id of the question this one replaces (it is retired); null adds. */

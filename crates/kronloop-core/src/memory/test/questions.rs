@@ -401,6 +401,22 @@ pub struct TestRunRow {
     pub created_at: i64,
 }
 
+/// One failed question of the newest test run with results
+/// ([`Repo::latest_failing_questions`]). Deliberately without the answer,
+/// key terms or evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FailingQuestion {
+    pub question_id: String,
+    pub text: String,
+    /// `single_fact | multi_source | temporal | update | abstention`.
+    pub category: String,
+    /// 1 = can the evidence be reached; 2 = can the bot answer.
+    pub layer: i64,
+    pub run_id: String,
+    /// The run's time, epoch ms.
+    pub run_at: i64,
+}
+
 /// Evidence entity ids that hold `id`'s current answer, following
 /// `superseded_by` to the end of the chain (at most 16 steps).
 pub(crate) fn successor<'a>(entities: &'a [Entity], id: &str) -> Option<&'a Entity> {
@@ -592,6 +608,32 @@ impl Repo {
             .collect()
     }
 
+    /// The questions that failed in the bot's newest test run that has
+    /// results (`memory_test_results`), one row per failed layer. A result
+    /// with no verdict (`pass` NULL) is not a fail. Read-only; no answer, key
+    /// terms or evidence, so the owner sees which questions fail and nothing
+    /// a bot could learn from.
+    pub async fn latest_failing_questions(&self, bot_id: &str) -> CoreResult<Vec<FailingQuestion>> {
+        let rows = sqlx::query(
+            "SELECT q.id, q.text, q.category, r.layer, t.id AS run_id, t.created_at              FROM memory_test_results r              JOIN memory_test_runs t ON t.id = r.test_run_id              JOIN memory_test_questions q ON q.id = r.question_id              WHERE r.test_run_id = (                SELECT t2.id FROM memory_test_runs t2 WHERE t2.bot_id = ?1                AND EXISTS (SELECT 1 FROM memory_test_results r2 WHERE r2.test_run_id = t2.id)                ORDER BY t2.created_at DESC, t2.rowid DESC LIMIT 1)              AND r.pass = 0              ORDER BY q.category, q.created_at, q.id, r.layer",
+        )
+        .bind(bot_id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|r| {
+                Ok(FailingQuestion {
+                    question_id: r.try_get("id")?,
+                    text: r.try_get("text")?,
+                    category: r.try_get("category")?,
+                    layer: r.try_get("layer")?,
+                    run_id: r.try_get("run_id")?,
+                    run_at: r.try_get("created_at")?,
+                })
+            })
+            .collect()
+    }
+
     pub async fn set_question_status(&self, id: &str, status: &str) -> CoreResult<()> {
         sqlx::query("UPDATE memory_test_questions SET status = ?2 WHERE id = ?1")
             .bind(id)
@@ -688,6 +730,79 @@ mod tests {
             fx.repo.list_test_runs(&fx.bot.id, 1).await.unwrap().len(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn latest_failing_questions_lists_fails_of_newest_run_only() {
+        let fx = test_support::fixture2().await;
+        let scope = scope_of(&fx.bot.id);
+        assert!(fx
+            .repo
+            .latest_failing_questions(&fx.bot.id)
+            .await
+            .unwrap()
+            .is_empty());
+        for (id, text, category) in [
+            ("q1", "First?", "single_fact"),
+            ("q2", "Second?", "update"),
+            ("q3", "Third?", "temporal"),
+        ] {
+            sqlx::query(
+                "INSERT INTO memory_test_questions(id, scope, category, lang, text, answer, origin,                  weight, split, created_at) VALUES (?1, ?2, ?3, 'en', ?4, 'secret answer', 'owner', 3, 'dev', 1)",
+            )
+            .bind(id)
+            .bind(&scope)
+            .bind(category)
+            .bind(text)
+            .execute(&fx.repo.pool)
+            .await
+            .unwrap();
+        }
+        // r1 older with fails; r2 newest with results; r3 newer still but without results.
+        for (id, at) in [("r1", 1_i64), ("r2", 2), ("r3", 3)] {
+            sqlx::query(
+                "INSERT INTO memory_test_runs(id, bot_id, phase, created_at) VALUES (?1, ?2, 'after', ?3)",
+            )
+            .bind(id)
+            .bind(&fx.bot.id)
+            .bind(at)
+            .execute(&fx.repo.pool)
+            .await
+            .unwrap();
+        }
+        for (run, q, layer, pass) in [
+            ("r1", "q1", 1_i64, Some(0_i64)),
+            ("r1", "q3", 1, Some(0)),
+            ("r2", "q1", 1, Some(1)),
+            ("r2", "q2", 1, Some(1)),
+            ("r2", "q2", 2, Some(0)),
+            ("r2", "q3", 1, None),
+        ] {
+            sqlx::query(
+                "INSERT INTO memory_test_results(test_run_id, question_id, layer, pass, graded_on, grader)                  VALUES (?1, ?2, ?3, ?4, 'answer_only', 'rule')",
+            )
+            .bind(run)
+            .bind(q)
+            .bind(layer)
+            .bind(pass)
+            .execute(&fx.repo.pool)
+            .await
+            .unwrap();
+        }
+        let failing = fx.repo.latest_failing_questions(&fx.bot.id).await.unwrap();
+        assert_eq!(
+            failing,
+            vec![FailingQuestion {
+                question_id: "q2".into(),
+                text: "Second?".into(),
+                category: "update".into(),
+                layer: 2,
+                run_id: "r2".into(),
+                run_at: 2,
+            }]
+        );
+        let json = serde_json::to_string(&failing).unwrap();
+        assert!(!json.contains("secret answer"));
     }
 
     #[test]

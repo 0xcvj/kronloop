@@ -768,6 +768,15 @@ pub async fn memory_test_history(
     api(memory_ops::test_history(&state.repo, &bot, limit.unwrap_or(60), in_run()).await)
 }
 
+/// The questions that failed in the newest test run with results (no answers).
+#[tauri::command]
+pub async fn memory_test_failing(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+) -> Res<Vec<kronloop_core::memory::test::questions::FailingQuestion>> {
+    api(memory_ops::test_failing(&state.repo, &bot, in_run()).await)
+}
+
 #[tauri::command]
 pub async fn memory_test_list(
     state: tauri::State<'_, AppState>,
@@ -1432,6 +1441,58 @@ mod tests {
         assert!(!out.exists(), "export wrote no file");
         // Sleeps stay readable.
         assert!(list_sleeps(&f.repo, "bot", 10).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_failing_lists_newest_fails_and_is_refused_inside_a_run() {
+        let f = fx(true).await;
+        let ui = Ui::new();
+        let id = hooks_id(&f, "Hooks work in Rotterdam.\n").await;
+        let q = memory_ops::test_save_question(
+            &f.repo,
+            &f.dirs,
+            "bot",
+            None,
+            &form("Where do hooks work?", vec![id]),
+            false,
+            &ui.audit(),
+        )
+        .await
+        .unwrap();
+        assert!(memory_ops::test_failing(&f.repo, "bot", false)
+            .await
+            .unwrap()
+            .is_empty());
+        sqlx::query(
+            "INSERT INTO memory_test_runs(id, bot_id, phase, created_at) VALUES ('tr1', ?1, 'after', 5)",
+        )
+        .bind(&f.bot)
+        .execute(&f.repo.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO memory_test_results(test_run_id, question_id, layer, pass, graded_on, grader) \
+             VALUES ('tr1', ?1, 1, 0, 'answer_only', 'rule')",
+        )
+        .bind(&q.id)
+        .execute(&f.repo.pool)
+        .await
+        .unwrap();
+        let failing = memory_ops::test_failing(&f.repo, "bot", false)
+            .await
+            .unwrap();
+        assert_eq!(failing.len(), 1);
+        assert_eq!(failing[0].question_id, q.id);
+        assert_eq!(failing[0].text, "Where do hooks work?");
+        assert_eq!(failing[0].layer, 1);
+        let json = serde_json::to_string(&failing).unwrap();
+        assert!(!json.contains("Rotterdam"), "{json}");
+        // Inside a run: refused, and nothing of the question leaks into the reason.
+        let m = msg(memory_ops::test_failing(&f.repo, "bot", true)
+            .await
+            .unwrap_err());
+        assert!(m.contains("refused inside a run"), "{m}");
+        assert!(!m.contains("hooks"), "{m}");
     }
 
     #[tokio::test]

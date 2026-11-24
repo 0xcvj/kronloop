@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
-import { leaveRow, lineIn, useMotion, captureRows, flipFrom } from "@/lib/motion";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { barTo, leaveRow, lineIn, useMotion, captureRows, flipFrom } from "@/lib/motion";
 import { useGSAP } from "@gsap/react";
 
 // Shared by the Memory tab parts and the Owner page. Every action follows
@@ -90,6 +90,25 @@ export function SectionHead({ children }: { children: React.ReactNode }) {
 /** Characters as the backend counts them (Unicode scalar values). */
 export function charCount(text: string): number {
   return Array.from(text).length;
+}
+
+/** A share bar (the Loads part's pattern): the final scale is in the markup; GSAP tweens `scaleX` from the previous share (none under reduced motion). */
+export function ShareBar({ ratio, tone = "muted", reduced, label }: { ratio: number; tone?: "muted" | "error"; reduced: () => boolean; label?: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const previous = useRef(0);
+  const scale = Math.max(0, Math.min(1, ratio));
+  useLayoutEffect(() => { barTo(ref.current, previous.current, scale, reduced()); previous.current = scale; }, [scale]);
+  return <div className="h-1.5 rounded-full bg-muted overflow-hidden" role={label ? "img" : "presentation"} aria-label={label}>
+    <div ref={ref} data-bar className={`h-full origin-left ${tone === "error" ? "bg-destructive" : "bg-foreground/60"}`} style={{ transform: `scaleX(${scale})` }} />
+  </div>;
+}
+
+/** "45s", "1m 20s", "2h 5m". */
+export function duration(ms: number): string {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
+  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
 }
 
 export function dateTime(ms: number): string {

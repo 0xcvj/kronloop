@@ -997,6 +997,20 @@ pub async fn test_history(
     repo.list_test_runs(&bot.id, limit).await
 }
 
+/// `memory_test_failing`: the questions that failed in the newest test run
+/// with results (no answers). Refused inside a run like every test read.
+/// Desktop only: the `kronloopctl` binary has no command for it yet.
+#[allow(dead_code)]
+pub async fn test_failing(
+    repo: &Repo,
+    bot_ident: &str,
+    in_run: bool,
+) -> CoreResult<Vec<kronloop_core::memory::test::questions::FailingQuestion>> {
+    refuse_in_run(in_run, "reading the memory test")?;
+    let bot = layout2_bot(repo, bot_ident).await?;
+    repo.latest_failing_questions(&bot.id).await
+}
+
 /// `memory test run --layer 1`: layer 1 now (Rust only, no model); one
 /// `memory_test_runs` row (phase `after`, no sleep).
 pub async fn test_run_layer1(

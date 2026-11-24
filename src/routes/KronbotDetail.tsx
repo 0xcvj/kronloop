@@ -11,6 +11,8 @@ import { ChangesPart } from "@/components/memory/ChangesPart";
 import { ReviewPart } from "@/components/memory/ReviewPart";
 import { NotesPart } from "@/components/memory/NotesPart";
 import { SafetyPart } from "@/components/memory/SafetyPart";
+import { SleepPart } from "@/components/memory/SleepPart";
+import { TestPart } from "@/components/memory/TestPart";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MemoryDiff, memoryApi, diffCounts, relativeTime } from "@/components/MemoryDiff";
 import { Textarea } from "@/components/ui/textarea";
@@ -46,8 +48,8 @@ export default function KronbotDetail() {
 
 
 // The Memory tab: layout 1 bots keep today's MemoryTab and get the UpgradeCard;
-// layout 2 bots get the parts. Sleep, Test and Reminders are not rendered in M1
-// (their backends do not exist yet). Upgrade and downgrade leave their
+// layout 2 bots get the parts, Sleep and Test included. Reminders are not
+// rendered (their backend does not exist yet). Upgrade and downgrade leave their
 // confirmation here, because the part that ran them is replaced.
 export function MemorySection({ bot }: { bot: Kronbot }) {
   const [notice, setNotice] = useState<string>();
@@ -61,7 +63,7 @@ export function MemorySection({ bot }: { bot: Kronbot }) {
   </div>;
 }
 
-const PARTS = [["loads", "Loads"], ["knows", "Knows"], ["changes", "Changes"], ["review", "Review"], ["notes", "Notes"], ["safety", "Safety"]] as const;
+const PARTS = [["loads", "Loads"], ["knows", "Knows"], ["changes", "Changes"], ["review", "Review"], ["notes", "Notes"], ["sleep", "Sleep"], ["test", "Test"], ["safety", "Safety"]] as const;
 type Part = typeof PARTS[number][0];
 
 export function MemoryParts({ bot, onNotice }: { bot: Kronbot; onNotice: (text: string) => void }) {
@@ -83,7 +85,8 @@ export function MemoryParts({ bot, onNotice }: { bot: Kronbot; onNotice: (text: 
     <div role="tablist" aria-label="Memory parts" className="flex flex-wrap gap-4 text-sm">{PARTS.map(([value, label]) => <button type="button" key={value} role="tab" id={`memory-part-${value}`} aria-selected={part === value} aria-controls="memory-part-panel" className={part === value ? "font-semibold text-foreground" : "font-medium text-muted-foreground hover:text-foreground"} onClick={() => pick(value)}>{label}</button>)}</div>
     <div ref={panel} id="memory-part-panel" role="tabpanel" aria-labelledby={`memory-part-${part}`}>
       {part === "loads" ? <LoadsPart bot={bot} /> : part === "knows" ? <KnowsPart bot={bot} /> : part === "changes" ? <ChangesPart bot={bot} />
-        : part === "review" ? <ReviewPart bot={bot} /> : part === "notes" ? <NotesPart bot={bot} /> : <SafetyPart bot={bot} onNotice={onNotice} />}
+        : part === "review" ? <ReviewPart bot={bot} /> : part === "notes" ? <NotesPart bot={bot} />
+        : part === "sleep" ? <SleepPart bot={bot} /> : part === "test" ? <TestPart bot={bot} /> : <SafetyPart bot={bot} onNotice={onNotice} />}
     </div>
   </div>;
 }

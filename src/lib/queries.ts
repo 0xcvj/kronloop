@@ -184,6 +184,7 @@ export const memoryKeys = {
   sleeps: (bot: string) => ["memory", "sleeps", bot] as const,
   sleep: (id: string) => ["memory", "sleep", id] as const,
   testHistory: (bot: string) => ["memory", "test-history", bot] as const,
+  testFailing: (bot: string) => ["memory", "test-failing", bot] as const,
   testQuestions: (bot: string, status: TestQuestionStatus | null) => ["memory", "test-questions", bot, status] as const,
   ownerProfile: ["owner-profile"] as const,
 };
@@ -237,6 +238,9 @@ export function useMemorySleep(id: string | undefined) {
 }
 export function useMemoryTestHistory(bot: string | undefined) {
   return useQuery({ queryKey: memoryKeys.testHistory(bot ?? ""), queryFn: () => ipc.memoryTestHistory(bot!), enabled: !!bot });
+}
+export function useMemoryTestFailing(bot: string | undefined) {
+  return useQuery({ queryKey: memoryKeys.testFailing(bot ?? ""), queryFn: () => ipc.memoryTestFailing(bot!), enabled: !!bot });
 }
 export function useMemoryTestQuestions(bot: string | undefined, status: TestQuestionStatus | null = null) {
   return useQuery({ queryKey: memoryKeys.testQuestions(bot ?? "", status), queryFn: () => ipc.memoryTestList(bot!, status), enabled: !!bot });

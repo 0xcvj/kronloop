@@ -51,7 +51,7 @@ export function StatusBar() {
 
 // The Memory segment's dot tweens its colour when the level changes, and only
 // then (MOTION.md "Status": no idle animation; nothing under reduced motion).
-function MemoryDot({ level }: { level: HealthLevel }) {
+export function MemoryDot({ level }: { level: HealthLevel }) {
   const ref = useRef<HTMLSpanElement>(null);
   const { reduced } = useMotion(ref);
   const previous = useRef<{ level: HealthLevel; colour: string } | null>(null);
