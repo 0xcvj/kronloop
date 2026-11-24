@@ -477,7 +477,7 @@ impl Repo {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::questions::test_support::fixture2;
     use super::*;
     use crate::memory::index::test_support::{fm, ms, Fixture};

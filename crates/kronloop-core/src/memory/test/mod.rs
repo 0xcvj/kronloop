@@ -10,6 +10,7 @@
 
 pub mod import;
 pub mod questions;
+pub mod seed;
 
 pub use import::{parse_question_file, render_question_file, DraftQuestion, ImportLine, Imported};
 pub use questions::{key_terms, Category, NewQuestion, Origin, Phase, Question, Split};
