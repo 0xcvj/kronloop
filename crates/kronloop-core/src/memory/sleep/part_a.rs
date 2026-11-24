@@ -452,16 +452,22 @@ impl Repo {
         .await?;
         over.extend(flagged);
 
-        let overrides: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM kronbot_memory_revisions
+        // Files (relative to `memory/`) with an uncleared `override`
+        // revision since the last good sleep, still live knowledge files.
+        let live_paths: BTreeSet<&str> = entities.iter().map(|e| e.path.as_str()).collect();
+        let overrides: Vec<String> = sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT file FROM kronbot_memory_revisions
              WHERE kronbot_id=?1 AND created_at>?2 AND \"override\"=1
                AND trust_cleared_at IS NULL AND purged_at IS NULL
-             ORDER BY created_at, id",
+             ORDER BY file",
         )
         .bind(&bot.id)
         .bind(cutoff)
         .fetch_all(&self.pool)
-        .await?;
+        .await?
+        .into_iter()
+        .filter(|file| live_paths.contains(file.as_str()))
+        .collect();
 
         let counters = self.skill_counters(&bot.id).await?;
         let review_skills = entities
@@ -1226,6 +1232,71 @@ mod tests {
                 "skl-release-notes-0002".to_string()
             )]
         );
+        assert!(work.needs_model());
+    }
+
+    #[tokio::test]
+    async fn override_revisions_listed_by_file_path() {
+        use crate::kronbot::memory::{NewRevision, RevisionSource};
+        let (f, bot, c) = layout2().await;
+        let t0 = "2026-11-01T00:00:00Z";
+        let changed = vec![
+            project(&f, "a", t0, "source_trust: exposed\n"),
+            project(&f, "b", t0, "source_trust: exposed\n"),
+        ];
+        f.refresh(&changed, ms(t0)).await;
+        let last_good = ms("2026-11-10T22:00:00Z");
+        sqlx::query(
+            "INSERT INTO memory_consolidations(id,scope,bot_id,trigger,state,started_at,ended_at)
+             VALUES('done',?1,?2,'schedule','completed',?3,?3)",
+        )
+        .bind(scope_of(&bot.id))
+        .bind(&bot.id)
+        .bind(last_good)
+        .execute(&f.repo.pool)
+        .await
+        .unwrap();
+        // a: two overrides after the last good sleep; b: one before it;
+        // gone: one after it, but the file no longer exists.
+        for (file, at) in [
+            ("projects/a.md", last_good + 1),
+            ("projects/a.md", last_good + 2),
+            ("projects/b.md", last_good - 1),
+            ("projects/gone.md", last_good + 3),
+        ] {
+            let rev = f
+                .repo
+                .record_revision(
+                    &f.dirs,
+                    NewRevision {
+                        bot: &bot,
+                        file,
+                        before: Some("old"),
+                        after: Some("new"),
+                        source: RevisionSource::Run,
+                        run_id: None,
+                        author: "bot",
+                        rank: "bot",
+                        source_trust: "exposed",
+                        suspect: &[],
+                        over_limit: false,
+                        r#override: true,
+                        orphaned: false,
+                        consolidation_id: None,
+                        entity_id: None,
+                    },
+                )
+                .await
+                .unwrap();
+            sqlx::query("UPDATE kronbot_memory_revisions SET created_at=? WHERE id=?")
+                .bind(at)
+                .bind(&rev.id)
+                .execute(&f.repo.pool)
+                .await
+                .unwrap();
+        }
+        let work = sleep(&f, &bot, &c, ms("2026-11-20T22:00:00Z")).await.work;
+        assert_eq!(work.overrides, vec!["projects/a.md".to_string()]);
         assert!(work.needs_model());
     }
 
