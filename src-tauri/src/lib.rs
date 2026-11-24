@@ -138,6 +138,7 @@ pub fn run() {
             commands::memory::memory_sleep_discard,
             commands::memory::memory_set_sleep_time,
             commands::memory::memory_test_history,
+            commands::memory::memory_test_failing,
             commands::memory::memory_test_list,
             commands::memory::memory_test_save_question,
             commands::memory::memory_test_retire_question,
