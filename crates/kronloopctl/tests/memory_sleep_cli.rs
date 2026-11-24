@@ -1,7 +1,9 @@
 //! `kronloopctl memory sleep …` and `memory test …` (plan Task 22) driven as
 //! the real binary against a temp data dir, with the fake scheduler alone on
 //! PATH (`support`). The "model" is the fake-claude fixture behind a
-//! `claude` wrapper in the same folder. State the CLI cannot make by itself
+//! `claude` wrapper in the same folder. A sleep the tests need runs in this
+//! process through the runner library (`sleep_in_process`), never through
+//! a prebuilt runner binary. State the CLI cannot make by itself
 //! (a held or running sleep) is written straight into the database. No
 //! model call, no real scheduler, no real wait.
 #![cfg(unix)]
@@ -389,13 +391,36 @@ fn sleep_dry_run_prints_work_spawns_nothing() {
 
 // ---- sleeps, sleep-show, sleep-revert ----
 
-fn runner_bin() -> std::path::PathBuf {
-    let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop();
-    p.pop();
-    p.push("target/debug/kronloop-run");
-    assert!(p.exists(), "build kronloop-run first: {}", p.display());
-    p
+/// The in-process sleeps share the process PATH (the runner looks up the
+/// `claude` on it): one at a time.
+static SLEEP_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// One sleep (trigger `manual`) in this process, through the runner
+/// library, with the fake model of `fake_model` on PATH. No prebuilt
+/// runner binary is used. Returns the sleep's exit code.
+fn sleep_in_process(td: &TempDir, bot: &str) -> i32 {
+    let _one = SLEEP_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let bin = support::fake_systemd(td);
+    let old_path = std::env::var_os("PATH");
+    std::env::set_var("PATH", &bin);
+    std::env::remove_var("KRONLOOP_RUN_ID");
+    let bot = bot.to_string();
+    let code = core(td, async move |repo, dirs| {
+        kronloop_run::consolidate::run_consolidation(
+            repo,
+            dirs,
+            &bot,
+            kronloop_core::memory::sleep::SleepTrigger::Manual,
+            None,
+        )
+        .await
+        .unwrap()
+    });
+    match old_path {
+        Some(p) => std::env::set_var("PATH", p),
+        None => std::env::remove_var("PATH"),
+    }
+    code
 }
 
 #[test]
@@ -409,16 +434,7 @@ fn sleep_revert_restores_and_reports() {
         &td,
         "case \"$*\" in *TASK.md*)\n  sed -i 's/Rotterdam/Amsterdam/' files/projects/move.md\n  sed -i 's/^\\[ \\] \\(n-[0-9]*\\) /[drop] \\1 /' NOTES.md ;;\nesac\n",
     );
-    let bin = support::fake_systemd(&td);
-    let status = std::process::Command::new(runner_bin())
-        .args(["--consolidate", &bot, "--trigger", "manual"])
-        .env_clear()
-        .env("PATH", &bin)
-        .env("HOME", td.path().join("home"))
-        .env("KRONLOOP_DATA_DIR", td.path())
-        .status()
-        .unwrap();
-    assert!(status.success());
+    assert_eq!(sleep_in_process(&td, &bot), 0);
     assert!(model_calls(&td) >= 1);
     let list = ok(&td, &["memory", "sleeps", "--bot", "bot"]);
     assert_eq!(list[0]["state"], "completed", "{list}");
@@ -467,16 +483,7 @@ fn sleep_revert_lists_later_changed_file_as_conflict() {
         &td,
         "case \"$*\" in *TASK.md*) sed -i 's/Rotterdam/Amsterdam/' files/projects/move.md ;; esac\n",
     );
-    let bin = support::fake_systemd(&td);
-    let status = std::process::Command::new(runner_bin())
-        .args(["--consolidate", &bot])
-        .env_clear()
-        .env("PATH", &bin)
-        .env("HOME", td.path().join("home"))
-        .env("KRONLOOP_DATA_DIR", td.path())
-        .status()
-        .unwrap();
-    assert!(status.success());
+    assert_eq!(sleep_in_process(&td, &bot), 0);
     let id = ok(&td, &["memory", "sleeps", "--bot", "bot"])[0]["id"]
         .as_str()
         .unwrap()
