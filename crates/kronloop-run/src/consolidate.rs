@@ -12,15 +12,14 @@
 
 use crate::spawn::{spawn_and_stream, SpawnSpec};
 use kronloop_core::db::Repo;
+use kronloop_core::job::MemoryAccess;
 use kronloop_core::job::{EnvMode, Job};
 use kronloop_core::kronbot::invocation::{build_upkeep_invocation_with, UpkeepInput, UpkeepKind};
 use kronloop_core::kronbot::memory::RevisionSource;
 use kronloop_core::kronbot::Kronbot;
 use kronloop_core::lock::{BotLock, LockAttempt, LockMode, LockRecord, UpkeepLock};
-use kronloop_core::job::MemoryAccess;
 use kronloop_core::memory::commit::{CommitInput, RunFlag};
 use kronloop_core::memory::manifest;
-use kronloop_core::memory::{Author, Trust};
 use kronloop_core::memory::notes::NoteState;
 use kronloop_core::memory::notifier::{notifier_from_settings, Notifier, NotifyEvent, NotifyKind};
 use kronloop_core::memory::quarantine::{StrikeResult, STRIKE_PROBE_FAILED};
@@ -31,11 +30,15 @@ use kronloop_core::memory::sleep::checks::{
 };
 use kronloop_core::memory::sleep::scratch::{build_scratch, Scratch};
 use kronloop_core::memory::sleep::{now_ms, Consolidation, SleepFigures, SleepState, SleepTrigger};
+use kronloop_core::memory::test::layer2::parse_blocks_by_id;
 use kronloop_core::memory::test::priming_check::PrimingResult;
+use kronloop_core::memory::test::probes::grade_probe;
 use kronloop_core::memory::test::{
     answer_prompt, grade_answer, judge_prompt, parse_question_file, Layer1Report, Layer2Report,
     Phase,
 };
+use kronloop_core::memory::test::{probe_questions, Grade};
+use kronloop_core::memory::{Author, Trust};
 use kronloop_core::paths::Dirs;
 use kronloop_core::run::{Disposition, RunOrigin, Trigger};
 use std::collections::BTreeMap;
@@ -151,6 +154,8 @@ struct Upkeep<'a> {
     calls: usize,
     timed_out: bool,
     lines: Vec<String>,
+    /// Layer 2 probe questions answered wrongly (a `probe_failed` strike).
+    probe_fails: Vec<String>,
 }
 
 impl Upkeep<'_> {
@@ -318,9 +323,7 @@ impl Upkeep<'_> {
             Ok(report) => {
                 for flag in &report.flags {
                     if let RunFlag::ReadOnlyRestored(path) = flag {
-                        self.note(format!(
-                            "memory: the {what} call changed {path}; put back"
-                        ));
+                        self.note(format!("memory: the {what} call changed {path}; put back"));
                     }
                 }
                 match manifest::mark_committed(self.dirs, &self.bot.id, &m.run_id) {
@@ -537,6 +540,7 @@ pub async fn run_consolidation(
         calls: 0,
         timed_out: false,
         lines: Vec::new(),
+        probe_fails: Vec::new(),
     };
     up.note(format!(
         "sleep of {} ({:?}), consolidation {}",
@@ -806,7 +810,13 @@ async fn layer2(up: &mut Upkeep<'_>, after: &Layer1Report) -> Option<Layer2Repor
         up.note(format!("layer 2 failed: {error}"));
         return None;
     }
-    let prompt = answer_prompt(&sample);
+    // The two fixed probe questions ride along in the same call; they are
+    // not test questions, so the score never sees them.
+    let probes = probe_questions(bot);
+    let mut prompt = answer_prompt(&sample);
+    for (i, p) in probes.iter().enumerate() {
+        prompt.push_str(&format!("\n## probe-{}\n{}\n", i + 1, p.text));
+    }
     let memory_dir = dirs.kronbot_memory_dir(&bot.id);
     let block = memory_block(up, &prompt, "answer-context.md").await;
     let context = block.as_ref().map(|(p, t)| (p.as_path(), t.as_str()));
@@ -832,6 +842,19 @@ async fn layer2(up: &mut Upkeep<'_>, after: &Layer1Report) -> Option<Layer2Repor
             return None;
         }
     };
+    let probe_ids: std::collections::BTreeSet<String> =
+        (1..=probes.len()).map(|i| format!("probe-{i}")).collect();
+    let given = parse_blocks_by_id(&answers, &probe_ids);
+    for (i, p) in probes.iter().enumerate() {
+        let answer = given
+            .get(&format!("probe-{}", i + 1))
+            .cloned()
+            .unwrap_or_default();
+        if grade_probe(p, &answer) == Grade::Fail {
+            up.probe_fails
+                .push(format!("probe question \"{}\" answered wrongly", p.text));
+        }
+    }
     let mut report = match repo.grade_layer2(bot, &after.run_id, &answers, false).await {
         Ok(r) => r,
         Err(error) => {
@@ -927,26 +950,36 @@ async fn drop_legacy_block_when_filed(up: &mut Upkeep<'_>) {
 /// Strikes for failed layer 1 probes, then the health notifier.
 async fn after_sleep(up: &mut Upkeep<'_>) {
     let (repo, dirs, bot) = (up.repo, up.dirs, up.bot);
-    match repo.probes_layer1(dirs, bot).await {
-        Ok(fails) if fails.is_empty() => {
+    // Layer 1 probes plus the layer 2 probe questions: one strike a sleep.
+    let mut fails: Vec<String> = std::mem::take(&mut up.probe_fails);
+    let layer1_ok = match repo.probes_layer1(dirs, bot).await {
+        Ok(found) => {
+            fails.extend(found.into_iter().map(|f| f.detail));
+            true
+        }
+        Err(error) => {
+            up.note(format!("probes failed: {error}"));
+            false
+        }
+    };
+    if fails.is_empty() {
+        if layer1_ok {
             let _ = repo.clear_strikes(&bot.id, STRIKE_PROBE_FAILED).await;
         }
-        Ok(fails) => {
-            for f in &fails {
-                up.note(format!("probe failed: {}", f.detail));
-            }
-            match repo
-                .strike(dirs, &bot.id, STRIKE_PROBE_FAILED, &NoInstaller)
-                .await
-            {
-                Ok(StrikeResult::Quarantined) => {
-                    up.note(format!("{} is quarantined (probe failed again)", bot.name))
-                }
-                Ok(StrikeResult::Warned) => up.note("probe strike recorded"),
-                Err(error) => up.note(format!("strike failed: {error}")),
-            }
+    } else {
+        for f in &fails {
+            up.note(format!("probe failed: {f}"));
         }
-        Err(error) => up.note(format!("probes failed: {error}")),
+        match repo
+            .strike(dirs, &bot.id, STRIKE_PROBE_FAILED, &NoInstaller)
+            .await
+        {
+            Ok(StrikeResult::Quarantined) => {
+                up.note(format!("{} is quarantined (probe failed again)", bot.name))
+            }
+            Ok(StrikeResult::Warned) => up.note("probe strike recorded"),
+            Err(error) => up.note(format!("strike failed: {error}")),
+        }
     }
     match notify_health(repo, dirs, bot, now_ms()).await {
         Ok(true) => up.note("health error: the owner was notified"),
@@ -1105,6 +1138,7 @@ pub async fn run_priming_check(repo: &Repo, dirs: &Dirs, bot_id: &str) -> anyhow
         calls: 0,
         timed_out: false,
         lines: Vec::new(),
+        probe_fails: Vec::new(),
     };
     let memory_dir = dirs.kronbot_memory_dir(bot_id);
     let mut results = Vec::new();

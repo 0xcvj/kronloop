@@ -248,7 +248,8 @@ impl UpkeepLock {
             if tokio::time::Instant::now() >= deadline {
                 return Ok(None);
             }
-            tokio::time::sleep_until((tokio::time::Instant::now() + upkeep_poll()).min(deadline)).await;
+            tokio::time::sleep_until((tokio::time::Instant::now() + upkeep_poll()).min(deadline))
+                .await;
         }
     }
 }

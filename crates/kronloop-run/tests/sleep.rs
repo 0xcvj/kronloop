@@ -416,6 +416,18 @@ async fn day_with_changes_one_sleep_at_most_four_invocations() {
         h.one_i64("SELECT count(*) FROM memory_notes WHERE state='dropped'"),
         1
     );
+    let strikes: Option<String> = h
+        .conn()
+        .query_row(
+            "SELECT auto_quarantine_strikes FROM kronbots WHERE id=?1",
+            [&h.bot.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        !strikes.unwrap_or_default().contains("probe_failed"),
+        "good probe answers raise no strike"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1097,8 +1109,16 @@ async fn answering_run_cannot_change_memory() {
     );
     let revisions = |h: &H| h.one_i64("SELECT count(*) FROM kronbot_memory_revisions");
     h.sleep(&h.bot, SleepTrigger::Schedule).await;
-    assert!(h.calls().iter().any(|c| c.starts_with("answer")), "{:?}", h.calls());
-    assert_eq!(h.live_files(&h.bot), tree(&snap), "byte for byte as before the call");
+    assert!(
+        h.calls().iter().any(|c| c.starts_with("answer")),
+        "{:?}",
+        h.calls()
+    );
+    assert_eq!(
+        h.live_files(&h.bot),
+        tree(&snap),
+        "byte for byte as before the call"
+    );
     let keep = std::fs::read_to_string(memory.join("projects/keep.md")).unwrap();
     assert!(keep.contains("Kept as is."));
     let before = revisions(&h);
@@ -1110,7 +1130,11 @@ async fn answering_run_cannot_change_memory() {
     assert_eq!(revisions(&h), before);
     let log: String = h
         .conn()
-        .query_row("SELECT log_path FROM runs WHERE trigger='consolidation'", [], |r| r.get(0))
+        .query_row(
+            "SELECT log_path FROM runs WHERE trigger='consolidation'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     let log = std::fs::read_to_string(log).unwrap();
     assert!(log.contains("put back"), "{log}");
