@@ -1,6 +1,6 @@
 //! Grading by rule (spec §7.7, layer 2 step 2) and the auto-revert rule.
 
-use super::layer1::Layer1Report;
+use super::layer1::{EvidenceState, Layer1Report};
 use super::layer2::Layer2Report;
 use super::questions::{Category, Question};
 use crate::db::Repo;
@@ -121,8 +121,10 @@ impl Repo {
             .owner_evidence_lost
             .iter()
             .filter(|id| {
-                !before.owner_evidence_lost.contains(id)
-                    && before.items.iter().any(|i| i.question_id == **id)
+                before
+                    .items
+                    .iter()
+                    .any(|i| i.question_id == **id && i.state == EvidenceState::Intact)
             })
             .cloned()
             .collect();

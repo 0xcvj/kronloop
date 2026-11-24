@@ -17,5 +17,11 @@ pub mod probes;
 pub mod questions;
 pub mod seed;
 
+pub use grade::{grade_answer, Grade, RevertReason};
 pub use import::{parse_question_file, render_question_file, DraftQuestion, ImportLine, Imported};
+pub use layer1::{EvidenceState, Layer1Item, Layer1Report};
+pub use layer2::{answer_prompt, judge_prompt, Layer2Report, Regression};
+pub use priming_check::{PrimingCheckPlan, PrimingInvocation, PrimingResult, PrimingSummary};
+pub use probes::{probe_questions, ProbeFail, ProbeKind, PROBE_QUESTIONS};
 pub use questions::{key_terms, Category, NewQuestion, Origin, Phase, Question, Split};
+pub use seed::{ConfirmItem, StaleReport};
