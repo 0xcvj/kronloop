@@ -220,9 +220,16 @@ impl Repo {
         .bind(&bot.id)
         .fetch_all(&self.pool)
         .await?;
+        // In mechanical mode the model part is paused, so a mechanical night
+        // says nothing about the model: only a `completed` sleep ends the run
+        // of failures (the rule of the mode switch). In full mode a
+        // mechanical night is a quiet, healthy night and resets it.
+        let mechanical = self.sleep_settings(&bot.id).await?.consolidation_mode
+            == crate::memory::settings::ConsolidationMode::Mechanical;
         for (state, _, _) in &rows {
             match state.as_str() {
-                "completed" | "completed_mechanical" => break,
+                "completed" => break,
+                "completed_mechanical" if !mechanical => break,
                 "failed_model" | "failed" | "reverted_by_test" => h.failures_in_a_row += 1,
                 _ => {}
             }
@@ -256,6 +263,17 @@ impl Repo {
                 h.failures_in_a_row,
                 if h.failures_in_a_row == 1 { "" } else { "s" }
             ));
+        }
+        if mechanical {
+            let line = "the model part of sleep is paused: mechanical mode";
+            let model_failures = self.consecutive_model_failures(&bot.id).await?;
+            if model_failures >= FAILURES_ERROR {
+                h.errors.push(format!(
+                    "{line} after {model_failures} model failures since the last completed sleep"
+                ));
+            } else {
+                h.warns.push(line.to_string());
+            }
         }
         match h.overdue_ms {
             Some(o) if o > OVERDUE_ERROR_MS => h.errors.push(format!(
@@ -894,6 +912,56 @@ mod tests {
         let (l, lines) = level(&f, NOW).await;
         assert_eq!(l, Level::Error);
         assert_eq!(lines[0], "1 held sleep older than 7 days");
+    }
+
+    async fn set_mode(f: &Fixture, mode: &str) {
+        sqlx::query("UPDATE kronbots SET consolidation_mode = ?1 WHERE id = ?2")
+            .bind(mode)
+            .bind(&f.bot.id)
+            .execute(&f.repo.pool)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn mechanical_mode_after_three_failures_stays_error() {
+        let f = Fixture::new().await;
+        let bot = layout2(&f).await;
+        const H: i64 = 3_600_000;
+        sleep_row(&f, "s1", "failed_model", NOW - 72 * H).await;
+        sleep_row(&f, "s2", "failed_model", NOW - 48 * H).await;
+        sleep_row(&f, "s3", "failed_model", NOW - 24 * H).await;
+        set_mode(&f, "mechanical").await;
+        sleep_row(&f, "s4", "completed_mechanical", NOW - H).await;
+        let h = f.repo.sleep_health(&bot, NOW).await.unwrap();
+        assert_eq!(h.last_good_sleep, Some(NOW - H), "still a good sleep");
+        assert!(
+            h.errors.iter().any(|e| e.contains("mechanical mode")),
+            "{h:?}"
+        );
+        let (l, lines) = level(&f, NOW).await;
+        assert_eq!(l, Level::Error);
+        assert!(
+            lines.iter().any(|l| l.contains("mechanical mode")),
+            "{lines:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn owner_chosen_mechanical_mode_is_warn_not_error() {
+        let f = Fixture::new().await;
+        let bot = layout2(&f).await;
+        set_mode(&f, "mechanical").await;
+        sleep_row(&f, "s1", "completed_mechanical", NOW - 3_600_000).await;
+        let h = f.repo.sleep_health(&bot, NOW).await.unwrap();
+        assert!(h.errors.is_empty(), "{h:?}");
+        assert!(
+            h.warns
+                .iter()
+                .any(|w| w == "the model part of sleep is paused: mechanical mode"),
+            "{h:?}"
+        );
+        assert_eq!(level(&f, NOW).await.0, Level::Warn);
     }
 
     #[tokio::test]
