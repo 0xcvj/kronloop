@@ -167,7 +167,11 @@ async fn run_system_job(
                 tracing::warn!("sleep job {} has no kronbot", job.name);
                 return Ok(Some(0));
             };
-            let trigger = kronloop_core::memory::sleep::SleepTrigger::Schedule;
+            // "Run now" on the sleep job is a manual sleep; the timer's is scheduled.
+            let trigger = match std::env::var("KRONLOOP_RUN_TRIGGER").as_deref() {
+                Ok("manual") => kronloop_core::memory::sleep::SleepTrigger::Manual,
+                _ => kronloop_core::memory::sleep::SleepTrigger::Schedule,
+            };
             Ok(Some(
                 consolidate::run_consolidation(repo, dirs, bot_id, trigger, Some(job)).await?,
             ))
