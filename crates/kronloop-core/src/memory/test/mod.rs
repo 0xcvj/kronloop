@@ -8,8 +8,10 @@
 //! test reads never record use events (spec §5.4), and layout 1 bots are
 //! never touched.
 
+pub mod grade;
 pub mod import;
 pub mod layer1;
+pub mod layer2;
 pub mod questions;
 pub mod seed;
 
