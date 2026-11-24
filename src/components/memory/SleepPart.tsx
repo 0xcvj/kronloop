@@ -125,7 +125,8 @@ export function SleepPart({ bot }: { bot: Kronbot }) {
 
   function changeTime() {
     void action.run("time", async () => {
-      const result = await setSleepTime.mutateAsync(time);
+      // On a refusal the field goes back to the stored time; the backend kept it.
+      const result = await setSleepTime.mutateAsync(time).catch((error: unknown) => { setTime(stored); throw error; });
       setTime(result.time);
       return result.installed
         ? `Sleep time is now ${result.time}. The schedule was installed again.`
