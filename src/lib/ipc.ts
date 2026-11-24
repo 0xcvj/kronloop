@@ -21,6 +21,117 @@ export function deferredLabel(disposition: Disposition): string {
   return DEFERRED_LABELS[disposition] ?? "Deferred";
 }
 
+// ---- Sleep and the memory test (layout 2). Shapes as the backend sends them.
+export type SleepTrigger = "schedule" | "due_check" | "size" | "manual";
+export type SleepState =
+  | "running" | "completed" | "completed_mechanical" | "failed_model" | "failed" | "held"
+  | "superseded" | "discarded" | "reverted" | "reverted_by_test" | "deferred";
+/** One `memory_consolidations` row (`revisions` only from `memoryGetSleep`). */
+export interface SleepRow {
+  id: string;
+  bot_id: string;
+  trigger: SleepTrigger;
+  state: SleepState;
+  /** Epoch ms. */
+  started_at: number;
+  ended_at: number | null;
+  invocations_used: number;
+  retry_at: number | null;
+  /** Held sleeps: file → base hash (null = the file did not exist). */
+  base_hashes: Record<string, string | null>;
+  figures: {
+    run_id: string | null;
+    notes_in: number;
+    notes_resolved: number;
+    candidates_in: number;
+    candidates_resolved: number;
+    files_changed: number;
+    files_rejected: number;
+    chars_before: number | null;
+    chars_after: number | null;
+    test_score_before: number | null;
+    test_score_after: number | null;
+    duration_ms: number | null;
+    tokens_in: number | null;
+    tokens_out: number | null;
+    guard_reason: string | null;
+    error: string | null;
+    retry_at: number | null;
+    work_dir: string | null;
+  };
+  revisions?: MemoryRevisionRow[];
+}
+export interface SleepRevertResult {
+  restored: string[];
+  /** Files changed after the sleep: left as they are, for the owner. */
+  conflicts: string[];
+  revision_ids: string[];
+  notes_reopened: number;
+}
+export interface SleepStateResult { id: string; state: SleepState }
+export interface SleepTimeResult {
+  cron: string;
+  /** "HH:MM". */
+  time: string;
+  job: string;
+  /** False when the bot has no sleep schedule installed. */
+  installed: boolean;
+}
+export type TestCategory = "single_fact" | "multi_source" | "temporal" | "update" | "abstention";
+export interface TestQuestion {
+  id: string;
+  category: TestCategory;
+  tags: string[];
+  lang: "en" | "nl";
+  text: string;
+  answer: string;
+  key_terms: string[];
+  /** [entity id, its content hash when stored]. */
+  evidence: [string, string][];
+  origin: "owner" | "seeded" | "sleep";
+  weight: number;
+  split: "dev" | "holdout";
+  status: "active" | "stale" | "needs_confirm" | "retired";
+  seeded_kind: string | null;
+  paraphrase_of: string | null;
+  created_at: number;
+}
+export type TestQuestionStatus = TestQuestion["status"];
+/** The owner's question form; fields of the import format. */
+export interface TestQuestionInput {
+  category: TestCategory;
+  lang?: "en" | "nl";
+  question: string;
+  answer: string;
+  /** `;`-separated terms; empty = taken from the answer. */
+  must_contain?: string | null;
+  /** Memory ids that hold the answer; empty for abstention. */
+  sources: string[];
+}
+/** One `memory_test_runs` row. Layer 1 rows: `per_category` is {category: [passed, total]}. */
+export interface TestRunRow {
+  id: string;
+  consolidation_id: string | null;
+  phase: "before" | "after" | "weekly_priming";
+  per_category: Record<string, unknown>;
+  weighted_score: number | null;
+  revert_score: number | null;
+  evidence_intact: number | null;
+  on_read_path: number | null;
+  priming_recall: number | null;
+  fts_recall_at_5: number | null;
+  duration_ms: number | null;
+  created_at: number;
+}
+export interface TestImportBlock {
+  block: string;
+  line: number;
+  result: "new" | "already_there" | "skipped" | "rejected";
+  reason: string | null;
+}
+export interface TestImportResult { dry_run: boolean; rejected: number; blocks: TestImportBlock[] }
+export interface TestExportResult { path: string; questions: number }
+
 export const ipc = {
   listKronbots: () => invoke<Kronbot[]>("list_kronbots"),
   getKronbot: (id: string) => invoke<Kronbot>("get_kronbot", { id }),
@@ -90,4 +201,36 @@ export const ipc = {
   memoryRestoreAt: (bot: string, at: string) => invoke<MemoryRestoreResult>("memory_restore_at", { bot, at }),
   memoryHealth: (bot?: string | null) => invoke<BotMemoryHealth[]>("memory_health", { bot: bot ?? null }),
   memoryJobCollisions: (job: string) => invoke<JobCollision[]>("memory_job_collisions", { job }),
+
+  // Sleep. A refusal (sleep running, quarantined, layout 1, stale apply =
+  // "superseded", installer failure) rejects with the reason.
+  /** Starts a sleep as its own unit; resolves to the unit name. */
+  memorySleepNow: (bot: string, mechanicalOnly = false) =>
+    invoke<string>("memory_sleep_now", { bot, mechanicalOnly }),
+  memoryListSleeps: (bot: string, limit?: number | null) =>
+    invoke<SleepRow[]>("memory_list_sleeps", { bot, limit: limit ?? null }),
+  memoryGetSleep: (id: string) => invoke<SleepRow>("memory_get_sleep", { id }),
+  memorySleepRevert: (id: string) => invoke<SleepRevertResult>("memory_sleep_revert", { id }),
+  memorySleepApply: (id: string) => invoke<SleepStateResult>("memory_sleep_apply", { id }),
+  memorySleepDiscard: (id: string) => invoke<SleepStateResult>("memory_sleep_discard", { id }),
+  /** `time`: "HH:MM", 24 hours. */
+  memorySetSleepTime: (bot: string, time: string) =>
+    invoke<SleepTimeResult>("memory_set_sleep_time", { bot, time }),
+
+  // The memory test.
+  memoryTestHistory: (bot: string, limit?: number | null) =>
+    invoke<TestRunRow[]>("memory_test_history", { bot, limit: limit ?? null }),
+  memoryTestList: (bot: string, status?: TestQuestionStatus | null) =>
+    invoke<TestQuestion[]>("memory_test_list", { bot, status: status ?? null }),
+  /** `replace`: the id of the question this one replaces (it is retired); null adds. */
+  memoryTestSaveQuestion: (bot: string, question: TestQuestionInput, replace?: string | null) =>
+    invoke<TestQuestion>("memory_test_save_question", { bot, question, replace: replace ?? null }),
+  memoryTestRetireQuestion: (bot: string, id: string) =>
+    invoke<TestQuestion>("memory_test_retire_question", { bot, id }),
+  /** `path` from the file dialog; per-block result, `rejected` = blocks refused. */
+  memoryTestImport: (bot: string, path: string, dryRun = false) =>
+    invoke<TestImportResult>("memory_test_import", { bot, path, dryRun }),
+  /** `path` from a save dialog, or null for <data dir>/owner/test-drafts/. */
+  memoryTestExport: (bot: string, path?: string | null) =>
+    invoke<TestExportResult>("memory_test_export", { bot, path: path ?? null }),
 };
