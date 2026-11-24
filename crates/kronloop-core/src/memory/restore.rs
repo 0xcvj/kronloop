@@ -456,11 +456,22 @@ impl Repo {
             .execute(&self.pool)
             .await?;
         }
-        let kept: Vec<String> =
-            sqlx::query_scalar("SELECT DISTINCT path FROM memory_snapshots WHERE scope=?")
-                .bind(&scope)
-                .fetch_all(&self.pool)
-                .await?;
+        // Kept by folder name, not by absolute path: a data directory that
+        // was moved (a restored backup, another host) must not lose its
+        // snapshots because the stored paths name the old place.
+        let kept: Vec<String> = sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT path FROM memory_snapshots WHERE scope=?",
+        )
+        .bind(&scope)
+        .fetch_all(&self.pool)
+        .await?
+        .iter()
+        .filter_map(|p| {
+            Path::new(p)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+        })
+        .collect();
         for entry in std::fs::read_dir(&nightly)?.filter_map(|e| e.ok()) {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
@@ -468,7 +479,7 @@ impl Repo {
             let dated =
                 name.len() == 10 && chrono::NaiveDate::parse_from_str(&name, "%Y-%m-%d").is_ok();
             let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
-            if dated && is_dir && !kept.contains(&entry.path().to_string_lossy().into_owned()) {
+            if dated && is_dir && !kept.contains(&name) {
                 std::fs::remove_dir_all(entry.path())?;
             }
         }

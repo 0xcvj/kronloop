@@ -1259,6 +1259,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn snapshot_prune_survives_moved_data_dir() {
+        let (f, bot, _c) = layout2().await;
+        project(
+            &f,
+            "kron",
+            "2026-01-01T00:00:00Z",
+            "source_trust: exposed\n",
+        );
+        let t0 = ms("2026-11-01T22:00:00Z");
+        f.repo.snapshot_nightly(&f.dirs, &bot, t0).await.unwrap();
+        f.repo
+            .snapshot_nightly(&f.dirs, &bot, t0 + DAY)
+            .await
+            .unwrap();
+        // The data directory was moved: every stored path names the old place.
+        sqlx::query(
+            "UPDATE memory_snapshots SET path = '/elsewhere/old-home/nightly/' || \
+             substr(path, length(path) - 9)",
+        )
+        .execute(&f.repo.pool)
+        .await
+        .unwrap();
+        f.repo
+            .snapshot_nightly(&f.dirs, &bot, t0 + DAY + 60_000)
+            .await
+            .unwrap();
+        let nightly = f.dirs.kronbot_snapshots_dir(&bot.id).join("nightly");
+        for date in ["2026-11-01", "2026-11-02"] {
+            assert!(
+                nightly.join(date).join("projects/kron.md").is_file(),
+                "{date} kept"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn snapshots_keep_30_daily_12_monthly() {
         let (f, bot, c) = layout2().await;
         project(
