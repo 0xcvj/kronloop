@@ -22,7 +22,7 @@ fn usage() -> ! {
         "usage: kronloop-run <job-name>\n       \
          kronloop-run --job-id <uuid>\n       \
          kronloop-run --record-failure <unit-prefix>\n       \
-         kronloop-run --consolidate <bot-id> [--trigger schedule|due_check|size|manual]\n       \
+         kronloop-run --consolidate <bot-id> [--trigger schedule|due_check|size|manual] [--mechanical-only]\n       \
          kronloop-run --due-check\n       \
          kronloop-run --priming-check <bot-id>"
     );
@@ -53,7 +53,8 @@ enum Mode {
     RecordFailure(String),
     /// One sleep for a bot (started by a due-check, the end-of-run check
     /// or by hand).
-    Consolidate(String, kronloop_core::memory::sleep::SleepTrigger),
+    /// The bool is `--mechanical-only`: part A and layer 1, no model.
+    Consolidate(String, kronloop_core::memory::sleep::SleepTrigger, bool),
     /// The 15-minute due-check.
     DueCheck,
     /// The weekly priming check for a bot.
@@ -65,12 +66,26 @@ fn parse_cli(args: &[String]) -> Option<Mode> {
         [name] if !name.starts_with('-') => Some(Mode::Run(JobSelector::Name(name.clone()))),
         [flag, id] if flag == "--job-id" => Some(Mode::Run(JobSelector::Id(id.clone()))),
         [flag, unit] if flag == "--record-failure" => Some(Mode::RecordFailure(unit.clone())),
-        [flag, bot] if flag == "--consolidate" && !bot.starts_with('-') => Some(Mode::Consolidate(
-            bot.clone(),
-            kronloop_core::memory::sleep::SleepTrigger::Manual,
-        )),
-        [flag, bot, t, value] if flag == "--consolidate" && t == "--trigger" => {
-            Some(Mode::Consolidate(bot.clone(), due::parse_trigger(value)?))
+        [flag, bot, rest @ ..] if flag == "--consolidate" && !bot.starts_with('-') => {
+            let mut trigger = kronloop_core::memory::sleep::SleepTrigger::Manual;
+            let mut mechanical_only = false;
+            let mut seen_trigger = false;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--trigger" if !seen_trigger && i + 1 < rest.len() => {
+                        trigger = due::parse_trigger(&rest[i + 1])?;
+                        seen_trigger = true;
+                        i += 2;
+                    }
+                    "--mechanical-only" if !mechanical_only => {
+                        mechanical_only = true;
+                        i += 1;
+                    }
+                    _ => return None,
+                }
+            }
+            Some(Mode::Consolidate(bot.clone(), trigger, mechanical_only))
         }
         [flag] if flag == "--due-check" => Some(Mode::DueCheck),
         [flag, bot] if flag == "--priming-check" && !bot.starts_with('-') => {
@@ -98,9 +113,12 @@ async fn main() -> ExitCode {
     let result = match &mode {
         Mode::Run(selector) => run(selector).await,
         Mode::RecordFailure(unit) => record_failure(unit).await,
-        Mode::Consolidate(bot, trigger) => {
+        Mode::Consolidate(bot, trigger, mechanical_only) => {
             upkeep_mode(|repo, dirs| async move {
-                consolidate::run_consolidation(&repo, &dirs, bot, *trigger, None).await
+                let opts = consolidate::ConsolidateOpts {
+                    mechanical_only: *mechanical_only,
+                };
+                consolidate::run_consolidation_with(&repo, &dirs, bot, *trigger, None, opts).await
             })
             .await
         }
@@ -1057,11 +1075,23 @@ mod cli_tests {
         use kronloop_core::memory::sleep::SleepTrigger;
         assert_eq!(
             parse_cli(&s(&["--consolidate", "bot-1"])),
-            Some(Mode::Consolidate("bot-1".into(), SleepTrigger::Manual))
+            Some(Mode::Consolidate("bot-1".into(), SleepTrigger::Manual, false))
         );
         assert_eq!(
             parse_cli(&s(&["--consolidate", "bot-1", "--trigger", "due_check"])),
-            Some(Mode::Consolidate("bot-1".into(), SleepTrigger::DueCheck))
+            Some(Mode::Consolidate("bot-1".into(), SleepTrigger::DueCheck, false))
+        );
+        assert_eq!(
+            parse_cli(&s(&["--consolidate", "bot-1", "--trigger", "manual", "--mechanical-only"])),
+            Some(Mode::Consolidate("bot-1".into(), SleepTrigger::Manual, true))
+        );
+        assert_eq!(
+            parse_cli(&s(&["--consolidate", "bot-1", "--mechanical-only"])),
+            Some(Mode::Consolidate("bot-1".into(), SleepTrigger::Manual, true))
+        );
+        assert_eq!(
+            parse_cli(&s(&["--consolidate", "bot-1", "--mechanical-only", "--mechanical-only"])),
+            None
         );
         assert_eq!(parse_cli(&s(&["--due-check"])), Some(Mode::DueCheck));
         assert_eq!(

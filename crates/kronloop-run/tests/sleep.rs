@@ -19,7 +19,9 @@ use kronloop_core::memory::sleep::SleepTrigger;
 use kronloop_core::memory::test::{Category, NewQuestion, Origin};
 use kronloop_core::memory::{Author, Rank, Trust};
 use kronloop_core::paths::Dirs;
-use kronloop_run::consolidate::{notify_health, run_consolidation};
+use kronloop_run::consolidate::{
+    notify_health, run_consolidation, run_consolidation_with, ConsolidateOpts,
+};
 use kronloop_run::due::run_due_check_with;
 use kronloop_scheduler::{CmdOutput, CommandRunner, DriverKind};
 use std::path::{Path, PathBuf};
@@ -390,6 +392,51 @@ async fn quiet_day_is_mechanical_zero_spawns() {
     assert_eq!(
         h.one_i64("SELECT count(*) FROM memory_upkeep_invocations"),
         0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mechanical_only_makes_no_model_call() {
+    let h = H::new().await;
+    // Work is waiting: a pending note a full sleep would hand to the model.
+    h.note(&h.bot, "The CI runs on Fridays.", None).await;
+    h.hook("sleep", DROP_ALL);
+    let code = run_consolidation_with(
+        &h.repo,
+        &h.dirs,
+        &h.bot.id,
+        SleepTrigger::Manual,
+        None,
+        ConsolidateOpts {
+            mechanical_only: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(h.states(&h.bot), ["completed_mechanical"]);
+    assert!(h.calls().is_empty(), "no model call: {:?}", h.calls());
+    assert_eq!(
+        h.one_i64("SELECT count(*) FROM memory_upkeep_invocations"),
+        0
+    );
+    assert_eq!(
+        h.one_i64("SELECT count(*) FROM memory_notes WHERE state='pending'"),
+        1
+    );
+    let mode: String = h
+        .conn()
+        .query_row(
+            "SELECT consolidation_mode FROM kronbots WHERE id=?1",
+            [&h.bot.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(mode, "full");
+    // Layer 1 still ran (one `before` row).
+    assert_eq!(
+        h.one_i64("SELECT count(*) FROM memory_test_runs WHERE phase='before'"),
+        1
     );
 }
 
