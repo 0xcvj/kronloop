@@ -322,24 +322,27 @@ pub fn render_question_file(bot_slug: &str, qs: &[Question]) -> String {
 }
 
 fn read_question_file(path: &Path) -> CoreResult<String> {
-    let meta = std::fs::symlink_metadata(path)?;
-    if !meta.file_type().is_file() {
-        return Err(CoreError::Validation {
-            field: "path".into(),
-            message: format!("{} is not a regular file", path.display()),
-        });
+    use std::io::Read as _;
+    let invalid = |why: &str| CoreError::Validation {
+        field: "path".into(),
+        message: format!("{} {why}", path.display()),
+    };
+    // One handle: a link is refused, the size is capped on what is read.
+    let file = crate::kronbot::memory::open_nofollow(path)
+        .map_err(|_| invalid("is not a regular file"))?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(invalid("is not a regular file"));
     }
     if meta.len() > MAX_FILE_BYTES {
-        return Err(CoreError::Validation {
-            field: "path".into(),
-            message: format!("{} is larger than {MAX_FILE_BYTES} bytes", path.display()),
-        });
+        return Err(invalid(&format!("is larger than {MAX_FILE_BYTES} bytes")));
     }
-    let bytes = std::fs::read(path)?;
-    String::from_utf8(bytes).map_err(|_| CoreError::Validation {
-        field: "path".into(),
-        message: format!("{} is not UTF-8 text", path.display()),
-    })
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(invalid(&format!("is larger than {MAX_FILE_BYTES} bytes")));
+    }
+    String::from_utf8(bytes).map_err(|_| invalid("is not UTF-8 text"))
 }
 
 /// `<owner dir>/test-drafts/imported/<name>`, with a number added when
@@ -765,5 +768,38 @@ pub(crate) mod tests {
             .await
             .is_err());
         assert!(path.is_file());
+    }
+    #[tokio::test]
+    async fn import_refuses_oversized_file() {
+        let fx = memory().await;
+        let dir = fx.dirs.owner_dir().join("test-drafts");
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = dir.join("big.md");
+        let text = format!(
+            "{}\n# {}\n",
+            fixture_text("good.md"),
+            "x".repeat(300 * 1024)
+        );
+        std::fs::write(&big, text).unwrap();
+        assert!(matches!(
+            fx.repo
+                .import_questions(&fx.dirs, &fx.bot, &big, false)
+                .await,
+            Err(CoreError::Validation { .. })
+        ));
+        assert!(big.is_file(), "nothing moved");
+        assert_eq!(count(&fx).await, 0, "nothing imported");
+        // A link to a good file is not a regular file: refused too.
+        let good = draft_file(&fx, "good.md");
+        let link = dir.join("link.md");
+        std::os::unix::fs::symlink(&good, &link).unwrap();
+        assert!(matches!(
+            fx.repo
+                .import_questions(&fx.dirs, &fx.bot, &link, false)
+                .await,
+            Err(CoreError::Validation { .. })
+        ));
+        assert!(good.is_file() && link.exists());
+        assert_eq!(count(&fx).await, 0);
     }
 }

@@ -3,8 +3,11 @@
 
 use crate::db::Repo;
 use crate::errors::{CoreError, CoreResult};
+use crate::kronbot::memory::open_nofollow;
 use crate::kronbot::Kronbot;
-use crate::memory::index::{read_knowledge, scope_of, Entity};
+use crate::memory::frontmatter;
+use crate::memory::index::{scope_of, Entity};
+use crate::memory::limits::MAX_FILE_BYTES;
 use crate::memory::Status;
 use crate::paths::Dirs;
 use serde::{Deserialize, Serialize};
@@ -264,15 +267,56 @@ pub fn question_id(scope: &str, origin: Origin, text: &str) -> String {
     format!("q-{}", &format!("{h:x}")[..16])
 }
 
-/// The whole text of a knowledge file as it is on disk, when it is a
-/// readable knowledge file that still carries `e.id`. A test read: no use
-/// event is written.
-pub(crate) fn entity_text(memory_dir: &std::path::Path, e: &Entity) -> Option<String> {
-    let parsed = read_knowledge(memory_dir, &e.path)?;
-    if parsed.id != e.id {
+/// Reads `rel` (relative to `dir`, `/`-separated) once through a no-follow,
+/// size-capped handle: `dir` and every folder on the way are real
+/// directories, the file is a regular file of at most `MAX_FILE_BYTES`,
+/// and the text is UTF-8. `None` otherwise. The memory folder is writable
+/// by the bot, so a link or an oversized file is never followed or read.
+pub(crate) fn read_nofollow_capped(dir: &std::path::Path, rel: &str) -> Option<String> {
+    use std::io::Read as _;
+    let real_dir = |p: &std::path::Path| {
+        std::fs::symlink_metadata(p)
+            .map(|m| m.file_type().is_dir())
+            .unwrap_or(false)
+    };
+    if !real_dir(dir) || rel.is_empty() || rel.starts_with('/') {
         return None;
     }
-    std::fs::read_to_string(memory_dir.join(&e.path)).ok()
+    let parts: Vec<&str> = rel.split('/').collect();
+    if parts
+        .iter()
+        .any(|c| c.is_empty() || *c == "." || *c == "..")
+    {
+        return None;
+    }
+    let mut at = dir.to_path_buf();
+    for part in &parts[..parts.len() - 1] {
+        at.push(part);
+        if !real_dir(&at) {
+            return None;
+        }
+    }
+    let path = dir.join(rel);
+    let file = open_nofollow(&path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// The whole text of a knowledge file as it is on disk, read once through
+/// [`read_nofollow_capped`], when it still carries `e.id`. A test read: no
+/// use event is written.
+pub(crate) fn entity_text(memory_dir: &std::path::Path, e: &Entity) -> Option<String> {
+    let text = read_nofollow_capped(memory_dir, &e.path)?;
+    let (fm, _) = frontmatter::parse(&text).ok()?;
+    (fm.id.as_deref() == Some(e.id.as_str())).then_some(text)
 }
 
 /// Layout 1 bots are never touched by the memory test.

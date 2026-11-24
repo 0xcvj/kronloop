@@ -3,7 +3,8 @@
 //! use events (spec §5.4).
 
 use super::questions::{
-    ensure_layout2, entity_text, replaced, terms_in, Category, Origin, Phase, Question,
+    ensure_layout2, entity_text, read_nofollow_capped, replaced, terms_in, Category, Origin, Phase,
+    Question,
 };
 use crate::db::Repo;
 use crate::errors::CoreResult;
@@ -147,7 +148,7 @@ impl Repo {
         let started = now_ms();
         let memory_dir = dirs.kronbot_memory_dir(&bot.id);
         let entities = self.list_entities(&bot.id, None, true).await?;
-        let index_text = std::fs::read_to_string(memory_dir.join("index.md")).unwrap_or_default();
+        let index_text = read_nofollow_capped(&memory_dir, "index.md").unwrap_or_default();
         let questions = self.list_test_questions(&bot.id, Some("active")).await?;
 
         let mut items = Vec::new();
@@ -310,6 +311,7 @@ impl Repo {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::super::import::tests::{fixture_text, memory};
+    use super::super::questions::entity_text;
     use super::*;
     use crate::memory::index::test_support::{fm, ms, Fixture};
 
@@ -422,5 +424,79 @@ pub(crate) mod tests {
         .await
         .unwrap();
         assert_eq!(results, 2);
+    }
+    #[tokio::test]
+    async fn entity_text_refuses_symlinked_file() {
+        let fx = with_owner_questions().await;
+        let ci = fx
+            .repo
+            .get_entity(&fx.bot.id, "fct-ci-timing-0b22")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(entity_text(&fx.memory_dir(), &ci).is_some());
+        // The cited file is swapped for a link to a file outside memory that
+        // carries the same id and the key terms.
+        let outside = fx.dirs.data.join("outside.md");
+        std::fs::write(
+            &outside,
+            format!(
+                "{}- CI on macOS takes 40 minutes\n",
+                fm("fct-ci-timing-0b22", "fact", "CI timing", OLD, "")
+            ),
+        )
+        .unwrap();
+        let path = fx.memory_dir().join("facts/ci.md");
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&outside, &path).unwrap();
+        assert_eq!(entity_text(&fx.memory_dir(), &ci), None);
+        let r = fx
+            .repo
+            .layer1(&fx.dirs, &fx.bot, Phase::After, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            r.owner_evidence_lost.len(),
+            2,
+            "evidence is not intact: {r:?}"
+        );
+        // An oversized file is refused the same way.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(
+            &path,
+            format!(
+                "{}- CI on macOS takes 40 minutes\n{}",
+                fm("fct-ci-timing-0b22", "fact", "CI timing", OLD, ""),
+                "x".repeat(300 * 1024)
+            ),
+        )
+        .unwrap();
+        assert_eq!(entity_text(&fx.memory_dir(), &ci), None);
+    }
+
+    #[tokio::test]
+    async fn layer1_ignores_symlinked_index() {
+        let fx = with_owner_questions().await;
+        let index = fx.memory_dir().join("index.md");
+        let real = std::fs::read_to_string(&index).unwrap();
+        let outside = fx.dirs.data.join("outside-index.md");
+        std::fs::write(&outside, real).unwrap();
+        std::fs::remove_file(&index).unwrap();
+        std::os::unix::fs::symlink(&outside, &index).unwrap();
+        // Make the files unprimable and unfindable, so only index.md could
+        // put them on the read path.
+        for q in fx.repo.list_test_questions(&fx.bot.id, None).await.unwrap() {
+            sqlx::query("UPDATE memory_test_questions SET text = 'zzz' WHERE id = ?1")
+                .bind(&q.id)
+                .execute(&fx.repo.pool)
+                .await
+                .unwrap();
+        }
+        let r = fx
+            .repo
+            .layer1(&fx.dirs, &fx.bot, Phase::After, None)
+            .await
+            .unwrap();
+        assert_eq!(r.on_read_path, 0.0, "a linked index.md is not read: {r:?}");
     }
 }
