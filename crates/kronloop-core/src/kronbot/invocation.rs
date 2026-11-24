@@ -483,6 +483,189 @@ pub fn build_invocation_layout2(input: Layout2Input<'_>) -> Invocation {
     }
 }
 
+/// What an upkeep invocation is for (plan Tasks 19 and 21).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpkeepKind {
+    Sleep,
+    FixPass,
+    TestAnswer,
+    Judge,
+    Draft,
+    PrimingProbe,
+}
+
+impl UpkeepKind {
+    /// May the run write files in its work folder?
+    pub fn writes(self) -> bool {
+        matches!(self, Self::Sleep | Self::FixPass | Self::Draft)
+    }
+
+    /// The file tools of this kind (none for the judge).
+    pub fn tools(self) -> &'static [&'static str] {
+        match self {
+            Self::Sleep | Self::FixPass | Self::Draft => &["Read", "Edit", "Write", "Glob", "Grep"],
+            Self::TestAnswer | Self::PrimingProbe => &["Read", "Glob", "Grep"],
+            Self::Judge => &[],
+        }
+    }
+}
+
+/// [`build_upkeep_invocation_with`]'s input. The two switches mirror the
+/// layout 2 settings `memory.claude_pin_settings` and
+/// `memory.claude_block_via`.
+pub struct UpkeepInput<'a> {
+    pub bot: &'a Kronbot,
+    pub kind: UpkeepKind,
+    /// The only folder the run may touch; also its cwd.
+    pub workdir: &'a Path,
+    pub prompt: String,
+    pub model: Option<&'a str>,
+    /// Claude: add `--strict-mcp-config --setting-sources ""`.
+    pub pin_settings: bool,
+    /// A memory block for the answering runs: the file it was written to
+    /// and its text. Claude reads it by file (`block_via_file`) or as an
+    /// argument; Codex and Gemini get it on stdin before the prompt.
+    pub context: Option<(&'a Path, &'a str)>,
+    pub block_via_file: bool,
+}
+
+/// An upkeep run (sleep, fix pass, test answer, judge, draft, priming
+/// probe): never skip-permissions, no secrets, no `--agents`, no extra
+/// directory, cwd = `workdir`. Claude gets path-scoped file tools for
+/// `workdir` only. With pinning on (the default).
+pub fn build_upkeep_invocation(
+    bot: &Kronbot,
+    kind: UpkeepKind,
+    workdir: &Path,
+    prompt: &str,
+    model: Option<&str>,
+) -> Invocation {
+    build_upkeep_invocation_with(UpkeepInput {
+        bot,
+        kind,
+        workdir,
+        prompt: prompt.to_string(),
+        model,
+        pin_settings: true,
+        context: None,
+        block_via_file: true,
+    })
+}
+
+/// [`build_upkeep_invocation`] with the settings switches and an optional
+/// memory block.
+pub fn build_upkeep_invocation_with(input: UpkeepInput<'_>) -> Invocation {
+    let UpkeepInput {
+        bot,
+        kind,
+        workdir,
+        prompt,
+        model,
+        pin_settings,
+        context,
+        block_via_file,
+    } = input;
+    let runtime = effective_runtime_for_bot(bot);
+    let spec = bot.default_runtime.clone();
+    let mut args: Vec<String> = Vec::new();
+    let cwd = Some(workdir.to_string_lossy().into_owned());
+    if runtime != RuntimeKind::Claude {
+        let full = match context {
+            Some((_, text)) => format!("{text}\n\n---\n\n{prompt}"),
+            None => prompt,
+        };
+        if runtime == RuntimeKind::Codex {
+            args.extend(["exec".into(), "--skip-git-repo-check".into()]);
+            if let Some(model) = model {
+                args.extend(["-m".into(), model.to_string()]);
+            }
+            if let Some(spec) = &spec {
+                if let Some(profile) = &spec.codex_profile {
+                    args.extend(["--profile".into(), profile.clone()]);
+                }
+                if let Some(provider) = spec.local_provider {
+                    args.extend([
+                        "--oss".into(),
+                        "--local-provider".into(),
+                        match provider {
+                            LocalProvider::Ollama => "ollama",
+                            LocalProvider::Lmstudio => "lmstudio",
+                        }
+                        .into(),
+                    ]);
+                }
+            }
+            let sandbox = if kind.writes() {
+                "workspace-write"
+            } else {
+                "read-only"
+            };
+            args.extend(["-s".into(), sandbox.into()]);
+        } else {
+            if let Some(model) = model {
+                args.extend(["-m".into(), model.to_string()]);
+            }
+            let mode = if kind.writes() { "auto_edit" } else { "plan" };
+            args.extend(["--approval-mode".into(), mode.into()]);
+        }
+        return Invocation {
+            program: runtime.binary(),
+            runtime,
+            ignored_tools: false,
+            args,
+            secret_keys: Vec::new(),
+            cwd,
+            stdin: Some(full),
+            memory_read_only: !kind.writes(),
+            pinned_settings: false,
+        };
+    }
+    // Claude: the file tools as rules scoped to `workdir` (read rules for
+    // every kind with tools, edit rules only for the writing kinds).
+    let tools: Vec<String> = kind.tools().iter().map(|t| t.to_string()).collect();
+    let scoped = if tools.is_empty() {
+        Some(Vec::new())
+    } else {
+        scoped_file_tools(&tools, workdir, workdir, workdir, None)
+    };
+    if pin_settings {
+        args.extend([
+            "--strict-mcp-config".into(),
+            "--setting-sources".into(),
+            String::new(),
+        ]);
+    }
+    if let Some((file, text)) = context {
+        if block_via_file {
+            args.extend([
+                "--append-system-prompt-file".into(),
+                file.to_string_lossy().into_owned(),
+            ]);
+        } else {
+            args.extend(["--append-system-prompt".into(), text.to_string()]);
+        }
+    }
+    // A workdir that cannot be written as a rule gets no file tools at all:
+    // never the bare, unscoped names.
+    let rules = scoped.unwrap_or_default();
+    args.extend(["--allowed-tools".into(), rules.join(",")]);
+    if let Some(model) = model {
+        args.extend(["--model".into(), model.to_string()]);
+    }
+    args.extend(["-p".into(), prompt]);
+    Invocation {
+        program: "claude",
+        runtime,
+        ignored_tools: false,
+        args,
+        secret_keys: Vec::new(),
+        cwd,
+        stdin: None,
+        memory_read_only: !kind.writes(),
+        pinned_settings: pin_settings,
+    }
+}
+
 fn effective_runtime_for_bot(bot: &Kronbot) -> RuntimeKind {
     bot.default_runtime
         .as_ref()

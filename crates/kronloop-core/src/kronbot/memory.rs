@@ -284,7 +284,7 @@ impl Repo {
             orphaned: new.orphaned,
             purged_at: None,
             over_limit: new.over_limit,
-            created_at: chrono::Utc::now().timestamp_millis(),
+            created_at: crate::memory::sleep::now_ms(),
         };
         let result = sqlx::query("INSERT INTO kronbot_memory_revisions (id,kronbot_id,run_id,source,file,before_hash,after_hash,snapshot_path,diff,over_limit,created_at,scope,author,rank,source_trust,suspect,trust_cleared_at,consolidation_id,entity_id,\"override\",orphaned,purged_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
             .bind(&revision.id).bind(&revision.kronbot_id).bind(&revision.run_id).bind(new.source.as_str())
