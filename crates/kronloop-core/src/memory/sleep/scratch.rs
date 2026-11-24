@@ -288,7 +288,6 @@ pub fn build_scratch(
     for rel in &wanted {
         copy(rel, false)?;
     }
-    drop(copy);
 
     // Day digests to rewrite, newest first.
     let mut digests: Vec<&String> = work
