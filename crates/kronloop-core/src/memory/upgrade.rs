@@ -8,8 +8,9 @@
 //!   longer one is split by paragraph into pending notes with origin
 //!   `migration`, the playbook stays empty and the legacy block is switched
 //!   on. The whole upgrade is one revision with source `migration`.
-//!   `HISTORY.md` is not imported: its lines already exist in `runs`. No
-//!   schedule is installed here (a later task extends this function).
+//!   `HISTORY.md` is not imported: its lines already exist in `runs`.
+//!   `upgrade_to_layout2_scheduled` also installs the sleep job and, for
+//!   the first layout 2 bot, the due-check job (plan Task 21).
 //! - **Downgrade:** both files come back byte for byte, the bot is on
 //!   layout 1 again and the legacy block is off. Layout 2 files stay on
 //!   disk, unused; nothing is deleted.
@@ -22,6 +23,8 @@ use super::notes::{NewNote, NoteKind, NoteOrigin};
 use super::proposals::refuse_in_run;
 use super::{Author, Kind, Rank, Status, Trust};
 use crate::db::Repo;
+use crate::job::{EnvMode, JobKind, NewJob};
+use crate::job_install::{create_job_with_schedule, JobInstaller};
 use crate::kronbot::memory::{read_optional, safe_write, NewRevision, RevisionSource};
 use crate::kronbot::Kronbot;
 use crate::lock::{BotLock, LockAttempt, LockMode};
@@ -29,6 +32,17 @@ use crate::paths::Dirs;
 use crate::{CoreError, CoreResult};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+
+/// The host's due-check job (spec §7.1).
+pub const DUE_CHECK_JOB: &str = "kronloop-due-check";
+const DUE_CHECK_CRON: &str = "*/15 * * * *";
+const DUE_CHECK_TIMEOUT: i64 = 120;
+const SLEEP_JOB_TIMEOUT: i64 = 1_800;
+
+/// The bot's sleep job: `kronloop-sleep-<slug>`.
+pub fn sleep_job_name(bot: &Kronbot) -> String {
+    format!("kronloop-sleep-{}", bot.slug)
+}
 
 /// The two layout 1 files, in the order they are moved.
 const LAYOUT1_FILES: [&str; 2] = ["MEMORY.md", "HISTORY.md"];
@@ -309,12 +323,40 @@ impl Repo {
         self.upgrade_to_layout2_at(dirs, bot, now).await
     }
 
+    /// [`Repo::upgrade_to_layout2`] that also installs the bot's sleep job
+    /// (`kronloop-sleep-<slug>`, at the first free slot of
+    /// [`Repo::next_free_sleep_slot`]) and, for the first layout 2 bot, the
+    /// host's `kronloop-due-check` job, through `installer`. The jobs are
+    /// installed before the bot is switched to layout 2; a failed install
+    /// undoes the whole upgrade.
+    pub async fn upgrade_to_layout2_scheduled(
+        &self,
+        dirs: &Dirs,
+        bot: &Kronbot,
+        installer: &dyn JobInstaller,
+        runner_path: &Path,
+    ) -> CoreResult<UpgradeReport> {
+        let now = chrono::Utc::now().timestamp_millis();
+        self.upgrade_with(dirs, bot, now, Some((installer, runner_path)))
+            .await
+    }
+
     /// [`Repo::upgrade_to_layout2`] at a given time (epoch ms).
     pub(crate) async fn upgrade_to_layout2_at(
         &self,
         dirs: &Dirs,
         bot: &Kronbot,
         now: i64,
+    ) -> CoreResult<UpgradeReport> {
+        self.upgrade_with(dirs, bot, now, None).await
+    }
+
+    async fn upgrade_with(
+        &self,
+        dirs: &Dirs,
+        bot: &Kronbot,
+        now: i64,
+        schedule: Option<(&dyn JobInstaller, &Path)>,
     ) -> CoreResult<UpgradeReport> {
         refuse_in_run(crate::env_mode::in_run(), "upgrading memory")?;
         let bot = self.get_kronbot(&bot.id).await?;
@@ -355,6 +397,12 @@ impl Repo {
         let mut undo = Undo::default();
         let mut note_ids: Vec<String> = Vec::new();
         let mut revision_id: Option<String> = None;
+        // Picked while the bot is still on layout 1, so it is not counted.
+        let slot = match schedule {
+            Some(_) => Some(self.next_free_sleep_slot().await?),
+            None => None,
+        };
+        let mut installed: Vec<(String, bool)> = Vec::new();
         let result: CoreResult<Option<String>> = async {
             // 2. Move the layout 1 files to legacy/ (read-only there).
             for name in LAYOUT1_FILES {
@@ -425,17 +473,59 @@ impl Repo {
                 .await?;
             revision_id = Some(revision.id);
 
-            // 5. Layout 2 (no schedule in M1); 6. the legacy block.
-            sqlx::query("UPDATE kronbots SET memory_layout = 2, legacy_block = ?2 WHERE id = ?1")
-                .bind(&bot.id)
-                .bind(!as_playbook)
-                .execute(&self.pool)
-                .await?;
+            // The schedules, before the switch (plan Task 21).
+            if let (Some((installer, runner_path)), Some(slot)) = (schedule, slot.as_deref()) {
+                let job = self
+                    .install_system_job(
+                        dirs,
+                        &sleep_job_name(&bot),
+                        slot,
+                        SLEEP_JOB_TIMEOUT,
+                        JobKind::Consolidation,
+                        Some(&bot.id),
+                        installer,
+                        runner_path,
+                    )
+                    .await?;
+                installed.push(job);
+                if self.get_job_by_name(DUE_CHECK_JOB).await?.is_none_or(|j| !j.enabled) {
+                    let job = self
+                        .install_system_job(
+                            dirs,
+                            DUE_CHECK_JOB,
+                            DUE_CHECK_CRON,
+                            DUE_CHECK_TIMEOUT,
+                            JobKind::DueCheck,
+                            None,
+                            installer,
+                            runner_path,
+                        )
+                        .await?;
+                    installed.push(job);
+                }
+            }
+
+            // 5. Layout 2; 6. the legacy block.
+            sqlx::query(
+                "UPDATE kronbots SET memory_layout = 2, legacy_block = ?2,
+                 consolidation_cron = coalesce(?3, consolidation_cron) WHERE id = ?1",
+            )
+            .bind(&bot.id)
+            .bind(!as_playbook)
+            .bind(slot.as_deref())
+            .execute(&self.pool)
+            .await?;
             Ok(playbook_id)
         }
         .await;
 
         if let Err(e) = result {
+            if let Some((installer, _)) = schedule {
+                for (id, created) in installed.iter().rev() {
+                    let _ = installer.uninstall(id);
+                    let _ = self.remove_system_job_row(id, *created).await;
+                }
+            }
             undo.run();
             for id in &note_ids {
                 let _ = sqlx::query("DELETE FROM memory_notes WHERE id = ?1")
@@ -484,11 +574,17 @@ impl Repo {
              downgrade puts them back exactly as they were."
                 .to_string(),
         );
-        next_steps.push(
-            "No sleep schedule was installed. Kronloop writes the day, week and month digests \
-             after each run."
-                .to_string(),
-        );
+        match slot {
+            Some(slot) => next_steps.push(format!(
+                "Sleep is scheduled (`{slot}`): each night Kronloop tidies this bot's memory and \
+                 tests it. Kronloop writes the day, week and month digests after each run."
+            )),
+            None => next_steps.push(
+                "No sleep schedule was installed. Kronloop writes the day, week and month digests \
+                 after each run."
+                    .to_string(),
+            ),
+        }
         next_steps.push(
             "Draft this bot's memory test questions with Claude and edit them; they are imported \
              once the memory test is available."
@@ -582,6 +678,142 @@ impl Repo {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    /// [`Repo::downgrade_to_layout1`], then the bot's sleep job is
+    /// uninstalled and switched off, and with the last layout 2 bot the
+    /// host's due-check job too. The rows stay (disabled) so the sleeps'
+    /// history is kept; a later upgrade switches them on again.
+    pub async fn downgrade_to_layout1_scheduled(
+        &self,
+        dirs: &Dirs,
+        bot: &Kronbot,
+        installer: &dyn JobInstaller,
+    ) -> CoreResult<()> {
+        self.downgrade_to_layout1(dirs, bot).await?;
+        let bot = self.get_kronbot(&bot.id).await?;
+        let mut errors = Vec::new();
+        if let Some(job) = self.get_job_by_name(&sleep_job_name(&bot)).await? {
+            if let Err(e) = self.switch_off_system_job(&job.id, installer).await {
+                errors.push(e.to_string());
+            }
+        }
+        let left: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM kronbots WHERE memory_layout = 2 AND deleted_at IS NULL",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        if left == 0 {
+            if let Some(job) = self.get_job_by_name(DUE_CHECK_JOB).await? {
+                if let Err(e) = self.switch_off_system_job(&job.id, installer).await {
+                    errors.push(e.to_string());
+                }
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(CoreError::Internal(format!(
+                "downgraded, but a schedule could not be removed: {}",
+                errors.join("; ")
+            )))
+        }
+    }
+
+    /// Creates (or switches back on) one system job and installs it. The row
+    /// is created disabled through `create_job_with_schedule`, gets its kind
+    /// and bot, and only then is enabled and installed, so the scheduler
+    /// never fires it as a plain job. Returns the job id and whether the row
+    /// is new.
+    #[allow(clippy::too_many_arguments)]
+    async fn install_system_job(
+        &self,
+        dirs: &Dirs,
+        name: &str,
+        cron: &str,
+        timeout_sec: i64,
+        kind: JobKind,
+        bot_id: Option<&str>,
+        installer: &dyn JobInstaller,
+        runner_path: &Path,
+    ) -> CoreResult<(String, bool)> {
+        let (id, created) = match self.get_job_by_name(name).await? {
+            Some(job) => (job.id, false),
+            None => {
+                let job = create_job_with_schedule(
+                    self,
+                    dirs,
+                    NewJob {
+                        env_mode: Some(EnvMode::Clean),
+                        name: name.to_string(),
+                        cron: cron.to_string(),
+                        prompt_body: "Kronloop system job: no prompt is used.".into(),
+                        enabled: false,
+                        model: None,
+                        cwd: None,
+                        allowed_tools: None,
+                        mcp: None,
+                        env: None,
+                        timeout_sec: Some(timeout_sec),
+                        dangerously_skip_permissions: false,
+                        post_run_hook: None,
+                        secret_keys: vec![],
+                        run_once: false,
+                    },
+                    installer,
+                    runner_path,
+                )
+                .await?;
+                (job.id, true)
+            }
+        };
+        sqlx::query(
+            "UPDATE jobs SET kind = ?2, kronbot_id = ?3, cron = ?4, timeout_sec = ?5,
+             env_mode = 'clean', enabled = 1 WHERE id = ?1",
+        )
+        .bind(&id)
+        .bind(kind)
+        .bind(bot_id)
+        .bind(cron)
+        .bind(timeout_sec)
+        .execute(&self.pool)
+        .await?;
+        let job = self.get_job(&id).await?;
+        if let Err(e) = installer.install(&job, runner_path) {
+            let _ = self.remove_system_job_row(&id, created).await;
+            return Err(CoreError::Internal(format!(
+                "scheduler install of {name} failed: {e}"
+            )));
+        }
+        Ok((id, created))
+    }
+
+    /// Undo of [`Repo::install_system_job`]: a new row is deleted, an
+    /// existing one is switched off again.
+    async fn remove_system_job_row(&self, id: &str, created: bool) -> CoreResult<()> {
+        if created {
+            self.hard_delete_job(id).await
+        } else {
+            sqlx::query("UPDATE jobs SET enabled = 0 WHERE id = ?1")
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+            Ok(())
+        }
+    }
+
+    async fn switch_off_system_job(
+        &self,
+        id: &str,
+        installer: &dyn JobInstaller,
+    ) -> CoreResult<()> {
+        sqlx::query("UPDATE jobs SET enabled = 0 WHERE id = ?1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        installer
+            .uninstall(id)
+            .map_err(|e| CoreError::Internal(format!("scheduler uninstall failed: {e}")))
     }
 
     /// The owner switches the legacy block off. An error when it is not on.
