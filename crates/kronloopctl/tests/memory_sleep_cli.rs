@@ -177,7 +177,11 @@ fn memory_tree(td: &TempDir, bot: &str) -> Vec<(String, String)> {
             if p.is_dir() {
                 stack.push(p);
             } else {
-                let rel = p.strip_prefix(&root).unwrap().to_string_lossy().into_owned();
+                let rel = p
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
                 out.push((rel, std::fs::read_to_string(&p).unwrap_or_default()));
             }
         }
@@ -263,7 +267,10 @@ fn upgrade_installs_sleep_and_first_due_check_on_fake_scheduler() {
         "{names:?}"
     );
     assert_eq!(
-        one(&td, "SELECT count(*) FROM jobs WHERE kind='consolidation' AND enabled=1"),
+        one(
+            &td,
+            "SELECT count(*) FROM jobs WHERE kind='consolidation' AND enabled=1"
+        ),
         "1"
     );
 }
@@ -285,7 +292,10 @@ fn upgrade_install_failure_leaves_bot_on_layout1() {
         "1"
     );
     assert_eq!(
-        one(&td, "SELECT count(*) FROM jobs WHERE enabled=1 AND kind!='job'"),
+        one(
+            &td,
+            "SELECT count(*) FROM jobs WHERE enabled=1 AND kind!='job'"
+        ),
         "0"
     );
 }
@@ -307,9 +317,15 @@ fn sleep_now_starts_its_own_unit_with_manual_trigger() {
         "{runs:?}"
     );
     assert!(!runs[0].contains("--mechanical-only"));
-    ok(&td, &["memory", "sleep", "--bot", "bot", "--mechanical-only"]);
+    ok(
+        &td,
+        &["memory", "sleep", "--bot", "bot", "--mechanical-only"],
+    );
     let runs = sleep_runs(&td);
-    assert!(runs[1].ends_with("--trigger manual --mechanical-only"), "{runs:?}");
+    assert!(
+        runs[1].ends_with("--trigger manual --mechanical-only"),
+        "{runs:?}"
+    );
     // Recorded in the audit log under the CLI context.
     assert_eq!(
         one(
@@ -361,7 +377,10 @@ fn sleep_dry_run_prints_work_spawns_nothing() {
     let out = run(&td, &["memory", "sleep", "--bot", "bot", "--dry-run"]);
     assert!(out.status.success());
     let (stdout, _) = text(&out);
-    assert!(stdout.contains("note\t") && stdout.contains("Fridays"), "{stdout}");
+    assert!(
+        stdout.contains("note\t") && stdout.contains("Fridays"),
+        "{stdout}"
+    );
     assert!(stdout.contains("nothing was started"), "{stdout}");
     assert!(sleep_runs(&td).is_empty());
     assert_eq!(one(&td, "SELECT count(*) FROM memory_consolidations"), "0");
@@ -405,7 +424,9 @@ fn sleep_revert_restores_and_reports() {
     assert_eq!(list[0]["state"], "completed", "{list}");
     let id = list[0]["id"].as_str().unwrap().to_string();
     let live = dirs(&td).kronbot_memory_dir(&bot).join("projects/move.md");
-    assert!(std::fs::read_to_string(&live).unwrap().contains("Amsterdam"));
+    assert!(std::fs::read_to_string(&live)
+        .unwrap()
+        .contains("Amsterdam"));
     let shown = ok(&td, &["memory", "sleep-show", &id]);
     assert_eq!(shown["id"], id.as_str());
     assert!(
@@ -422,9 +443,14 @@ fn sleep_revert_restores_and_reports() {
     assert!(out.status.success(), "{stdout}{stderr}");
     assert!(stdout.contains("restored\tprojects/move.md"), "{stdout}");
     assert!(stdout.contains("1 notes pending again"), "{stdout}");
-    assert!(std::fs::read_to_string(&live).unwrap().contains("Rotterdam"));
+    assert!(std::fs::read_to_string(&live)
+        .unwrap()
+        .contains("Rotterdam"));
     assert_eq!(
-        one(&td, &format!("SELECT state FROM memory_consolidations WHERE id='{id}'")),
+        one(
+            &td,
+            &format!("SELECT state FROM memory_consolidations WHERE id='{id}'")
+        ),
         "reverted"
     );
     // Failure path: only a completed sleep is reverted.
@@ -459,7 +485,15 @@ fn sleep_revert_lists_later_changed_file_as_conflict() {
     let f = file(&td, "move2.md", &PROJECT.replace("Rotterdam", "Utrecht"));
     ok(
         &td,
-        &["memory", "edit", "--bot", "bot", "projects/move.md", "--set-file", &f],
+        &[
+            "memory",
+            "edit",
+            "--bot",
+            "bot",
+            "projects/move.md",
+            "--set-file",
+            &f,
+        ],
     );
     let v = ok(&td, &["memory", "sleep-revert", &id]);
     assert_eq!(v["conflicts"][0], "projects/move.md", "{v}");
@@ -474,20 +508,29 @@ fn sleep_apply_stale_reports_superseded() {
     let td = tempfile::tempdir().unwrap();
     let (bot, _) = bot_with_project(&td);
     // A held sleep whose base hash no longer matches the live file.
-    insert_sleep(&td, &bot, "s-held", "held", r#"{"projects/move.md":"0000"}"#);
+    insert_sleep(
+        &td,
+        &bot,
+        "s-held",
+        "held",
+        r#"{"projects/move.md":"0000"}"#,
+    );
     let out = run(&td, &["memory", "sleep-apply", "s-held"]);
     assert!(!out.status.success(), "a stale apply is a refusal");
     let (_, stderr) = text(&out);
     assert!(stderr.contains("superseded"), "{stderr}");
     assert_eq!(
-        one(&td, "SELECT state FROM memory_consolidations WHERE id='s-held'"),
+        one(
+            &td,
+            "SELECT state FROM memory_consolidations WHERE id='s-held'"
+        ),
         "superseded"
     );
-    assert!(std::fs::read_to_string(
-        dirs(&td).kronbot_memory_dir(&bot).join("projects/move.md")
-    )
-    .unwrap()
-    .contains("Rotterdam"));
+    assert!(
+        std::fs::read_to_string(dirs(&td).kronbot_memory_dir(&bot).join("projects/move.md"))
+            .unwrap()
+            .contains("Rotterdam")
+    );
     // Neither apply nor discard works on a row that is not held.
     let err = refused(&td, &["memory", "sleep-discard", "s-held"]);
     assert!(err.contains("not held"), "{err}");
@@ -522,7 +565,10 @@ fn sleep_time_updates_cron_and_reinstalls() {
     assert_eq!(v["cron"], "15 3 * * *");
     assert_eq!(v["installed"], true);
     assert_eq!(
-        one(&td, "SELECT consolidation_cron FROM kronbots WHERE slug='bot'"),
+        one(
+            &td,
+            "SELECT consolidation_cron FROM kronbots WHERE slug='bot'"
+        ),
         "15 3 * * *"
     );
     assert_eq!(
@@ -533,7 +579,8 @@ fn sleep_time_updates_cron_and_reinstalls() {
     assert!(
         log[before..]
             .iter()
-            .any(|l| l.starts_with("systemctl --user enable --now") && l.contains("kronloop-sleep-bot")),
+            .any(|l| l.starts_with("systemctl --user enable --now")
+                && l.contains("kronloop-sleep-bot")),
         "{log:?}"
     );
     let units = td.path().join("config/systemd/user");
@@ -557,7 +604,10 @@ fn sleep_time_updates_cron_and_reinstalls() {
     assert!(!out.status.success());
     assert!(text(&out).1.contains("stays 03:15"), "{:?}", text(&out));
     assert_eq!(
-        one(&td, "SELECT consolidation_cron FROM kronbots WHERE slug='bot'"),
+        one(
+            &td,
+            "SELECT consolidation_cron FROM kronbots WHERE slug='bot'"
+        ),
         "15 3 * * *"
     );
     assert_eq!(
@@ -577,7 +627,10 @@ fn sleep_time_bad_value_refused() {
     }
     assert_eq!(support::systemd_log(&td).len(), before, "nothing installed");
     assert_eq!(
-        one(&td, "SELECT consolidation_cron FROM kronbots WHERE slug='bot'"),
+        one(
+            &td,
+            "SELECT consolidation_cron FROM kronbots WHERE slug='bot'"
+        ),
         "0 22 * * *"
     );
 }
@@ -595,14 +648,31 @@ fn test_import_dry_run_then_import_then_second_import_noop() {
     let td = tempfile::tempdir().unwrap();
     let (_, entity) = bot_with_project(&td);
     let path = file(&td, "questions.md", &questions(&entity));
-    let out = run(&td, &["memory", "test", "import", "--bot", "bot", &path, "--dry-run"]);
+    let out = run(
+        &td,
+        &[
+            "memory",
+            "test",
+            "import",
+            "--bot",
+            "bot",
+            &path,
+            "--dry-run",
+        ],
+    );
     let (stdout, stderr) = text(&out);
     assert!(out.status.success(), "{stdout}{stderr}");
     assert_eq!(stdout.matches("would import").count(), 2, "{stdout}");
     assert!(stdout.contains("Q3\tline"), "{stdout}");
     assert!(stdout.contains("skipped"), "{stdout}");
-    assert_eq!(ok(&td, &["memory", "test", "list", "--bot", "bot"]), Value::Array(vec![]));
-    assert!(std::path::Path::new(&path).exists(), "a dry run moves nothing");
+    assert_eq!(
+        ok(&td, &["memory", "test", "list", "--bot", "bot"]),
+        Value::Array(vec![])
+    );
+    assert!(
+        std::path::Path::new(&path).exists(),
+        "a dry run moves nothing"
+    );
 
     let v = ok(&td, &["memory", "test", "import", "--bot", "bot", &path]);
     let results: Vec<&str> = v
@@ -641,7 +711,10 @@ fn test_import_bad_block_reports_line_exit_nonzero() {
     let (_, entity) = bot_with_project(&td);
     let body = questions(&entity)
         .replace("category: abstention", "category: nonsense")
-        .replace(&format!("sources: {entity}\nkeep: no"), "sources: fct-unknown\nkeep: yes");
+        .replace(
+            &format!("sources: {entity}\nkeep: no"),
+            "sources: fct-unknown\nkeep: yes",
+        );
     let line = body
         .lines()
         .position(|l| l == "category: nonsense")
@@ -673,9 +746,15 @@ fn test_history_prints_per_category() {
     let (_, entity) = bot_with_project(&td);
     let path = file(&td, "questions.md", &questions(&entity));
     ok(&td, &["memory", "test", "import", "--bot", "bot", &path]);
-    let r = ok(&td, &["memory", "test", "run", "--bot", "bot", "--layer", "1"]);
+    let r = ok(
+        &td,
+        &["memory", "test", "run", "--bot", "bot", "--layer", "1"],
+    );
     assert_eq!(r["per_category"]["single_fact"], serde_json::json!([1, 1]));
-    let err = refused(&td, &["memory", "test", "run", "--bot", "bot", "--layer", "2"]);
+    let err = refused(
+        &td,
+        &["memory", "test", "run", "--bot", "bot", "--layer", "2"],
+    );
     assert!(err.contains("layer 2"), "{err}");
     let out = run(&td, &["memory", "test", "history", "--bot", "bot"]);
     let (stdout, _) = text(&out);
@@ -698,8 +777,19 @@ fn test_add_edit_retire_and_export() {
     let q = ok(
         &td,
         &[
-            "memory", "test", "add", "--bot", "bot", "--category", "single_fact",
-            "--question", "Where to?", "--answer", "To Rotterdam.", "--source", &entity,
+            "memory",
+            "test",
+            "add",
+            "--bot",
+            "bot",
+            "--category",
+            "single_fact",
+            "--question",
+            "Where to?",
+            "--answer",
+            "To Rotterdam.",
+            "--source",
+            &entity,
         ],
     );
     let id = q["id"].as_str().unwrap().to_string();
@@ -708,26 +798,62 @@ fn test_add_edit_retire_and_export() {
     let err = refused(
         &td,
         &[
-            "memory", "test", "add", "--bot", "bot", "--category", "single_fact",
-            "--question", "Where else?", "--answer", "To Rotterdam.", "--source", "prj-nope",
+            "memory",
+            "test",
+            "add",
+            "--bot",
+            "bot",
+            "--category",
+            "single_fact",
+            "--question",
+            "Where else?",
+            "--answer",
+            "To Rotterdam.",
+            "--source",
+            "prj-nope",
         ],
     );
     assert!(err.contains("unknown id"), "{err}");
     let edited = ok(
         &td,
         &[
-            "memory", "test", "edit", "--bot", "bot", &id, "--category", "single_fact",
-            "--question", "Where does it move?", "--answer", "To Rotterdam.", "--source", &entity,
+            "memory",
+            "test",
+            "edit",
+            "--bot",
+            "bot",
+            &id,
+            "--category",
+            "single_fact",
+            "--question",
+            "Where does it move?",
+            "--answer",
+            "To Rotterdam.",
+            "--source",
+            &entity,
         ],
     );
     let new_id = edited["id"].as_str().unwrap().to_string();
     assert_ne!(new_id, id);
-    let retired = ok(&td, &["memory", "test", "list", "--bot", "bot", "--status", "retired"]);
+    let retired = ok(
+        &td,
+        &[
+            "memory", "test", "list", "--bot", "bot", "--status", "retired",
+        ],
+    );
     assert_eq!(retired[0]["id"], id.as_str());
     let out = td.path().join("export.md");
     let v = ok(
         &td,
-        &["memory", "test", "export", "--bot", "bot", "--out", out.to_str().unwrap()],
+        &[
+            "memory",
+            "test",
+            "export",
+            "--bot",
+            "bot",
+            "--out",
+            out.to_str().unwrap(),
+        ],
     );
     assert_eq!(v["questions"], 1);
     let text = std::fs::read_to_string(&out).unwrap();
@@ -737,7 +863,15 @@ fn test_add_edit_retire_and_export() {
     assert!(err.contains("already retired"), "{err}");
     let err = refused(
         &td,
-        &["memory", "test", "export", "--bot", "bot", "--out", "/proc/no/such/dir/x.md"],
+        &[
+            "memory",
+            "test",
+            "export",
+            "--bot",
+            "bot",
+            "--out",
+            "/proc/no/such/dir/x.md",
+        ],
     );
     assert!(err.contains("cannot write"), "{err}");
 }
@@ -757,7 +891,10 @@ fn test_draft_writes_file_outside_memory_folder_ten_blocks() {
     let (bot, _) = bot_with_project(&td);
     fake_model(&td, DRAFT_MODEL);
     let before = memory_tree(&td, &bot);
-    let v = ok(&td, &["memory", "test", "draft", "--bot", "bot", "--count", "10"]);
+    let v = ok(
+        &td,
+        &["memory", "test", "draft", "--bot", "bot", "--count", "10"],
+    );
     assert_eq!(v["blocks"], 10);
     let path = std::path::PathBuf::from(v["path"].as_str().unwrap());
     let drafts = td.path().join("owner/test-drafts");
@@ -768,7 +905,10 @@ fn test_draft_writes_file_outside_memory_folder_ten_blocks() {
     assert_eq!(model_calls(&td), 1);
     assert_eq!(memory_tree(&td, &bot), before, "memory is read-only");
     assert_eq!(
-        one(&td, "SELECT count(*) FROM memory_upkeep_invocations WHERE kind='draft'"),
+        one(
+            &td,
+            "SELECT count(*) FROM memory_upkeep_invocations WHERE kind='draft'"
+        ),
         "1"
     );
     // The work folder is gone; only the draft is left.
@@ -777,7 +917,15 @@ fn test_draft_writes_file_outside_memory_folder_ten_blocks() {
     // The draft imports after editing (here: as is, as a dry run).
     let out = run(
         &td,
-        &["memory", "test", "import", "--bot", "bot", path.to_str().unwrap(), "--dry-run"],
+        &[
+            "memory",
+            "test",
+            "import",
+            "--bot",
+            "bot",
+            path.to_str().unwrap(),
+            "--dry-run",
+        ],
     );
     assert!(out.status.success(), "{:?}", text_of(&out));
 

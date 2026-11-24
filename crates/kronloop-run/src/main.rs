@@ -1075,22 +1075,49 @@ mod cli_tests {
         use kronloop_core::memory::sleep::SleepTrigger;
         assert_eq!(
             parse_cli(&s(&["--consolidate", "bot-1"])),
-            Some(Mode::Consolidate("bot-1".into(), SleepTrigger::Manual, false))
+            Some(Mode::Consolidate(
+                "bot-1".into(),
+                SleepTrigger::Manual,
+                false
+            ))
         );
         assert_eq!(
             parse_cli(&s(&["--consolidate", "bot-1", "--trigger", "due_check"])),
-            Some(Mode::Consolidate("bot-1".into(), SleepTrigger::DueCheck, false))
+            Some(Mode::Consolidate(
+                "bot-1".into(),
+                SleepTrigger::DueCheck,
+                false
+            ))
         );
         assert_eq!(
-            parse_cli(&s(&["--consolidate", "bot-1", "--trigger", "manual", "--mechanical-only"])),
-            Some(Mode::Consolidate("bot-1".into(), SleepTrigger::Manual, true))
+            parse_cli(&s(&[
+                "--consolidate",
+                "bot-1",
+                "--trigger",
+                "manual",
+                "--mechanical-only"
+            ])),
+            Some(Mode::Consolidate(
+                "bot-1".into(),
+                SleepTrigger::Manual,
+                true
+            ))
         );
         assert_eq!(
             parse_cli(&s(&["--consolidate", "bot-1", "--mechanical-only"])),
-            Some(Mode::Consolidate("bot-1".into(), SleepTrigger::Manual, true))
+            Some(Mode::Consolidate(
+                "bot-1".into(),
+                SleepTrigger::Manual,
+                true
+            ))
         );
         assert_eq!(
-            parse_cli(&s(&["--consolidate", "bot-1", "--mechanical-only", "--mechanical-only"])),
+            parse_cli(&s(&[
+                "--consolidate",
+                "bot-1",
+                "--mechanical-only",
+                "--mechanical-only"
+            ])),
             None
         );
         assert_eq!(parse_cli(&s(&["--due-check"])), Some(Mode::DueCheck));

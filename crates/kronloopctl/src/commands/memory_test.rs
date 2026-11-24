@@ -46,14 +46,9 @@ pub async fn run(rt: &Runtime, cmd: TestCmd, json: bool) -> anyhow::Result<()> {
     match cmd {
         TestCmd::Import(a) => import(rt, a, json).await,
         TestCmd::Export(a) => {
-            let (path, n) = memory_ops::test_export(
-                &rt.repo,
-                &rt.dirs,
-                &a.bot,
-                a.out.as_deref(),
-                &audit(rt),
-            )
-            .await?;
+            let (path, n) =
+                memory_ops::test_export(&rt.repo, &rt.dirs, &a.bot, a.out.as_deref(), &audit(rt))
+                    .await?;
             if json {
                 return print_json(&serde_json::json!({ "path": path, "questions": n }));
             }
@@ -104,7 +99,10 @@ pub async fn run(rt: &Runtime, cmd: TestCmd, json: bool) -> anyhow::Result<()> {
                 let mut cats: Vec<String> = Vec::new();
                 if let Some(map) = r.per_category.as_object() {
                     for (cat, v) in map {
-                        match (v.get(0).and_then(|x| x.as_i64()), v.get(1).and_then(|x| x.as_i64())) {
+                        match (
+                            v.get(0).and_then(|x| x.as_i64()),
+                            v.get(1).and_then(|x| x.as_i64()),
+                        ) {
                             (Some(p), Some(t)) => cats.push(format!("{cat} {p}/{t}")),
                             _ => cats.push(format!("{cat} {v}")),
                         }
@@ -167,9 +165,8 @@ pub async fn run(rt: &Runtime, cmd: TestCmd, json: bool) -> anyhow::Result<()> {
         }
         TestCmd::Retire(a) => {
             owner_only("retiring a test question")?;
-            let q =
-                memory_ops::test_retire_question(&rt.repo, &a.bot, &a.id, false, &audit(rt))
-                    .await?;
+            let q = memory_ops::test_retire_question(&rt.repo, &a.bot, &a.id, false, &audit(rt))
+                .await?;
             if json {
                 return print_json(&serde_json::to_value(&q)?);
             }
@@ -194,7 +191,11 @@ async fn import(rt: &Runtime, a: TestImport, json: bool) -> anyhow::Result<()> {
     if json {
         print_json(&memory_ops::import_json(&lines))?;
     } else {
-        for v in memory_ops::import_json(&lines).as_array().into_iter().flatten() {
+        for v in memory_ops::import_json(&lines)
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
             let block = v["block"].as_str().unwrap_or("");
             let block = if block.is_empty() { "-" } else { block };
             let what = match v["result"].as_str().unwrap_or("") {
@@ -250,7 +251,8 @@ fn find_program(program: &str) -> Option<PathBuf> {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                std::fs::metadata(p)
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
             }
             #[cfg(not(unix))]
             {

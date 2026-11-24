@@ -121,7 +121,9 @@ pub async fn list(rt: &Runtime, args: MemSleeps, json: bool) -> anyhow::Result<(
     let list = memory_ops::list_sleeps(&rt.repo, &args.bot, args.limit).await?;
     if json {
         return print_json(&serde_json::Value::Array(
-            list.iter().map(|c| memory_ops::sleep_json(c, None)).collect(),
+            list.iter()
+                .map(|c| memory_ops::sleep_json(c, None))
+                .collect(),
         ));
     }
     for c in &list {
@@ -176,8 +178,7 @@ pub async fn revert(rt: &Runtime, args: MemSleepId, json: bool) -> anyhow::Resul
     owner_only("reverting a sleep")?;
     let a = audit(rt);
     let report =
-        retry_on_busy(|| memory_ops::sleep_revert(&rt.repo, &rt.dirs, &args.id, false, &a))
-            .await?;
+        retry_on_busy(|| memory_ops::sleep_revert(&rt.repo, &rt.dirs, &args.id, false, &a)).await?;
     if json {
         return print_json(&serde_json::to_value(&report)?);
     }

@@ -660,7 +660,12 @@ mod tests {
     #[tokio::test]
     async fn list_test_runs_newest_first_with_per_category() {
         let fx = test_support::fixture2().await;
-        assert!(fx.repo.list_test_runs(&fx.bot.id, 10).await.unwrap().is_empty());
+        assert!(fx
+            .repo
+            .list_test_runs(&fx.bot.id, 10)
+            .await
+            .unwrap()
+            .is_empty());
         for (id, at, per) in [("r1", 1_i64, r#"{"update":[1,2]}"#), ("r2", 2, "{}")] {
             sqlx::query(
                 "INSERT INTO memory_test_runs(id, bot_id, phase, per_category, weighted_score, created_at) \
@@ -679,7 +684,10 @@ mod tests {
         assert_eq!(runs[0].id, "r2");
         assert_eq!(runs[1].per_category["update"][1], 2);
         assert_eq!(runs[1].weighted_score, Some(50.0));
-        assert_eq!(fx.repo.list_test_runs(&fx.bot.id, 1).await.unwrap().len(), 1);
+        assert_eq!(
+            fx.repo.list_test_runs(&fx.bot.id, 1).await.unwrap().len(),
+            1
+        );
     }
 
     #[test]

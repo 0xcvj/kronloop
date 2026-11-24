@@ -478,7 +478,11 @@ mod tests {
     #[tokio::test]
     async fn list_and_get_consolidations_newest_first() {
         let (_temp, repo, bot) = setup().await;
-        assert!(repo.list_consolidations(&bot.id, 10).await.unwrap().is_empty());
+        assert!(repo
+            .list_consolidations(&bot.id, 10)
+            .await
+            .unwrap()
+            .is_empty());
         finish(&repo, &bot, SleepState::Completed).await;
         finish(&repo, &bot, SleepState::FailedModel).await;
         let list = repo.list_consolidations(&bot.id, 10).await.unwrap();

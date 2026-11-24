@@ -508,8 +508,9 @@ fn upgrade_then_downgrade_roundtrip() {
     // The fake scheduler got the installs: the shadowing on PATH works.
     let log = support::systemd_log(&td);
     assert!(
-        log.iter().any(|l| l.starts_with("systemctl --user enable --now")
-            && l.contains("kronloop-sleep-bot")),
+        log.iter()
+            .any(|l| l.starts_with("systemctl --user enable --now")
+                && l.contains("kronloop-sleep-bot")),
         "{log:?}"
     );
     // Failure path: already upgraded.

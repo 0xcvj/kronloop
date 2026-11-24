@@ -621,8 +621,8 @@ use kronloop_core::memory::sleep::revert::RevertReport;
 use kronloop_core::memory::sleep::{Consolidation, SleepState};
 use kronloop_core::memory::test::questions::{question_id, TestRunRow};
 use kronloop_core::memory::test::{
-    parse_question_file, render_question_file, ImportLine, Imported, Layer1Report,
-    NewQuestion, Origin, Phase, Question,
+    parse_question_file, render_question_file, ImportLine, Imported, Layer1Report, NewQuestion,
+    Origin, Phase, Question,
 };
 
 /// Where an owner write is recorded: the audit sink and the surface's
@@ -870,7 +870,10 @@ pub async fn sleep_discard(
         if row.state != SleepState::Held {
             return Err(invalid(
                 "sleep",
-                format!("sleep {id} is {:?}, not held; only a held sleep is discarded", row.state),
+                format!(
+                    "sleep {id} is {:?}, not held; only a held sleep is discarded",
+                    row.state
+                ),
             ));
         }
         let _lock = exclusive(dirs, &bot.id, "discard the sleep")?;
@@ -893,7 +896,8 @@ pub fn sleep_time_cron(hhmm: &str) -> CoreResult<String> {
         )
     };
     let (h, m) = hhmm.trim().split_once(':').ok_or_else(bad)?;
-    let digits = |s: &str, n: usize| !s.is_empty() && s.len() <= n && s.bytes().all(|b| b.is_ascii_digit());
+    let digits =
+        |s: &str, n: usize| !s.is_empty() && s.len() <= n && s.bytes().all(|b| b.is_ascii_digit());
     if !digits(h, 2) || m.len() != 2 || !digits(m, 2) {
         return Err(bad());
     }
@@ -979,11 +983,7 @@ pub async fn test_list(
 }
 
 /// `memory test history` / `memory_test_history`: newest first.
-pub async fn test_history(
-    repo: &Repo,
-    bot_ident: &str,
-    limit: i64,
-) -> CoreResult<Vec<TestRunRow>> {
+pub async fn test_history(repo: &Repo, bot_ident: &str, limit: i64) -> CoreResult<Vec<TestRunRow>> {
     let bot = layout2_bot(repo, bot_ident).await?;
     repo.list_test_runs(&bot.id, limit).await
 }
@@ -1087,9 +1087,8 @@ pub async fn test_export(
                 free_name(&dir, &format!("{}-export-{day}", bot.slug))
             }
         };
-        std::fs::write(&path, text).map_err(|e| {
-            invalid("path", format!("cannot write {}: {e}", path.display()))
-        })?;
+        std::fs::write(&path, text)
+            .map_err(|e| invalid("path", format!("cannot write {}: {e}", path.display())))?;
         Ok((path, qs.len()))
     }
     .await;
@@ -1219,7 +1218,11 @@ pub async fn test_save_question(
     }
     .await;
     audit.record(
-        if replace.is_some() { "memory_test_edit_question" } else { "memory_test_add_question" },
+        if replace.is_some() {
+            "memory_test_edit_question"
+        } else {
+            "memory_test_add_question"
+        },
         bot_id.as_deref(),
         replace.unwrap_or(&input.question),
         &result,
@@ -1247,7 +1250,10 @@ pub async fn test_retire_question(
             .find(|q| q.id == id)
             .ok_or_else(|| invalid("question", format!("no question `{id}` for this bot")))?;
         if q.status == "retired" {
-            return Err(invalid("question", format!("question `{id}` is already retired")));
+            return Err(invalid(
+                "question",
+                format!("question `{id}` is already retired"),
+            ));
         }
         repo.set_question_status(id, "retired").await?;
         repo.get_test_question(id)
@@ -1255,6 +1261,11 @@ pub async fn test_retire_question(
             .ok_or_else(|| invalid("question", "the question is gone"))
     }
     .await;
-    audit.record("memory_test_retire_question", bot_id.as_deref(), id, &result);
+    audit.record(
+        "memory_test_retire_question",
+        bot_id.as_deref(),
+        id,
+        &result,
+    );
     result
 }
