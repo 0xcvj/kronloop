@@ -6,6 +6,11 @@
 //! 40 pending notes, any knowledge file over its limit, any review item
 //! (proposal, held edit, suspect revision) older than 7 days, the legacy
 //! `MEMORY.md` block still loaded, or a run manifest open for over a day.
+//!
+//! M2 adds the sleep levels of spec §7.6 for layout 2 bots with memory on
+//! (see [`SleepHealth`]), the test score trend, and two recommendations that
+//! never raise the level: embeddings (spec §8.5, C44: recommended, never
+//! enabled here) and "priming does not help" (spec §7.7).
 
 use super::limits::limit;
 use super::manifest;
@@ -149,6 +154,230 @@ fn first_overlap(mine: &[i64], my_ms: i64, theirs: &[i64], their_ms: i64) -> Opt
     None
 }
 
+/// Sleep levels of spec §7.6.
+pub const OVERDUE_WARN_MS: i64 = 36 * 3_600_000;
+pub const OVERDUE_ERROR_MS: i64 = 72 * 3_600_000;
+pub const FAILURES_ERROR: i64 = 3;
+pub const HELD_ERROR_MS: i64 = 7 * DAY_MS;
+/// Nights of test scores kept in the trend.
+pub const TREND_NIGHTS: i64 = 14;
+/// The embeddings gate of spec §8.5.
+pub const EMBEDDINGS_MIN_QUESTIONS: usize = 30;
+pub const EMBEDDINGS_FTS_BELOW: f64 = 0.80;
+pub const EMBEDDINGS_ORIGINALS_AT_LEAST: f64 = 0.95;
+
+/// What the embeddings gate measured (spec §8.5). Health recommends; it
+/// never enables anything and never downloads anything (C44).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EmbeddingsAdvice {
+    /// `paraphrase` / `cross_language` questions with a known original.
+    pub questions: usize,
+    /// FTS recall@5 of those questions (0–1).
+    pub fts_recall: f64,
+    /// FTS recall@5 of their originals (0–1).
+    pub originals_recall: f64,
+    pub recommend: bool,
+}
+
+/// The sleep part of a bot's health (spec §7.6), for layout 2 bots with
+/// memory on. "Overdue" is wall-clock time since the last good sleep (or
+/// since the first sleep row when none was good yet); host-up time is not
+/// recorded anywhere.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct SleepHealth {
+    /// Epoch ms.
+    pub last_good_sleep: Option<i64>,
+    pub failures_in_a_row: i64,
+    pub overdue_ms: Option<i64>,
+    pub held_over_7_days: i64,
+    /// Weighted layer 1 scores of the last nights' "after" tests, oldest first.
+    pub score_trend: Vec<f64>,
+    pub score_down_two_nights: bool,
+    pub embeddings: Option<EmbeddingsAdvice>,
+    /// Four clear weekly checks said priming does not help.
+    pub priming_no_help: bool,
+    pub errors: Vec<String>,
+    pub warns: Vec<String>,
+    /// Recommendations: shown, never raise the level.
+    pub notes: Vec<String>,
+}
+
+fn hours(ms: i64) -> i64 {
+    ms / 3_600_000
+}
+
+impl Repo {
+    /// The sleep part of a bot's health. Reads only.
+    pub async fn sleep_health(&self, bot: &Kronbot, now: i64) -> CoreResult<SleepHealth> {
+        let mut h = SleepHealth::default();
+        if bot.memory_layout != 2 || !bot.memory_enabled {
+            return Ok(h);
+        }
+        let rows: Vec<(String, i64, Option<i64>)> = sqlx::query_as(
+            "SELECT state, started_at, ended_at FROM memory_consolidations WHERE bot_id = ?1 \
+             ORDER BY started_at DESC, id DESC",
+        )
+        .bind(&bot.id)
+        .fetch_all(&self.pool)
+        .await?;
+        for (state, _, _) in &rows {
+            match state.as_str() {
+                "completed" | "completed_mechanical" => break,
+                "failed_model" | "failed" | "reverted_by_test" => h.failures_in_a_row += 1,
+                _ => {}
+            }
+        }
+        h.last_good_sleep = rows
+            .iter()
+            .filter(|(s, _, _)| s == "completed" || s == "completed_mechanical")
+            .map(|(_, start, end)| end.unwrap_or(*start))
+            .max();
+        let since = h
+            .last_good_sleep
+            .or_else(|| rows.iter().map(|(_, start, _)| *start).min());
+        h.overdue_ms = since.map(|t| (now - t).max(0));
+        h.held_over_7_days = rows
+            .iter()
+            .filter(|(s, start, _)| s == "held" && *start < now - HELD_ERROR_MS)
+            .count() as i64;
+        let pending: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM memory_notes WHERE target_scope=? AND state='pending'",
+        )
+        .bind(bot_scope(&bot.id))
+        .fetch_one(&self.pool)
+        .await?;
+
+        if h.failures_in_a_row >= FAILURES_ERROR {
+            h.errors
+                .push(format!("{} sleep failures in a row", h.failures_in_a_row));
+        } else if h.failures_in_a_row > 0 {
+            h.warns.push(format!(
+                "{} sleep failure{} in a row",
+                h.failures_in_a_row,
+                if h.failures_in_a_row == 1 { "" } else { "s" }
+            ));
+        }
+        match h.overdue_ms {
+            Some(o) if o > OVERDUE_ERROR_MS => h.errors.push(format!(
+                "sleep overdue: {} h since the last good sleep",
+                hours(o)
+            )),
+            Some(o) if o > OVERDUE_WARN_MS && pending > 0 => h.warns.push(format!(
+                "sleep overdue: {} h since the last good sleep, {pending} notes waiting",
+                hours(o)
+            )),
+            _ => {}
+        }
+        if h.held_over_7_days > 0 {
+            h.errors.push(format!(
+                "{} held sleep{} older than 7 days",
+                h.held_over_7_days,
+                if h.held_over_7_days == 1 { "" } else { "s" }
+            ));
+        }
+
+        let mut trend: Vec<f64> = sqlx::query_scalar(
+            "SELECT weighted_score FROM memory_test_runs WHERE bot_id = ?1 AND phase = 'after' \
+             AND weighted_score IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT ?2",
+        )
+        .bind(&bot.id)
+        .bind(TREND_NIGHTS)
+        .fetch_all(&self.pool)
+        .await?;
+        trend.reverse();
+        let n = trend.len();
+        h.score_down_two_nights =
+            n >= 3 && trend[n - 1] < trend[n - 2] && trend[n - 2] < trend[n - 3];
+        if h.score_down_two_nights {
+            h.warns.push(format!(
+                "test score down two nights in a row ({:.0} → {:.0} → {:.0})",
+                trend[n - 3],
+                trend[n - 2],
+                trend[n - 1]
+            ));
+        }
+        h.score_trend = trend;
+
+        let advice = self.embeddings_advice(bot).await?;
+        if let Some(a) = advice.as_ref().filter(|a| a.recommend) {
+            h.notes.push(format!(
+                "embeddings recommended: FTS finds {:.0}% of {} reworded or Dutch questions, {:.0}% of their originals",
+                a.fts_recall * 100.0,
+                a.questions,
+                a.originals_recall * 100.0
+            ));
+        }
+        h.embeddings = advice;
+        if self.priming_result_clear(&bot.id).await?
+            == Some(crate::memory::test::priming_check::PrimingVerdict::NoHelp)
+        {
+            h.priming_no_help = true;
+            h.notes
+                .push("priming did not help in the last four weekly checks".into());
+        }
+        Ok(h)
+    }
+
+    /// The embeddings gate (spec §8.5), measured live with FTS on the bot's
+    /// active `paraphrase` / `cross_language` questions that name their
+    /// original. `None` below 30 such questions.
+    pub async fn embeddings_advice(&self, bot: &Kronbot) -> CoreResult<Option<EmbeddingsAdvice>> {
+        let questions = self.list_test_questions(&bot.id, Some("active")).await?;
+        let tagged: Vec<_> = questions
+            .iter()
+            .filter(|q| {
+                q.tags
+                    .iter()
+                    .any(|t| t == "paraphrase" || t == "cross_language")
+                    && !q.evidence.is_empty()
+            })
+            .filter_map(|q| {
+                let of = q.paraphrase_of.as_deref()?;
+                let original = questions.iter().find(|o| o.id == of)?.clone();
+                Some((q, original))
+            })
+            .collect();
+        if tagged.len() < EMBEDDINGS_MIN_QUESTIONS {
+            return Ok(None);
+        }
+        let mut found = 0.0;
+        let mut found_original = 0.0;
+        for (q, original) in &tagged {
+            found += self.fts_recall_at_5(&bot.id, q).await?;
+            found_original += self.fts_recall_at_5(&bot.id, original).await?;
+        }
+        let n = tagged.len() as f64;
+        let fts_recall = found / n;
+        let originals_recall = found_original / n;
+        Ok(Some(EmbeddingsAdvice {
+            questions: tagged.len(),
+            fts_recall,
+            originals_recall,
+            recommend: fts_recall < EMBEDDINGS_FTS_BELOW
+                && originals_recall >= EMBEDDINGS_ORIGINALS_AT_LEAST,
+        }))
+    }
+
+    /// Share of `q`'s evidence ids that FTS returns in the top 5 for its text.
+    async fn fts_recall_at_5(
+        &self,
+        bot_id: &str,
+        q: &crate::memory::test::Question,
+    ) -> CoreResult<f64> {
+        let hits: Vec<String> = self
+            .fts_search(bot_id, &q.text, &[], 5)
+            .await?
+            .into_iter()
+            .map(|h| h.entity_id)
+            .collect();
+        let ids = q.evidence_ids();
+        if ids.is_empty() {
+            return Ok(1.0);
+        }
+        Ok(ids.iter().filter(|id| hits.contains(id)).count() as f64 / ids.len() as f64)
+    }
+}
+
 impl Repo {
     async fn bot_memory_health(
         &self,
@@ -225,6 +454,15 @@ impl Repo {
         if stale > 0 {
             warns.push(format!("{stale} run manifests open for more than a day"));
         }
+        // Sleep and test pause while a bot is quarantined, so overdue and
+        // failure counts would only repeat the quarantine.
+        let mut notes = Vec::new();
+        if !quarantined {
+            let sleep = self.sleep_health(bot, now).await?;
+            errors.extend(sleep.errors);
+            warns.extend(sleep.warns);
+            notes.extend(sleep.notes);
+        }
         let level = if !errors.is_empty() {
             Level::Error
         } else if !warns.is_empty() {
@@ -233,6 +471,7 @@ impl Repo {
             Level::Ok
         };
         errors.extend(warns);
+        errors.extend(notes);
         Ok(BotMemoryHealth {
             bot_id: bot.id.clone(),
             slug: bot.slug.clone(),
@@ -303,6 +542,7 @@ impl Repo {
 mod tests {
     use super::*;
     use crate::job::JobPatch;
+    use crate::kronbot::Kronbot;
     use crate::memory::index::test_support::Fixture;
     use crate::memory::notes::{NewNote, NoteKind, NoteOrigin};
     use crate::memory::quarantine::tests::{bot_job, FakeInstaller};
@@ -568,5 +808,236 @@ mod tests {
             .await
             .unwrap()
             .is_empty());
+    }
+    async fn layout2(f: &Fixture) -> Kronbot {
+        sqlx::query("UPDATE kronbots SET memory_layout = 2, memory_enabled = 1 WHERE id = ?1")
+            .bind(&f.bot.id)
+            .execute(&f.repo.pool)
+            .await
+            .unwrap();
+        f.repo.get_kronbot(&f.bot.id).await.unwrap()
+    }
+
+    async fn sleep_row(f: &Fixture, id: &str, state: &str, started_at: i64) {
+        sqlx::query(
+            "INSERT INTO memory_consolidations(id, scope, bot_id, trigger, state, started_at, ended_at) \
+             VALUES (?1, ?2, ?3, 'schedule', ?4, ?5, ?5)",
+        )
+        .bind(id)
+        .bind(crate::memory::index::scope_of(&f.bot.id))
+        .bind(&f.bot.id)
+        .bind(state)
+        .bind(started_at)
+        .execute(&f.repo.pool)
+        .await
+        .unwrap();
+    }
+
+    async fn level(f: &Fixture, now: i64) -> (Level, Vec<String>) {
+        let h = &f
+            .repo
+            .memory_health(&f.dirs, Some(&f.bot.id), now)
+            .await
+            .unwrap()[0];
+        (h.level.clone(), h.lines.clone())
+    }
+
+    #[tokio::test]
+    async fn sleep_health_levels() {
+        let f = Fixture::new().await;
+        let bot = layout2(&f).await;
+        const H: i64 = 3_600_000;
+        assert_eq!(level(&f, NOW).await.0, Level::Ok, "no sleep yet");
+        sleep_row(&f, "s1", "completed", NOW - 40 * H).await;
+        assert_eq!(
+            level(&f, NOW).await.0,
+            Level::Ok,
+            "overdue but no work waiting"
+        );
+        f.repo
+            .add_note(NewNote {
+                bot_id: &f.bot.id,
+                kind: NoteKind::Fact,
+                text: "a fact",
+                about: None,
+                author: Author::Owner,
+                rank: Rank::Owner,
+                trust: Trust::Owner,
+                origin: NoteOrigin::Owner,
+                run_id: None,
+            })
+            .await
+            .unwrap();
+        let (l, lines) = level(&f, NOW).await;
+        assert_eq!(l, Level::Warn);
+        assert!(lines[0].starts_with("sleep overdue: 40 h"), "{lines:?}");
+        let (l, lines) = level(&f, NOW + 33 * H).await;
+        assert_eq!(l, Level::Error, "overdue > 72 h");
+        assert!(lines[0].contains("73 h"));
+        // Failures in a row: one or two warn, three are an error. Deferred
+        // rows count toward overdue only.
+        sleep_row(&f, "s2", "failed_model", NOW - 30 * H).await;
+        sleep_row(&f, "s3", "deferred", NOW - 20 * H).await;
+        let h = f.repo.sleep_health(&bot, NOW).await.unwrap();
+        assert_eq!(h.failures_in_a_row, 1);
+        assert_eq!(h.warns.len(), 2);
+        sleep_row(&f, "s4", "failed", NOW - 10 * H).await;
+        sleep_row(&f, "s5", "reverted_by_test", NOW - 5 * H).await;
+        let (l, lines) = level(&f, NOW).await;
+        assert_eq!(l, Level::Error);
+        assert_eq!(lines[0], "3 sleep failures in a row");
+        // A good sleep resets both.
+        sleep_row(&f, "s6", "completed_mechanical", NOW - H).await;
+        assert_eq!(level(&f, NOW).await.0, Level::Ok);
+        // A held run older than 7 days.
+        sleep_row(&f, "s0", "held", NOW - 8 * DAY_MS).await;
+        let (l, lines) = level(&f, NOW).await;
+        assert_eq!(l, Level::Error);
+        assert_eq!(lines[0], "1 held sleep older than 7 days");
+    }
+
+    #[tokio::test]
+    async fn score_down_two_nights_warns() {
+        let f = Fixture::new().await;
+        let bot = layout2(&f).await;
+        for (i, score) in [90.0, 95.0, 80.0, 70.0].iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO memory_test_runs(id, bot_id, phase, weighted_score, created_at) \
+                 VALUES (?1, ?2, 'after', ?3, ?4)",
+            )
+            .bind(format!("t{i}"))
+            .bind(&bot.id)
+            .bind(score)
+            .bind(NOW - (4 - i as i64) * DAY_MS)
+            .execute(&f.repo.pool)
+            .await
+            .unwrap();
+        }
+        let h = f.repo.sleep_health(&bot, NOW).await.unwrap();
+        assert_eq!(h.score_trend, vec![90.0, 95.0, 80.0, 70.0]);
+        assert!(h.score_down_two_nights);
+        let (l, lines) = level(&f, NOW).await;
+        assert_eq!(l, Level::Warn);
+        assert!(lines[0].starts_with("test score down two nights in a row"));
+    }
+
+    #[tokio::test]
+    async fn thirty_dutch_questions_below_80_recommend_embeddings_nothing_enabled() {
+        use crate::memory::index::test_support::fm;
+        use crate::memory::test::{Category, NewQuestion, Origin};
+        let f = Fixture::new().await;
+        let bot = layout2(&f).await;
+        let mut changed = Vec::new();
+        for i in 0..30 {
+            let rel = format!("decisions/d{i:02}.md");
+            f.write(
+                &rel,
+                &fm(
+                    &format!("dec-window-{i:02}-0000"),
+                    "decision",
+                    &format!("Release window kw{i}x"),
+                    "2026-01-01T00:00:00Z",
+                    "",
+                ),
+                &format!("## Decision\nThe kw{i}x release ships on Friday.\n"),
+            );
+            changed.push(rel);
+        }
+        f.refresh(&changed, NOW).await;
+        let add = |text: String, lang: &str, tags: Vec<String>, of: Option<String>, i: usize| {
+            NewQuestion {
+                category: Category::SingleFact,
+                tags,
+                lang: lang.into(),
+                text,
+                answer: "Friday.".into(),
+                key_terms: vec!["Friday".into()],
+                evidence: vec![(format!("dec-window-{i:02}-0000"), String::new())],
+                origin: Origin::Seeded,
+                seeded_kind: None,
+                paraphrase_of: of,
+            }
+        };
+        let proposals = |f: &Fixture| {
+            let pool = f.repo.pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM memory_proposals")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+            }
+        };
+        let settings_before: Vec<(String, String)> =
+            sqlx::query_as("SELECT key, value FROM settings ORDER BY key")
+                .fetch_all(&f.repo.pool)
+                .await
+                .unwrap();
+        let bot_before = f.repo.get_kronbot(&bot.id).await.unwrap();
+        for i in 0..30 {
+            let original = f
+                .repo
+                .store_question(
+                    &bot.id,
+                    add(
+                        format!("When does the kw{i}x release ship?"),
+                        "en",
+                        vec![],
+                        None,
+                        i,
+                    ),
+                    NOW,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            f.repo
+                .store_question(
+                    &bot.id,
+                    add(
+                        format!("Wanneer gaat de nl{i}y uitgave live?"),
+                        "nl",
+                        vec!["cross_language".into()],
+                        Some(original),
+                        i,
+                    ),
+                    NOW,
+                )
+                .await
+                .unwrap();
+            if i == 28 {
+                assert_eq!(
+                    f.repo.embeddings_advice(&bot).await.unwrap(),
+                    None,
+                    "29 is too few"
+                );
+            }
+        }
+        let advice = f.repo.embeddings_advice(&bot).await.unwrap().unwrap();
+        assert_eq!(advice.questions, 30);
+        assert!(advice.fts_recall < 0.80, "{advice:?}");
+        assert!(advice.originals_recall >= 0.95, "{advice:?}");
+        assert!(advice.recommend);
+        let h = &f
+            .repo
+            .memory_health(&f.dirs, Some(&bot.id), NOW)
+            .await
+            .unwrap()[0];
+        assert_eq!(h.level, Level::Ok, "a recommendation is not a warning");
+        assert!(
+            h.lines
+                .iter()
+                .any(|l| l.starts_with("embeddings recommended")),
+            "{:?}",
+            h.lines
+        );
+        // Nothing enabled: no proposal, no setting, no bot field changed.
+        assert_eq!(proposals(&f).await, 0);
+        let settings_after: Vec<(String, String)> =
+            sqlx::query_as("SELECT key, value FROM settings ORDER BY key")
+                .fetch_all(&f.repo.pool)
+                .await
+                .unwrap();
+        assert_eq!(settings_before, settings_after);
+        assert_eq!(f.repo.get_kronbot(&bot.id).await.unwrap(), bot_before);
     }
 }
