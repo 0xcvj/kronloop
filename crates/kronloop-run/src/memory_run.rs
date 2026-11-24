@@ -577,6 +577,46 @@ fn write_audit(
     Ok(())
 }
 
+/// Spec §7.1: the due check at the end of every run of a layout 2 bot. Only
+/// for a bot whose sleep job (`kronloop-sleep-<slug>`) is installed: before
+/// that, sleep is not scheduled for it. A due sleep starts as its own unit;
+/// the claim decides between this and any other trigger. Called after the
+/// bot lock is released. Never fails: an error is one line in the run log.
+pub async fn end_of_run_due_check(repo: &Repo, bot: &Kronbot, log_path: &Path) {
+    use kronloop_core::job::JobKind;
+    let name = format!("kronloop-sleep-{}", bot.slug);
+    match repo.get_job_by_name(&name).await {
+        Ok(Some(job))
+            if job.kind == JobKind::Consolidation
+                && job.kronbot_id.as_deref() == Some(bot.id.as_str()) => {}
+        _ => return,
+    }
+    let now = kronloop_core::memory::sleep::now_ms();
+    let line = match repo.is_due(bot, now).await {
+        Ok(Some(trigger)) => match std::env::current_exe() {
+            Ok(runner) => {
+                let started = crate::due::start_sleep(
+                    &kronloop_scheduler::RealCommandRunner,
+                    kronloop_scheduler::DriverKind::current(),
+                    &runner,
+                    bot,
+                    trigger,
+                    now,
+                );
+                if started {
+                    format!("memory: {} is due for sleep; started", bot.name)
+                } else {
+                    format!("memory: {} is due for sleep; the start failed", bot.name)
+                }
+            }
+            Err(error) => format!("memory: sleep start failed: {error}"),
+        },
+        Ok(None) => return,
+        Err(error) => format!("Kronbot memory bookkeeping failed (due check): {error}"),
+    };
+    write_lines(log_path, &[line]).await;
+}
+
 /// `context.md`: readable by this user only (spec §5.1).
 fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;

@@ -640,7 +640,7 @@ impl Repo {
         bot: &Kronbot,
         changed: &[String],
     ) -> CoreResult<()> {
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = crate::memory::sleep::now_ms();
         self.refresh_after_change_at(dirs, bot, changed, now).await
     }
 
@@ -703,7 +703,7 @@ impl Repo {
     /// recomputes scores and regenerates `index.md`. Use events and skill
     /// outcomes are kept.
     pub async fn rebuild_memory_index(&self, dirs: &Dirs, bot: &Kronbot) -> CoreResult<()> {
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = crate::memory::sleep::now_ms();
         self.rebuild_memory_index_at(dirs, bot, now).await
     }
 

@@ -13,7 +13,7 @@ use super::proposals::{
     sha256_hex, IdentityPayload, OwnerProfilePayload, ProposalKind, ProposalMode,
 };
 use super::shape::check_added;
-use super::trust::now_ms;
+use super::sleep::now_ms;
 use super::{Author, Kind, Rank, Trust};
 use crate::db::Repo;
 use crate::kronbot::memory::{looks_like_secret, read_optional};

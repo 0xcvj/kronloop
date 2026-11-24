@@ -640,7 +640,8 @@ impl Repo {
             rank: Rank::Bot,
             orphaned: false,
             mode: Mode::HandEdit,
-            now: Utc::now(),
+            now: chrono::DateTime::from_timestamp_millis(crate::memory::sleep::now_ms())
+                .unwrap_or_else(Utc::now),
             hold_all: None,
         };
         self.commit_core(&ctx, &files, &fallback, false).await

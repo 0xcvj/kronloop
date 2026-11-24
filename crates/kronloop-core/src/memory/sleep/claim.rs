@@ -235,6 +235,16 @@ impl Repo {
             .into())
     }
 
+    /// The state of one consolidation row; `None` when there is no row.
+    pub async fn consolidation_state(&self, id: &str) -> CoreResult<Option<SleepState>> {
+        Ok(
+            sqlx::query_scalar("SELECT state FROM memory_consolidations WHERE id=?")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
     async fn last_good_sleep(&self, bot_id: &str) -> CoreResult<Option<i64>> {
         Ok(sqlx::query_scalar(
             "SELECT max(ended_at) FROM memory_consolidations
@@ -450,6 +460,28 @@ mod tests {
         .execute(&repo.pool)
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn consolidation_state_reads_row_or_none() {
+        let (_temp, repo, bot) = setup().await;
+        let claim = repo
+            .claim_consolidation(&bot.id, SleepTrigger::Schedule, std::process::id())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            repo.consolidation_state(&claim.id).await.unwrap(),
+            Some(SleepState::Running)
+        );
+        repo.finish_consolidation(&claim.id, SleepState::Held, &SleepFigures::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.consolidation_state(&claim.id).await.unwrap(),
+            Some(SleepState::Held)
+        );
+        assert_eq!(repo.consolidation_state("no-such-row").await.unwrap(), None);
     }
 
     #[tokio::test]
