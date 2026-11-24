@@ -963,6 +963,85 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn digest_rewrite_and_question_mark_go_live() {
+        let f = bot_fixture().await;
+        seed_six(&f);
+        let day = "digests/day/2026-11-20.md";
+        let path = f.memory_dir().join(day);
+        std::fs::write(
+            &path,
+            "---\ntitle: 2026-11-20\nsource_trust: clean\ncovered_until: 1763679599000\n---\nruns: 3; notes: 2\n",
+        )
+        .unwrap();
+        let n1 = note(&f, "n1", "CI moved to Linux", Rank::Bot, Trust::Clean).await;
+        let (c_row, s) = scratch_with(
+            &f,
+            ModelWork {
+                pending_notes: vec![n1],
+                digests_to_polish: vec![day.into()],
+                ..ModelWork::default()
+            },
+        )
+        .await;
+        sw(
+            &s,
+            day,
+            &srd(&s, day).replace("runs: 3; notes: 2", "Three runs. Two notes about CI."),
+        );
+        let notes = std::fs::read_to_string(s.dir.join(NOTES_MD)).unwrap();
+        sw(
+            &s,
+            NOTES_MD,
+            &notes.replace(
+                "[ ] n-1",
+                "[?] n-1 conflicts with f-0001: Is CI on Linux now?",
+            ),
+        );
+        let live = LiveState::read(&f.dirs, &f.bot).unwrap();
+        let checked = check_scratch(&f.dirs, &f.bot, &s, &live).unwrap();
+        assert_eq!(whole_run_guards(&checked, &live), None);
+        let report = f
+            .repo
+            .go_live(&f.dirs, &f.bot, &c_row, &checked)
+            .await
+            .unwrap();
+        let text = f.read(day);
+        assert!(text.contains("Three runs. Two notes about CI."));
+        assert!(text.contains("covered_until: 1763679599000"));
+        assert!(text.contains("author: sleep"));
+        assert_eq!(report.conflicts_opened.len(), 1);
+        let (state, q): (String, String) = sqlx::query_as(
+            "SELECT n.state, c.question FROM memory_notes n JOIN memory_conflicts c ON c.note_id=n.id",
+        )
+        .fetch_one(&f.repo.pool)
+        .await
+        .unwrap();
+        assert_eq!(state, "conflict");
+        assert!(q.contains("Is CI on Linux now?"));
+
+        // A digest over its limit is rejected alone.
+        let (c2, s2) = {
+            f.repo
+                .finish_consolidation(&c_row.id, SleepState::Completed, &SleepFigures::default())
+                .await
+                .unwrap();
+            scratch_with(
+                &f,
+                ModelWork {
+                    digests_to_polish: vec![day.into()],
+                    ..ModelWork::default()
+                },
+            )
+            .await
+        };
+        sw(&s2, day, &format!("{}{}", srd(&s2, day), "z".repeat(700)));
+        let live = LiveState::read(&f.dirs, &f.bot).unwrap();
+        let checked = check_scratch(&f.dirs, &f.bot, &s2, &live).unwrap();
+        assert_eq!(checked.rejected, vec![(day.to_string(), Reject::OverLimit)]);
+        let _ = c2;
+    }
+
+    #[tokio::test]
     async fn layout_1_bot_is_never_touched() {
         let mut f = bot_fixture().await;
         seed_six(&f);
