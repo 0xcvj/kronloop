@@ -261,13 +261,14 @@ fn raw_blocks(text: &str) -> (Vec<RawBlock>, Vec<(usize, String)>) {
     (blocks, stray)
 }
 
-/// Parses blocks with their names. Text outside any block is reported
-/// under the block name `""`.
-pub(crate) fn parse_blocks(
-    text: &str,
-) -> Vec<(String, usize, Result<DraftQuestion, (usize, String)>)> {
+/// One parsed block, or the line of the problem and the reason.
+pub type ParsedBlock = Result<DraftQuestion, (usize, String)>;
+
+/// Parses blocks with their names and header lines. Text outside any block
+/// is reported under the block name `""`.
+pub(crate) fn parse_blocks(text: &str) -> Vec<(String, usize, ParsedBlock)> {
     let (blocks, stray) = raw_blocks(text);
-    let mut out: Vec<(String, usize, Result<DraftQuestion, (usize, String)>)> = stray
+    let mut out: Vec<(String, usize, ParsedBlock)> = stray
         .into_iter()
         .map(|(n, why)| (String::new(), n, Err((n, why))))
         .collect();
@@ -280,7 +281,7 @@ pub(crate) fn parse_blocks(
 /// Strict parse of the spec §7.7 block format. One entry per block (and
 /// one per stray line outside any block): the draft, or the line of the
 /// problem and the reason.
-pub fn parse_question_file(text: &str) -> Vec<Result<DraftQuestion, (usize, String)>> {
+pub fn parse_question_file(text: &str) -> Vec<ParsedBlock> {
     parse_blocks(text).into_iter().map(|(_, _, r)| r).collect()
 }
 

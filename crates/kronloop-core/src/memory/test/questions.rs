@@ -221,17 +221,14 @@ pub fn key_terms(answer: &str, must_contain: Option<&str>) -> Vec<String> {
         let token = raw.trim_matches(|c: char| !(c.is_alphanumeric() || c == '-' || c == '.'));
         let token = token.trim_end_matches('.').trim_start_matches('-');
         let ends_sentence = raw.ends_with(['.', '!', '?', ':']);
-        if !token.is_empty() {
-            let first = token.chars().next().unwrap_or(' ');
-            if is_date(token) || token.chars().any(|c| c.is_ascii_digit()) {
-                push(token, &mut out);
-            } else if first.is_uppercase()
-                && token.chars().count() >= 2
-                && !(first_word && !is_acronym(token))
-                && !(sentence_start && STARTERS.contains(&token.to_lowercase().as_str()))
-            {
-                push(token, &mut out);
-            }
+        let number = is_date(token) || token.chars().any(|c| c.is_ascii_digit());
+        let opener = (first_word && !is_acronym(token))
+            || (sentence_start && STARTERS.contains(&token.to_lowercase().as_str()));
+        let name = token.chars().next().is_some_and(char::is_uppercase)
+            && token.chars().count() >= 2
+            && !opener;
+        if number || name {
+            push(token, &mut out);
         }
         sentence_start = ends_sentence;
         first_word = false;
