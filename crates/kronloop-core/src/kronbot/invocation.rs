@@ -697,6 +697,53 @@ mod tests {
         })).unwrap()
     }
     #[test]
+    fn upkeep_invocation_is_scoped_and_never_skips_permissions() {
+        let b = bot();
+        let work = Path::new("/data/kronbots/b/consolidations/c/work");
+        let i = build_upkeep_invocation(&b, UpkeepKind::Sleep, work, "do it", Some("night"));
+        assert_eq!(i.program, "claude");
+        assert_eq!(
+            i.args,
+            [
+                "--strict-mcp-config",
+                "--setting-sources",
+                "",
+                "--allowed-tools",
+                "Read(//data/kronbots/b/consolidations/c/work/**),Edit(//data/kronbots/b/consolidations/c/work/**)",
+                "--model",
+                "night",
+                "-p",
+                "do it"
+            ]
+        );
+        assert!(i.secret_keys.is_empty());
+        assert_eq!(i.cwd.as_deref(), Some(work.to_str().unwrap()));
+        let answer = build_upkeep_invocation(&b, UpkeepKind::TestAnswer, work, "q", None);
+        let tools = answer
+            .args
+            .iter()
+            .position(|a| a == "--allowed-tools")
+            .unwrap();
+        assert_eq!(
+            answer.args[tools + 1],
+            "Read(//data/kronbots/b/consolidations/c/work/**)"
+        );
+        let judge = build_upkeep_invocation(&b, UpkeepKind::Judge, work, "q", None);
+        let tools = judge
+            .args
+            .iter()
+            .position(|a| a == "--allowed-tools")
+            .unwrap();
+        assert_eq!(judge.args[tools + 1], "");
+        for i in [&i, &answer, &judge] {
+            assert!(!i
+                .args
+                .iter()
+                .any(|a| a.contains("skip-permissions") || a == "--agents" || a == "--add-dir"));
+        }
+    }
+
+    #[test]
     fn plain_job_args_unchanged_golden() {
         let i = build_invocation(&job(), "hello\nworld".into(), None, None);
         assert_eq!(i.program, "claude");

@@ -1041,6 +1041,29 @@ mod cli_tests {
         assert_eq!(parse_cli(&s(&["--unknown", "x"])), None);
         assert_eq!(parse_cli(&s(&["a", "b"])), None);
         assert_eq!(parse_cli(&s(&["--job-id", "x", "y"])), None);
+        assert_eq!(parse_cli(&s(&["--consolidate"])), None);
+        assert_eq!(
+            parse_cli(&s(&["--consolidate", "b", "--trigger", "never"])),
+            None
+        );
+    }
+
+    #[test]
+    fn upkeep_modes_parse() {
+        use kronloop_core::memory::sleep::SleepTrigger;
+        assert_eq!(
+            parse_cli(&s(&["--consolidate", "bot-1"])),
+            Some(Mode::Consolidate("bot-1".into(), SleepTrigger::Manual))
+        );
+        assert_eq!(
+            parse_cli(&s(&["--consolidate", "bot-1", "--trigger", "due_check"])),
+            Some(Mode::Consolidate("bot-1".into(), SleepTrigger::DueCheck))
+        );
+        assert_eq!(parse_cli(&s(&["--due-check"])), Some(Mode::DueCheck));
+        assert_eq!(
+            parse_cli(&s(&["--priming-check", "bot-1"])),
+            Some(Mode::PrimingCheck("bot-1".into()))
+        );
     }
 
     #[test]
