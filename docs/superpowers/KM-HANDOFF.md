@@ -1,6 +1,6 @@
-# Kronbot memory — handoff after M1 and M2 wave 2.2
+# Kronbot memory — handoff after M2 (all tasks merged, gate by hand open)
 
-Written 2026-11-20 at the end of the M1 build session. Updated 2026-11-22 after the first M2 task. Updated 2026-11-24 after M2 wave 2.2 (Tasks 18–20 merged); the session stopped there on Jace's instruction.
+Written 2026-11-20 at the end of the M1 build session. Updated 2026-11-22 after the first M2 task. Updated 2026-11-24 after M2 wave 2.2 (Tasks 18–20 merged); the session stopped there on Jace's instruction. Updated 2026-11-24 in a second session after M2 waves 2.3–2.5: Tasks 21–24 are merged, so every M2 task is built. **Start reading at "Where the next session starts (after M2)" near the end.**
 
 ## Rules that hold in every session (read first)
 
@@ -10,15 +10,18 @@ Written 2026-11-20 at the end of the M1 build session. Updated 2026-11-22 after 
 - **Never `git stash`.** Commit to the lane branch instead.
 - **No model call in any test.** The one real-CLI check is Jace's.
 - **Who does what:** the main session (Fable) plans, briefs, reviews and merges locally. Code is written by `opus-implementer` agents at medium effort, one fresh agent per task, in a lane worktree. The agent stops and asks instead of deviating.
+- **Quick tests only, absolutely no long tests (Jace, 2026-11-24).** Every new test finishes in about 2 seconds (the three simulation tests in about 3), with no real waits: the fake clock and the debug-only overrides. Agents run tests by filter, never a whole crate or the workspace. **Do not run `cargo test --workspace` unless Jace asks for it:** a run by the coordinator was blocked on 2026-11-24 as not wanted.
+- **Reviews are quick and done by the coordinator (Jace, 2026-11-24):** read the diff for at most five minutes, rerun format, lint and the lane's own quick tests. No reviewer agents.
 - Plain jobs and layout 1 bots are frozen: `plain_job_args_unchanged_golden`, `kronbot_inherits_model_and_tools_job_wins`, `memory_contract_exact_text` stay green with assertions untouched.
 
 ## Where things stand
 
 - **Branch:** local `feat/kronbot-memory` in `~/dev/relay-kronbot`. M1 ended at `64c8afc`.
 - **M0:** done last session. **M1:** every task (6–16) is built, reviewed and merged, plus the Task 11 fixture prep, the keyring block and the gate's read-path test.
-- **M2:** Tasks 17–20 are built, reviewed and merged (waves 2.1 and 2.2). Tip `7d9f338` plus this handoff commit. Next is Task 21 (wave 2.3). Nothing calls the new code yet: no runner mode, no CLI command and no UI part uses it before Tasks 21–23.
-- **Gate commands, rerun by the coordinator on `7d9f338` with Tasks 17–20 merged (2026-11-24, no lane running at the same time):** `cargo fmt --all -- --check` clean · `cargo clippy --workspace --all-targets --offline -- -D warnings` clean · `./scripts/check-no-unknown-context.sh` OK · `cargo test --workspace --offline --no-fail-fast` 710 passed, 0 failed · `pnpm typecheck` clean · `pnpm test -- --run` 87 passed in 22 files · the three golden tests pass by name.
-- **Not verified by anyone:** the app has not been built or opened on the M2 code; no sleep, test or snapshot has run outside unit tests; no agent CLI has been called by any of it; nothing was tried on macOS or Windows. Which of the six M1 hand checks below Jace did on 2026-11-22 is not recorded; the real-CLI check is open.
+- **M2:** every task (17–24) is built, reviewed and merged. Tip `9113965` plus this handoff commit. The plan's M2 gate is **not** passed: the full suite was not run on the final code and Jace's hand checks are open (see "Where the next session starts").
+- **Checks rerun by the coordinator on the final code (2026-11-24, tips `aa9bcd3` and `9113965`):** `cargo fmt --all -- --check` clean · `cargo clippy --workspace --all-targets --offline -- -D warnings` clean · `./scripts/check-no-unknown-context.sh` OK · `pnpm typecheck` clean · `pnpm test -- --run` 126 passed in 25 files · the three golden tests pass by name · these Rust groups by filter, all passing: core `memory::sleep` 75, `memory::test` 57, `memory::health` 9, `memory::upgrade` 10, `memory::settings` 6, `kronbot::invocation` 29; runner `--test sleep` 24, `--test memory_layout2` 14, `--test long_run` 3; scheduler `detached` 3; `kronloopctl --test memory_sleep_cli` 17 (three runs in a row), `--test memory_cli` 23; desktop `commands::memory` 24 · `rg "\.local/share/kronloop" crates/*/tests src-tauri` is empty · no `kronloop-sleep` or `kronloop-due-check` unit file exists under `~/.config/systemd/user`.
+- **The full workspace suite was last run on `7d9f338`, before Task 21** (710 passed, 0 failed). It was **not** run on the M2 code. Not covered by the groups above: the older runner tests for plain jobs and the bot lock (`crates/kronloop-run/tests/integration.rs`, with 3-second waits), `crates/kronloop-core/tests/read_path_bound.rs` (about 25 s), and the core modules M2 did not touch directly. Task 21 changed `kronloop-run`'s `main.rs` dispatch, which every job goes through; the plain-job integration tests are the first thing to run if Jace allows one longer run.
+- **Not verified by anyone:** the app has not been built or opened on the M2 code. The Sleep and Test parts were never rendered in the running app (type check and jsdom tests only). No sleep, due-check, priming check or test has run outside tests. No agent CLI was called by any of it, so every flag and text listed under "Unverified against a real CLI" below is an assumption. Nothing was tried on macOS or Windows. Which of the six M1 hand checks Jace did on 2026-11-22 is not recorded; the real-CLI check is open.
 - **Gate commands at the end of M1 (2026-11-20):** `cargo fmt --check` clean · `cargo clippy --workspace --all-targets --offline -- -D warnings` clean · `./scripts/check-no-unknown-context.sh` OK · `cargo test --workspace --offline` 596 passed, 0 failed · `pnpm typecheck` clean · `pnpm test -- --run` 87 passed in 22 files · the three golden tests pass by name.
 - **Desktop check (2026-11-22):** the isolated preview opened on the M1 tip and its database migrated from schema 9 to 11. Jace approved starting M2. The live CLI check is unverified.
 
@@ -50,6 +53,11 @@ Written 2026-11-20 at the end of the M1 build session. Updated 2026-11-22 after 
 | Task 18 — sleep part A, digest closing and age-out, nightly snapshots | `f7d5f04` |
 | Task 19 follow-up — owner-candidate target bound to its `similar` list and outcome | `bb640ea` |
 | Task 20 — the memory test, health additions | `7d9f338` |
+| Task 21 — runner modes: sleep, due-check, priming check, sleep as its own unit, schedules at upgrade, `build_upkeep_invocation` | `7c5b6ee` |
+| Task 24 — short simulations (C4, C5, C52); health stays Error in mechanical mode after model failures | `2091ba6` |
+| Task 22 — `kronloopctl memory sleep` / `memory test`, Tauri commands, scheduled upgrade and downgrade, due-check at desktop start, `--mechanical-only` | `3aad156` |
+| Task 23 — Sleep and Test parts, health dot on cards, failing-questions read, `dialog:allow-open` | `aa9bcd3` |
+| Task 22 follow-up — CLI sleep tests run the sleep in-process | `9113965` |
 
 ## Open for Jace: the M1 hand checks (about 20 minutes, preview data only)
 
@@ -108,6 +116,33 @@ Calls the agents made, accepted in review, for Jace to confirm:
 18. **Key terms:** the first word of an answer counts as a name only when it is all capitals, and common sentence openers are skipped, so "Telegram is first." gives no key term. `must_contain` covers such answers.
 19. **Tasks 18 and 19 wrote code and tests in one pass**, not tests first. Both agents then broke the code on purpose to see the tests fail. In Task 18 that showed `pinned_never_archived` does not prove the pin guard: a pinned file is always on the index, so it never gets dormant.
 
+### Added 2026-11-24, second session (Tasks 21–24): calls that depart from the spec or the plan
+
+Coordinator calls:
+
+20. **The simulations are short (Jace's quick-test rule).** The plan's `six_months_…` tests (180 days, up to 60 s each) are `long_run_model_never_runs`, `long_run_model_follows_rules` and `restore_after_three_days_then_undo`: 2 simulated days on seeded old state (40 knowledge files unused for 180 days, a month of day digests, 12 week digests, notes already offered 13 times, 2 failed nights). **Not covered:** slow build-up over months, week-digest ageing, "reading restores an archived file", note expiry after 14 completed passes, the "pending above 40" rule beyond 2 days, the score trend over several nights, health on every run (checked at the end only). The helper takes the number of days as a parameter (`crates/kronloop-core/tests/support/sim.rs`).
+21. **Upkeep runs on Claude get path-scoped file rules for their work folder** (`scoped_file_tools`), in line with Jace's M1 decision for clean runs, instead of the plan's bare `Read,Edit,Write,Glob,Grep`. The rules apply even when the pin switch is off. The `//` rule form is still unverified.
+22. **The test's answering run and the priming probe work in the bot's `memory/` folder, read-only,** so the bot can open files as in a normal run (the plan said "no memory dir added"). Rust records the folder before the call and puts back any change after it, as for a read-only job.
+23. **Health in mechanical mode.** In `full` mode a `completed_mechanical` night still clears the failure count. In `mechanical` mode it does not: 3 or more model failures since the last `completed` sleep keep the bot at Error with the mode named; mechanical mode with fewer is a Warn line. Two Error lines can show at once ("N sleep failures in a row" and the mode line).
+24. **Every `memory test` command is refused inside a run, the reads too** (`list`, `history`, `export`, `import --dry-run`, the failing list), so a bot cannot read its own answer key through the CLI. `sleeps` and `sleep-show` stay readable.
+25. **A new webview permission: `dialog:allow-open`** in `src-tauri/capabilities/default.json`, so Import can open the file picker. Nothing broader.
+26. **Additions that are not in the plan:** the runner flag `--consolidate <bot> --mechanical-only` (part A and layer 1, no model, the stored mode untouched; "Run now without the model" in the UI); the read path for failing questions (`latest_failing_questions`, Tauri `memory_test_failing`, no CLI subcommand, so `test_failing` in `memory_ops.rs` carries `#[allow(dead_code)]`); `consolidation_state`, `list_consolidations`, `get_consolidation`, `list_test_runs`, `set_consolidation_cron`; `find_model_work`, `check_evidence` and `set_question_status` became `pub`.
+27. **The sleep path's helpers read the sleep clock** (`memory::sleep::now_ms()`, the real clock in a release build): `record_revision_with_snapshot`, `commit_hand_edits`, `refresh_after_change`, `rebuild_memory_index`, `store_note`.
+
+Calls the agents made, accepted in review, for Jace to confirm:
+
+28. **The run manifest is opened only around go-live,** not before part A (part A's own recovery would commit the sleep's manifest as an orphan).
+29. **The weekly priming check writes no row in History;** its logs go to `kronbots/<bot>/priming/<time>/`.
+30. **The end-of-run due check fires only for a bot whose `kronloop-sleep-<slug>` job exists.**
+31. **`consolidation_runtime` is ignored;** upkeep always uses the bot's own runtime.
+32. **System jobs** are created disabled, given their kind and bot by SQL, then enabled and installed. Removing one means uninstall and disable, not delete (a delete would cascade to its `runs` rows). `set_consolidation_cron` also writes the sleep job's cron directly, because `update_job` refuses system jobs.
+33. **Detached start:** `DriverKind` is defined in `detached.rs`; outside systemd the runner starts in its own process group (not `setsid`: the scheduler crate has no `libc`); `systemd-run` gets `--setenv` for `PATH` and `KRONLOOP_DATA_DIR`; the runner takes an optional `--trigger`.
+34. **A deferral (host or bot busy) sets `retry_at = now`,** so the next due-check retries it 15 minutes later.
+35. **A manual layer 1 test run (`memory test run --layer 1`) is stored with phase `after` and no sleep id** (the constraint has no "manual" value), so it shows in the score trend.
+36. **`memory test draft`** works on a copy of the knowledge files in `owner/test-drafts/.work-<uuid>/`, removed afterwards; it uses `consolidation_model` when set; it finds the program with its own `PATH` lookup and does not manage a process group.
+37. **Editing a question without changing its wording is refused** (the id is a hash of the text); an edit is "retire the old, store the new".
+38. **UI:** a question that needs your confirm shows what changed in its source but not the suggested new answer (the backend does not store it); the detail panel of a held sleep may show no diffs (nothing went live), the held card lists the files it would change; scores are shown as 0–100 with one decimal; the "Failing now" list is ordered by category name.
+
 ### Added 2026-11-24: security review findings on the lane commits (all fixed, each with a test)
 
 | Where | Finding | Fix |
@@ -117,9 +152,15 @@ Calls the agents made, accepted in review, for Jace to confirm:
 | Task 19 `checks.rs` | An owner fact line moved to another file was not compared there | `f0add63` |
 | Task 19 `checks.rs` | One owner note unlocked every owner line of a file | `f0add63` |
 | Task 19 `checks.rs` | An owner-rank candidate could target any owner fact and skip the check | `8b0079e` |
+| Task 21 `consolidate.rs` | The test's answering run was read-only by the CLI's rules only | Rust puts back any change to the memory folder after the call (`5e7e021`) |
+| Task 22 `memory_ops.rs` | `memory test list` printed the answer key with no "inside a run" refusal; `memory test export --out` wrote to any path from inside a run | Every `memory test` command refuses inside a run (`439e41a`) |
+| Task 21 `consolidate.rs` (found in review) | The 14-day scratch clean-up removed the folder of a sleep still held for approval | Folders of `held` and `running` sleeps are kept (`661f018`) |
+| Task 20 `health.rs` (found by the Task 24 simulation) | A bot paused in mechanical mode after three failures read as healthy | See call 23 (`bf21259`) |
 | Task 18 `restore.rs` (found in review, not by the tool) | The snapshot clean-up compared absolute paths: after moving the data folder it would have deleted every nightly snapshot | Compared by folder name (`aec0b05`) |
 
 Not checked: whether an owner-rank fact line can exist without an id. The owner-line check goes by id, so such a line would not be covered.
+
+**Unverified against a real CLI (assumptions in the code):** the usage-limit texts the runner matches ("usage limit reached", "hit your usage limit", "quota exceeded", "resource_exhausted"); the `Read(//path/**)` / `Edit(//path/**)` rule form; `--allowed-tools ""` for the judge; `--append-system-prompt-file` for the answering run's memory block; `--strict-mcp-config` with `--setting-sources` pinned to none; the Codex and Gemini upkeep flags (`-s workspace-write|read-only`, `--approval-mode auto_edit|plan`, prompt on stdin).
 
 ## Known gaps and small follow-ups (none blocks the hand checks)
 
@@ -132,6 +173,15 @@ Not checked: whether an owner-rank fact line can exist without an id. The owner-
 - **A put-back that keeps failing has no retry cap**; a repeat is a `restore_failed` strike and health shows an open manifest older than a day.
 - **`SystemRun.run_id` is still not written to `audit_log.run_id`** (routed since M0).
 - **Windows:** clean-env mode, the memory guards and the new runner paths have never been compiled or run there.
+- **Added 2026-11-24, second session:**
+  - **Not built:** `memory test run --layer 2` (no runner mode; the CLI refuses it with a reason); a desktop command to run the test or a sleep dry run (CLI only, so the UI offers neither); a one-click "confirm changed answer"; a real notifier channel (only `none`, plus the debug-only `test-file`).
+  - **No success test for applying a held sleep** on the CLI or the desktop: only the stale → `superseded` path and the "not held" refusal are tested there (core tests cover the apply itself).
+  - **A bot upgraded before Task 22 has no sleep job** (the preview bot upgraded on 2026-11-22 is one). `sleep-time` then stores the time and reports `installed: false`, and the end-of-run due check never fires for it. No "install the missing schedule" command exists: downgrade and upgrade again, or use a fresh bot, before the M2 hand checks.
+  - **Not checked:** whether a command exists to switch a bot from `mechanical` back to `full` mode.
+  - **If a put-back after an answering run fails,** its manifest stays open and the next part A commits the leftover change as an orphaned write (recorded and revertible, not silently undone).
+  - **`full_timeouts_end_inside_30_minutes_nothing_half_live` covers less than its name:** a timed-out sleep ends `failed_model`, so the fix, answer and judge caps are not each run to their limit.
+  - **The CLI needs a built `kronloop-run` binary to start at all** (`Runtime::bootstrap` → `locate_runner_default`), also for commands that never use it. Every `kronloopctl` integration test therefore needs `target/debug/kronloop-run` to exist; `cargo test -p kronloopctl` does not build it. Existing behaviour, left as it is.
+  - `ShareBar` in `shared.tsx` duplicates LoadsPart's local `Bar`.
 - **Added 2026-11-24:**
   - `build_upkeep_invocation` (specified in the plan's Task 19 block) is not built; Task 21 builds it.
   - `memory_snapshots.path` stores absolute paths. The clean-up no longer depends on them, but a later "restore from snapshot" must not trust them after the data folder moved.
@@ -164,6 +214,15 @@ Not checked: whether an owner-rank fact line can exist without an id. The owner-
 - **The "cannot find module" TypeScript notices during a UI lane** are its tests written before the components.
 - **Security-review notices arrive in the coordinator's conversation, about an agent's commit.** The agent does not see them; they must be routed.
 - **`KM-M1-ISSUES-FOR-REVIEW.md` was saved word for word on Jace's request** and has one stale line ("an agent is writing it now" about the read-path gate test, which is merged as `76f5bc2`).
+- **Added 2026-11-24, second session:**
+  - **The full workspace suite is off limits** unless Jace asks (see the rules). Verify with format, lint and the filtered groups listed under "Where things stand".
+  - **`kronloopctl` always talks to the real scheduler** (`default_driver()` → `SystemdDriver` with the real command runner); there is no fake-scheduler hook in the product. The CLI tests are safe only because `crates/kronloopctl/tests/support/mod.rs` puts fake `systemctl` and `systemd-run` scripts alone on `PATH` and points `HOME` and `XDG_CONFIG_HOME` at a temp folder. Any new CLI test must go through that helper, or it installs real units.
+  - **`memory_sleep_cli` once gave 15 passed, 2 failed on its first run after a merge, then 17 passed.** The cause was not pinned down. Two of its tests started a prebuilt runner binary; they now run the sleep in-process (`9113965`), and three runs in a row passed.
+  - **A grep for `FAILED|error|panicked` over test output matches test names** such as `…_error_does_not_block_startup`; read the `test result:` line.
+  - **The briefs of this session assumed things the code did not offer** (a public work-list function, a setter for the sleep time, a mechanical-only runner mode, a per-question results read). The Task 22 and Task 23 agents stopped and asked before writing; the answers are calls 24–26.
+  - **`src-tauri/gen/` is git-ignored;** the capability change is in `src-tauri/capabilities/default.json` only.
+  - **`long_run.rs` takes 10–15 s for its three tests** (they run one after another, about 3 s each alone, slower while another build runs).
+  - **Debug-only test switches added:** `KRONLOOP_UPKEEP_WAIT_MS`, `KRONLOOP_SLEEP_BOT_RETRY_MS`, `KRONLOOP_UPKEEP_SCALE`, `KRONLOOP_UPKEEP_POLL_MS`, and the settings value `memory.notifier = test-file`.
 - **Added 2026-11-24:**
   - **"Agent is waiting on its own background work" was never a stall this session.** Each time it was the agent's own test run: a command that takes over two to three minutes is moved to the background by the tool, even with a long timeout. Check `ps` for cargo in that worktree before nudging; the agent resumes by itself when the run ends.
   - **A "finished" notice arrives again after every resume** of an agent and refers to its previous report, not to the new work.
@@ -184,6 +243,11 @@ Not checked: whether an owner-rank fact line can exist without an id. The owner-
 - **An interrupt on the owner's side stops running agents and they cannot be resumed.** Commit their uncommitted work as a WIP commit on the lane branch and start a fresh agent from it.
 - **Review:** read the diff, rerun the checks myself (under five minutes), send fixes back to the same agent, then `git merge --no-ff` into `feat/kronbot-memory` from `~/dev/relay-kronbot`. When two lanes both add `pub mod` lines to `memory/mod.rs`, merge the integration branch into the lane first, resolve there, rerun the checks, then merge.
 - **The automated security review** runs on each agent commit and reports back to the coordinator. Most findings were real; route them to the owning agent with a test for each. On heuristics (the shape rules) stop after the rounds that fail closed, and put the rest on the unsure list.
+- **Second session of 2026-11-24 (Tasks 21–24):**
+  - `relay-km-b` ← `km/t21`; then `relay-km-c` ← `km/t22` and `relay-km-a` ← `km/t24` together; then `relay-km-c` ← `km/t23`; last `relay-km-c` ← `km/t22-fix`. One `opus-implementer` agent per task at medium effort; every brief carried Jace's quick-test rule. First reports after 22 minutes (Task 21), 28 (Task 22, after a question at 4 minutes), 17 (Task 24) and 11 (Task 23).
+  - Fix rounds and answers went to the same agent with `SendMessage` after it had reported; an agent whose first worktree was in use got a fresh branch in a free slot.
+  - Merge order: `km/t21`, `km/t24`, `km/t22`, `km/t23`, `km/t22-fix`, no conflicts.
+  - `km/t21`, `km/t22`, `km/t22-fix`, `km/t23`, `km/t24` are merged and can be deleted; `relay-km-a` sits on `km/t24`, `-b` on `km/t21`, `-c` on `km/t22-fix`.
 - **Session of 2026-11-24 (Tasks 18–20):**
   - Slots: `relay-km-a` ← `km/t18`, `relay-km-b` ← `km/t19`, `relay-km-c` ← `km/t20`, each branched from `98beec6`. Three `opus-implementer` agents at medium effort, started together. First reports after about 27, 29 and 38 minutes.
   - Fix rounds went to the same agent with `SendMessage` after it had reported (it resumes with its context). No message was sent to a running agent. Security-review notices were held until the lane's report, checked against the code, then sent with a named failing test for each.
@@ -201,11 +265,28 @@ Plan: `docs/superpowers/plans/2026-11-19-kronbot-memory-m0-m2.md`, "Phase M2: Sl
 |---|---|
 | 2.1 | T17 — complete: migration 0012, the claim, the budget, due logic, notifier |
 | 2.2 | T18 ∥ T19 ∥ T20 — complete: sleep part A, sleep parts B and C, the memory test |
-| 2.3 | **T21 — next:** runner modes: consolidate, due-check, schedules |
-| 2.4 | T22 ∥ T24 — CLI and Tauri commands; six-month simulations |
-| 2.5 | T23 — Sleep and Test parts in the UI → M2 gate → stop and evaluate |
+| 2.3 | T21 — complete: runner modes: consolidate, due-check, schedules |
+| 2.4 | T22 ∥ T24 — complete: CLI and Tauri commands; simulations (short version, call 20) |
+| 2.5 | T23 — complete: Sleep and Test parts in the UI → **M2 gate: open** → stop and evaluate |
 
-### Where the next session starts: Task 21 (added 2026-11-24)
+### Where the next session starts (after M2) (added 2026-11-24, second session)
+
+**No task is left to build in M2. Do not start M3.** The plan says to stop after M2 and evaluate (plan section "Stop after M2 and evaluate": one pilot bot on the real machine, 14 nights, then decide). What is open, in order:
+
+1. **If Jace allows one longer run:** `cargo test --workspace --offline --no-fail-fast` on the tip, or at least `cargo test -p kronloop-run --offline --test integration` and `cargo test -p kronloop-core --offline --test read_path_bound`. Until then the plan's M2 gate line "the gate commands, all green" is not met.
+2. **The plan's M2 gate lists that nobody walked through:** each Appendix C number of the gate against a named passing test, and the M2 matrix (every row with its success and its failure test). C4 and C5 are covered only in the short form of call 20.
+3. **Jace's hand checks from M1** (the section above), the real-CLI check first.
+4. **Jace's M2 hand checks** (plan, "M2 gate", about 25 minutes, preview data only, started with `~/.cache/kronbot-preview/run-preview.sh` and only with his OK). Use a bot upgraded on this build: the preview bot from 2026-11-22 has no sleep job.
+   1. **Run now** on the Sleep part ("Run now without the model" makes no model call): a row appears, ends `completed` or `completed_mechanical`, its diffs open; **Revert** it.
+   2. **One real-CLI check of the pin** (a model call, so only Jace runs it): `kronloopctl memory sleep --bot <preview bot>` with one pending note. On a sign-in or flag error: `kronloopctl memory config --claude-pin off`, and tell the coordinator.
+   3. Import a small question file with one broken block (this also shows whether the new file-dialog permission works): the broken block is named with its line, the rest is imported.
+   4. Close the app and wait 15 minutes with a due sleep pending (preview scheduler): it ran without the app, and the status bar agrees when the app opens again.
+   5. `kronloopctl memory health`: readable, and it says "legacy memory still loaded" where that is true.
+5. **Jace's unsure list:** calls 1–38 above and the six from M1.
+
+What the pilot needs that is not there yet: a way to give an already upgraded bot its sleep job (known gaps), and a real notifier channel if Jace wants alerts outside the status bar.
+
+### History: where Task 21 started (added 2026-11-24, first session; Task 21 is built)
 
 Task 21 is one lane (Lane B, the runner). It connects what Tasks 17–20 built; none of it runs yet. Read the plan's Task 21 block and spec §7.1–§7.3, then the code below for real signatures.
 
