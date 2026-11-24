@@ -1,7 +1,12 @@
 //! Consolidation scheduling, claims, and model usage accounting.
 
 pub mod budget;
+pub mod checks;
 pub mod claim;
+pub mod golive;
+pub mod reconcile;
+pub mod revert;
+pub mod scratch;
 
 use super::{notes::Note, Rank, Trust};
 use serde::{Deserialize, Serialize};
