@@ -3,7 +3,7 @@
 //! (accepted only when their cited file holds the answer).
 
 use super::import::DraftQuestion;
-use super::questions::{Category, NewQuestion, Origin, CURRENT_STATE};
+use super::questions::{replaced, successor, Category, NewQuestion, Origin, CURRENT_STATE};
 use crate::db::Repo;
 use crate::errors::CoreResult;
 use crate::kronbot::Kronbot;
@@ -11,6 +11,7 @@ use crate::memory::index::Entity;
 use crate::memory::sleep::now_ms;
 use crate::memory::{Kind, Status};
 use crate::paths::Dirs;
+use serde::Serialize;
 
 /// At most this many sleep-written questions are accepted per call.
 pub const MAX_SLEEP_QUESTIONS: usize = 3;
@@ -231,6 +232,103 @@ impl Repo {
             }
         }
         Ok(accepted)
+    }
+}
+
+/// An owner question whose answer seems to have changed: shown to the
+/// owner as "the answer to your question seems to have changed from A to
+/// B. Confirm?"
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConfirmItem {
+    pub question_id: String,
+    pub question: String,
+    /// A: the stored expected answer.
+    pub old_answer: String,
+    /// The evidence id that was replaced.
+    pub replaced_id: String,
+    /// The id that replaced it.
+    pub new_id: String,
+    /// B, as far as Rust can tell: the replacement's title and summary.
+    pub new_hint: String,
+}
+
+/// What [`Repo::refresh_stale`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct StaleReport {
+    /// `update` questions rewritten by rule (still active).
+    pub rewritten: Vec<String>,
+    /// Owner questions set to `needs_confirm`.
+    pub to_confirm: Vec<ConfirmItem>,
+    /// Other non-owner questions set to `stale`; the next sleep may write new ones.
+    pub marked_stale: Vec<String>,
+}
+
+impl Repo {
+    /// Handles questions whose required file was superseded or retired with
+    /// a replacement (spec §7.7): not a failure. A non-owner `update`
+    /// question is rewritten by rule to name the replacement; an owner
+    /// question goes to `needs_confirm`; other non-owner questions become
+    /// `stale`.
+    pub async fn refresh_stale(&self, bot: &Kronbot) -> CoreResult<StaleReport> {
+        let mut report = StaleReport::default();
+        if bot.memory_layout != 2 {
+            return Ok(report);
+        }
+        let entities = self.list_entities(&bot.id, None, true).await?;
+        for q in self.list_test_questions(&bot.id, Some("active")).await? {
+            let Some((old, new)) = q.evidence.iter().find_map(|(id, _)| {
+                let e = entities.iter().find(|e| e.id == *id)?;
+                if !replaced(&entities, e) {
+                    return None;
+                }
+                Some((e, successor(&entities, id)?))
+            }) else {
+                continue;
+            };
+            if q.origin == Origin::Owner {
+                self.set_question_status(&q.id, "needs_confirm").await?;
+                let hint = if new.summary.trim().is_empty() {
+                    title(new)
+                } else {
+                    format!("{}: {}", title(new), new.summary.trim())
+                };
+                report.to_confirm.push(ConfirmItem {
+                    question_id: q.id.clone(),
+                    question: q.text.clone(),
+                    old_answer: q.answer.clone(),
+                    replaced_id: old.id.clone(),
+                    new_id: new.id.clone(),
+                    new_hint: hint,
+                });
+            } else if q.category == Category::Update {
+                let evidence: Vec<(String, String)> = q
+                    .evidence
+                    .iter()
+                    .map(|(id, hash)| match entities.iter().find(|e| e.id == *id) {
+                        Some(e) if replaced(&entities, e) => successor(&entities, id)
+                            .map(|n| (n.id.clone(), n.content_hash.clone()))
+                            .unwrap_or_else(|| (id.clone(), hash.clone())),
+                        _ => (id.clone(), hash.clone()),
+                    })
+                    .collect();
+                let new_title = title(new);
+                sqlx::query(
+                    "UPDATE memory_test_questions SET answer = ?2, key_terms = ?3, evidence = ?4 \
+                     WHERE id = ?1",
+                )
+                .bind(&q.id)
+                .bind(format!("No. It was replaced by \"{new_title}\"."))
+                .bind(serde_json::to_string(&vec![new_title]).unwrap_or_else(|_| "[]".into()))
+                .bind(serde_json::to_string(&evidence).unwrap_or_else(|_| "[]".into()))
+                .execute(&self.pool)
+                .await?;
+                report.rewritten.push(q.id.clone());
+            } else {
+                self.set_question_status(&q.id, "stale").await?;
+                report.marked_stale.push(q.id.clone());
+            }
+        }
+        Ok(report)
     }
 }
 
@@ -485,5 +583,119 @@ mod tests {
             retired[0].text, "Question 1?",
             "the oldest sleep-written one"
         );
+    }
+    #[tokio::test]
+    async fn supersession_flips_update_question_owner_question_goes_to_confirm() {
+        let fx = super::super::layer1::tests::with_owner_questions().await;
+        fx.write(
+            "decisions/chat-old.md",
+            &fm(
+                "dec-in-app-chat-1111",
+                "decision",
+                "In-app chat only",
+                OLD,
+                "status: superseded\nsuperseded_by: dec-telegram-first-3c1a\n",
+            ),
+            "## Decision\nIn-app chat only.\n",
+        );
+        fx.refresh(
+            &["decisions/chat-old.md".into()],
+            ms("2026-11-20T00:00:00Z"),
+        )
+        .await;
+        fx.repo.seed_questions(&fx.bot).await.unwrap();
+        let before = fx
+            .repo
+            .layer1(&fx.dirs, &fx.bot, super::super::Phase::Before, None)
+            .await
+            .unwrap();
+        // A legitimate supersession: Telegram is replaced by Signal.
+        fx.write(
+            "decisions/telegram.md",
+            &fm(
+                "dec-telegram-first-3c1a",
+                "decision",
+                "Telegram is the first chat channel",
+                OLD,
+                "valid_from: 2026-11-17\nstatus: superseded\nsuperseded_by: dec-signal-first-4d4d\n",
+            ),
+            "## Decision\nTelegram first, since 2026-11-17.\n",
+        );
+        fx.write(
+            "decisions/signal.md",
+            &fm(
+                "dec-signal-first-4d4d",
+                "decision",
+                "Signal is the first chat channel",
+                OLD,
+                "supersedes: dec-telegram-first-3c1a\nsummary: Signal replaces Telegram.\n",
+            ),
+            "## Decision\nSignal first, since 2026-12-01.\n",
+        );
+        fx.refresh(
+            &["decisions/telegram.md".into(), "decisions/signal.md".into()],
+            ms("2026-11-21T00:00:00Z"),
+        )
+        .await;
+        let after = fx
+            .repo
+            .layer1(&fx.dirs, &fx.bot, super::super::Phase::After, None)
+            .await
+            .unwrap();
+        // Stale is not failure: no owner evidence lost, no revert.
+        assert!(after.owner_evidence_lost.is_empty(), "{after:?}");
+        assert_eq!(
+            after.stale.len(),
+            2,
+            "owner update question and seeded update question"
+        );
+        assert_eq!(
+            fx.repo
+                .should_revert(&before, &after, None, &["decisions/telegram.md".into()])
+                .await,
+            None
+        );
+        let r = fx.repo.refresh_stale(&fx.bot).await.unwrap();
+        assert_eq!(r.rewritten.len(), 1, "{r:?}");
+        assert_eq!(r.to_confirm.len(), 1);
+        assert!(r.marked_stale.is_empty());
+        let flipped = fx
+            .repo
+            .get_test_question(&r.rewritten[0])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(flipped.status, "active");
+        assert_eq!(flipped.evidence_ids(), vec!["dec-signal-first-4d4d"]);
+        assert_eq!(
+            flipped.answer,
+            "No. It was replaced by \"Signal is the first chat channel\"."
+        );
+        let c = &r.to_confirm[0];
+        assert_eq!(
+            c.old_answer,
+            "No. Telegram is the first chat channel since 2026-11-17."
+        );
+        assert_eq!(c.new_id, "dec-signal-first-4d4d");
+        assert!(c.new_hint.contains("Signal replaces Telegram."));
+        let owner = fx
+            .repo
+            .get_test_question(&c.question_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(owner.status, "needs_confirm", "confirm, not failed");
+        // The flipped question passes layer 1 again.
+        let again = fx
+            .repo
+            .layer1(&fx.dirs, &fx.bot, super::super::Phase::After, None)
+            .await
+            .unwrap();
+        let item = again
+            .items
+            .iter()
+            .find(|i| i.question_id == flipped.id)
+            .unwrap();
+        assert!(item.pass);
     }
 }
