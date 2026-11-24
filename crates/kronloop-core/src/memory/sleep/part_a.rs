@@ -75,7 +75,8 @@ fn invalid(field: &str, message: impl Into<String>) -> CoreError {
 }
 
 fn to_time(ms: i64) -> CoreResult<chrono::DateTime<chrono::Utc>> {
-    chrono::DateTime::from_timestamp_millis(ms).ok_or_else(|| invalid("now", format!("{ms} is not a time")))
+    chrono::DateTime::from_timestamp_millis(ms)
+        .ok_or_else(|| invalid("now", format!("{ms} is not a time")))
 }
 
 /// Lower-case words of at least two characters.
@@ -107,17 +108,28 @@ struct LiveFact {
     rank: Option<Rank>,
 }
 
+/// A reconcile candidate before its similar lines are found: text, rank,
+/// trust, its own fact id (a line, not a note) and its topic or `about`.
+type RawCandidate = (String, Rank, Trust, Option<String>, Option<String>);
+
 /// Writes `text` at `rel` under `memory/` through real folders only.
 fn write_rel(memory: &std::path::Path, rel: &str, text: &str) -> CoreResult<()> {
     let parts: Vec<&str> = rel.split('/').collect();
-    let (name, dirs) = parts.split_last().ok_or_else(|| invalid("file", "empty path"))?;
+    let (name, dirs) = parts
+        .split_last()
+        .ok_or_else(|| invalid("file", "empty path"))?;
     let dir = real_dir(memory, dirs, true)?;
     safe_write(&dir.join(name), text)
 }
 
 /// `archive/<month>/<rel>`, or a name with 4 hex added when other text is
 /// already there.
-fn free_archive_rel(memory: &std::path::Path, month: &str, rel: &str, text: &str) -> CoreResult<String> {
+fn free_archive_rel(
+    memory: &std::path::Path,
+    month: &str,
+    rel: &str,
+    text: &str,
+) -> CoreResult<String> {
     let base = format!("archive/{month}/{rel}");
     match read_optional(&memory.join(&base)) {
         Ok(None) => Ok(base),
@@ -148,7 +160,10 @@ impl Repo {
             return Err(invalid("memory_layout", "sleep is for layout 2 bots only"));
         }
         if c.bot_id != bot.id {
-            return Err(invalid("consolidation_id", format!("{} is not this bot's sleep", c.id)));
+            return Err(invalid(
+                "consolidation_id",
+                format!("{} is not this bot's sleep", c.id),
+            ));
         }
         to_time(now)?;
         let mut report = PartAReport::default();
@@ -271,7 +286,10 @@ impl Repo {
                     .collect();
                 names.sort();
                 for name in names {
-                    found.push((format!("archive/{month}/{}/{name}", kind.dir()), format!("{}/{name}", kind.dir())));
+                    found.push((
+                        format!("archive/{month}/{}/{name}", kind.dir()),
+                        format!("{}/{name}", kind.dir()),
+                    ));
                 }
             }
         }
@@ -312,7 +330,8 @@ impl Repo {
             changed.push(rel);
         }
         if !changed.is_empty() {
-            self.refresh_after_change_at(dirs, bot, &changed, now).await?;
+            self.refresh_after_change_at(dirs, bot, &changed, now)
+                .await?;
         }
         Ok(())
     }
@@ -351,7 +370,8 @@ impl Repo {
             changed.push(e.path);
         }
         if !changed.is_empty() {
-            self.refresh_after_change_at(dirs, bot, &changed, now).await?;
+            self.refresh_after_change_at(dirs, bot, &changed, now)
+                .await?;
         }
         Ok(changed.len())
     }
@@ -372,7 +392,9 @@ impl Repo {
         let memory = dirs.kronbot_memory_dir(&bot.id);
         let cutoff = self.last_good_sleep_end(&bot.id).await?.unwrap_or(i64::MIN);
         let pending_notes = self.list_notes(&bot.id, Some(NoteState::Pending)).await?;
-        let candidates = self.reconcile_candidates(dirs, bot, &pending_notes, cutoff).await?;
+        let candidates = self
+            .reconcile_candidates(dirs, bot, &pending_notes, cutoff)
+            .await?;
 
         let entities: Vec<_> = self
             .list_entities(&bot.id, None, false)
@@ -399,7 +421,11 @@ impl Repo {
                 let titles = jaccard(&words(&a.title), &words(&b.title)) >= NEAR_IDENTICAL;
                 let bodies = jaccard(&words(&pa.body), &words(&pb.body)) >= NEAR_IDENTICAL;
                 if same_scope || titles || bodies {
-                    let (x, y) = if a.id <= b.id { (&a.id, &b.id) } else { (&b.id, &a.id) };
+                    let (x, y) = if a.id <= b.id {
+                        (&a.id, &b.id)
+                    } else {
+                        (&b.id, &a.id)
+                    };
                     duplicate_skills.push((x.clone(), y.clone()));
                 }
             }
@@ -466,9 +492,15 @@ impl Repo {
     fn digests_to_polish(&self, dirs: &Dirs, bot: &Kronbot, now: i64) -> CoreResult<Vec<String>> {
         let today = to_time(now)?.date_naive();
         let first = today - chrono::Duration::days(MAX_POLISH_DAYS as i64 - 1);
-        let dir = match real_dir(&dirs.kronbot_memory_dir(&bot.id), &["digests", "day"], false) {
+        let dir = match real_dir(
+            &dirs.kronbot_memory_dir(&bot.id),
+            &["digests", "day"],
+            false,
+        ) {
             Ok(dir) => dir,
-            Err(CoreError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(CoreError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Vec::new())
+            }
             Err(e) => return Err(e),
         };
         let mut days: Vec<(chrono::NaiveDate, String)> = std::fs::read_dir(&dir)?
@@ -478,13 +510,14 @@ impl Repo {
             .filter_map(|n| day_of_digest_name(&n).map(|d| (d, n)))
             .filter(|(d, _)| *d >= first && *d <= today)
             .collect();
-        days.sort_by(|a, b| b.0.cmp(&a.0));
+        days.sort_by_key(|d| std::cmp::Reverse(d.0));
         let mut out = Vec::new();
         for (_, name) in days {
             let Some(text) = read_optional(&dir.join(&name))? else {
                 continue;
             };
-            let by_sleep = frontmatter::parse(&text).is_ok_and(|(fm, _)| fm.author == Some(Author::Sleep));
+            let by_sleep =
+                frontmatter::parse(&text).is_ok_and(|(fm, _)| fm.author == Some(Author::Sleep));
             if !by_sleep {
                 out.push(format!("digests/day/{name}"));
             }
@@ -528,9 +561,11 @@ impl Repo {
             }
         }
 
-        // (text, rank, trust, own fact id, topic)
-        let mut raw: Vec<(String, Rank, Trust, Option<String>, Option<String>)> = Vec::new();
-        let mut notes: Vec<&Note> = pending.iter().filter(|n| n.kind == NoteKind::Fact).collect();
+        let mut raw: Vec<RawCandidate> = Vec::new();
+        let mut notes: Vec<&Note> = pending
+            .iter()
+            .filter(|n| n.kind == NoteKind::Fact)
+            .collect();
         notes.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
         for n in notes {
             raw.push((n.text.clone(), n.rank, n.trust, None, n.about.clone()));
@@ -551,7 +586,8 @@ impl Repo {
         let mut seen = BTreeSet::new();
         for (diff, rank, trust) in revs {
             for line in diff.lines() {
-                let Some(added) = line.strip_prefix('+').filter(|_| !line.starts_with("+++")) else {
+                let Some(added) = line.strip_prefix('+').filter(|_| !line.starts_with("+++"))
+                else {
                     continue;
                 };
                 let Some(id) = parse_fact_line(added).ok().and_then(|f| f.id) else {
@@ -565,7 +601,9 @@ impl Repo {
                 }
                 raw.push((
                     fact.text.clone(),
-                    fact.rank.or_else(|| Rank::parse(&rank)).unwrap_or(Rank::Bot),
+                    fact.rank
+                        .or_else(|| Rank::parse(&rank))
+                        .unwrap_or(Rank::Bot),
                     Trust::parse(&trust).unwrap_or(Trust::External),
                     Some(id),
                     Some(fact.topic.clone()),
@@ -724,7 +762,13 @@ mod tests {
         let rel = format!("projects/{slug}.md");
         f.write(
             &rel,
-            &fm(&format!("prj-{slug}-0000"), "project", slug, recorded, extra),
+            &fm(
+                &format!("prj-{slug}-0000"),
+                "project",
+                slug,
+                recorded,
+                extra,
+            ),
             "## State\nok\n",
         );
         rel
@@ -737,7 +781,11 @@ mod tests {
 
     /// Every file under `dir`, by relative path.
     fn tree(dir: &std::path::Path) -> BTreeMap<String, Vec<u8>> {
-        fn walk(root: &std::path::Path, dir: &std::path::Path, out: &mut BTreeMap<String, Vec<u8>>) {
+        fn walk(
+            root: &std::path::Path,
+            dir: &std::path::Path,
+            out: &mut BTreeMap<String, Vec<u8>>,
+        ) {
             let Ok(entries) = std::fs::read_dir(dir) else {
                 return;
             };
@@ -746,7 +794,11 @@ mod tests {
                 if path.is_dir() {
                     walk(root, &path, out);
                 } else {
-                    let rel = path.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+                    let rel = path
+                        .strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned();
                     out.insert(rel, std::fs::read(&path).unwrap());
                 }
             }
@@ -759,8 +811,14 @@ mod tests {
     #[tokio::test]
     async fn crashed_run_changes_reconciled_as_orphaned() {
         let (f, bot, c) = layout2().await;
-        let rel = project(&f, "kron", "2026-11-01T00:00:00Z", "source_trust: exposed\n");
-        f.refresh(&[rel.clone()], ms("2026-11-01T00:00:00Z")).await;
+        let rel = project(
+            &f,
+            "kron",
+            "2026-11-01T00:00:00Z",
+            "source_trust: exposed\n",
+        );
+        f.refresh(std::slice::from_ref(&rel), ms("2026-11-01T00:00:00Z"))
+            .await;
         let run = f
             .repo
             .start_run_with_origin(
@@ -801,7 +859,11 @@ mod tests {
         assert!(rd(&f, &rel).unwrap().contains("half-done"));
 
         // A hand edit after that is recorded as one.
-        put(&f, &rel, &rd(&f, &rel).unwrap().replace("half-done", "owner text"));
+        put(
+            &f,
+            &rel,
+            &rd(&f, &rel).unwrap().replace("half-done", "owner text"),
+        );
         sleep(&f, &bot, &c, ms("2026-11-21T22:00:00Z")).await;
         let manual: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM kronbot_memory_revisions WHERE source='manual_external'",
@@ -859,16 +921,38 @@ mod tests {
     #[tokio::test]
     async fn day_digests_older_than_30_days_archived() {
         let (f, bot, c) = layout2().await;
-        let digest = |trust: &str| format!("---\ntitle: Digest\n{trust}covered_until: 1\n---\n# x\nquiet.\n");
-        put(&f, "digests/day/2026-10-20.md", &digest("source_trust: clean\n"));
+        let digest = |trust: &str| {
+            format!("---\ntitle: Digest\n{trust}covered_until: 1\n---\n# x\nquiet.\n")
+        };
+        put(
+            &f,
+            "digests/day/2026-10-20.md",
+            &digest("source_trust: clean\n"),
+        );
         put(&f, "digests/day/2026-10-19.md", &digest(""));
-        put(&f, "digests/day/2026-10-21.md", &digest("source_trust: clean\n"));
+        put(
+            &f,
+            "digests/day/2026-10-21.md",
+            &digest("source_trust: clean\n"),
+        );
         // W34 ends Sun 23 Aug (more than 12 weeks back); W36 ends Sun 6 Sep.
-        put(&f, "digests/week/2026-W34.md", &digest("source_trust: clean\n"));
-        put(&f, "digests/week/2026-W36.md", &digest("source_trust: clean\n"));
+        put(
+            &f,
+            "digests/week/2026-W34.md",
+            &digest("source_trust: clean\n"),
+        );
+        put(
+            &f,
+            "digests/week/2026-W36.md",
+            &digest("source_trust: clean\n"),
+        );
         sleep(&f, &bot, &c, ms("2026-11-20T22:00:00Z")).await;
 
-        for gone in ["digests/day/2026-10-20.md", "digests/day/2026-10-19.md", "digests/week/2026-W34.md"] {
+        for gone in [
+            "digests/day/2026-10-20.md",
+            "digests/day/2026-10-19.md",
+            "digests/week/2026-W34.md",
+        ] {
             assert!(rd(&f, gone).is_none(), "{gone} aged out");
             let archived = rd(&f, &format!("archive/2026-11/{gone}")).unwrap();
             let (fm, _) = frontmatter::parse(&archived).unwrap();
@@ -889,7 +973,12 @@ mod tests {
     async fn crowded(f: &Fixture, t0: &str, now: i64, extra: &str) -> String {
         let mut changed = Vec::new();
         for i in 0..41 {
-            changed.push(project(f, &format!("p{i:02}"), t0, "source_trust: exposed\n"));
+            changed.push(project(
+                f,
+                &format!("p{i:02}"),
+                t0,
+                "source_trust: exposed\n",
+            ));
         }
         let target = project(f, "old", t0, &format!("source_trust: exposed\n{extra}"));
         changed.push(target.clone());
@@ -914,7 +1003,12 @@ mod tests {
         let (fm, _) = frontmatter::parse(&rd(&f, arel).expect("moved, not deleted")).unwrap();
         assert_eq!(fm.status, Some(Status::Archived));
         assert!(fm.source_trust.is_some());
-        assert!(f.repo.get_entity(&bot.id, "prj-old-0000").await.unwrap().is_none());
+        assert!(f
+            .repo
+            .get_entity(&bot.id, "prj-old-0000")
+            .await
+            .unwrap()
+            .is_none());
         assert!(!rd(&f, "index.md").unwrap().contains("prj-old-0000"));
 
         // One read brings it back.
@@ -924,7 +1018,12 @@ mod tests {
         assert!(rd(&f, arel).is_none());
         let (fm, _) = frontmatter::parse(&rd(&f, &target).unwrap()).unwrap();
         assert_eq!(fm.status, Some(Status::Active));
-        let e = f.repo.get_entity(&bot.id, "prj-old-0000").await.unwrap().unwrap();
+        let e = f
+            .repo
+            .get_entity(&bot.id, "prj-old-0000")
+            .await
+            .unwrap()
+            .unwrap();
         assert_ne!(e.status, Status::Archived);
     }
 
@@ -937,7 +1036,12 @@ mod tests {
         let report = sleep(&f, &bot, &c, now).await;
         assert_eq!(report.archived, 0);
         assert!(rd(&f, &target).is_some());
-        let e = f.repo.get_entity(&bot.id, "prj-old-0000").await.unwrap().unwrap();
+        let e = f
+            .repo
+            .get_entity(&bot.id, "prj-old-0000")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(e.status, Status::Active);
         assert!(rd(&f, "index.md").unwrap().contains("prj-old-0000"));
     }
@@ -950,7 +1054,11 @@ mod tests {
             .execute(&f.repo.pool)
             .await
             .unwrap();
-        for text in ["CI is slow", "Deploys on Friday", "Jace prefers short notes"] {
+        for text in [
+            "CI is slow",
+            "Deploys on Friday",
+            "Jace prefers short notes",
+        ] {
             note(&f, text, None, NoteOrigin::Run).await;
         }
         let t0 = ms("2026-11-01T22:00:00Z");
@@ -991,7 +1099,12 @@ mod tests {
         };
         assert_eq!(state(from_run.id).await, "expired_unreviewed");
         assert_eq!(state(migrated.id.clone()).await, "pending");
-        let pending: Vec<String> = report.work.pending_notes.iter().map(|n| n.id.clone()).collect();
+        let pending: Vec<String> = report
+            .work
+            .pending_notes
+            .iter()
+            .map(|n| n.id.clone())
+            .collect();
         assert_eq!(pending, vec![migrated.id]);
     }
 
@@ -1006,12 +1119,24 @@ mod tests {
         }
         f.write(
             "facts/ci.md",
-            &fm("fct-ci-0001", "fact", "CI", "2026-11-01T00:00:00Z", "source_trust: exposed\n"),
+            &fm(
+                "fct-ci-0001",
+                "fact",
+                "CI",
+                "2026-11-01T00:00:00Z",
+                "source_trust: exposed\n",
+            ),
             &ci,
         );
         f.write(
             "facts/release.md",
-            &fm("fct-release-0001", "fact", "Release", "2026-11-01T00:00:00Z", "source_trust: exposed\n"),
+            &fm(
+                "fct-release-0001",
+                "fact",
+                "Release",
+                "2026-11-01T00:00:00Z",
+                "source_trust: exposed\n",
+            ),
             "- (f-00a1 \u{b7} since 2026-11-01 \u{b7} bot) Release notes ship on Friday\n\
              - (f-00a2 \u{b7} since 2026-11-01 \u{b7} bot) The macOS runner is slow\n",
         );
@@ -1020,8 +1145,20 @@ mod tests {
             ms("2026-11-01T00:00:00Z"),
         )
         .await;
-        note(&f, "CI takes 14 minutes on macOS", Some("fct-ci-0001"), NoteOrigin::Run).await;
-        note(&f, "The macOS runner needs a restart", None, NoteOrigin::Run).await;
+        note(
+            &f,
+            "CI takes 14 minutes on macOS",
+            Some("fct-ci-0001"),
+            NoteOrigin::Run,
+        )
+        .await;
+        note(
+            &f,
+            "The macOS runner needs a restart",
+            None,
+            NoteOrigin::Run,
+        )
+        .await;
 
         let work = sleep(&f, &bot, &c, ms("2026-11-20T22:00:00Z")).await.work;
         assert_eq!(work.candidates.len(), 2);
@@ -1029,10 +1166,17 @@ mod tests {
         assert_eq!(first.id, "c-01");
         assert_eq!(first.text, "CI takes 14 minutes on macOS");
         assert_eq!(first.similar.len(), 5);
-        assert!(first.similar.iter().all(|(_, _, topic)| topic == "fct-ci-0001"));
+        assert!(first
+            .similar
+            .iter()
+            .all(|(_, _, topic)| topic == "fct-ci-0001"));
         let second = &work.candidates[1];
         assert_eq!(second.id, "c-02");
-        assert!((1..=5).contains(&second.similar.len()), "{:?}", second.similar);
+        assert!(
+            (1..=5).contains(&second.similar.len()),
+            "{:?}",
+            second.similar
+        );
         assert!(second.similar.iter().any(|(id, _, _)| id == "f-00a2"));
         assert!(work.needs_model());
     }
@@ -1041,7 +1185,13 @@ mod tests {
         let rel = format!("skills/{slug}.md");
         f.write(
             &rel,
-            &fm(&format!("skl-{slug}"), "skill", title, "2026-11-01T00:00:00Z", "source_trust: exposed\n"),
+            &fm(
+                &format!("skl-{slug}"),
+                "skill",
+                title,
+                "2026-11-01T00:00:00Z",
+                "source_trust: exposed\n",
+            ),
             body,
         );
         rel
@@ -1111,14 +1261,22 @@ mod tests {
     #[tokio::test]
     async fn snapshots_keep_30_daily_12_monthly() {
         let (f, bot, c) = layout2().await;
-        project(&f, "kron", "2026-01-01T00:00:00Z", "source_trust: exposed\n");
+        project(
+            &f,
+            "kron",
+            "2026-01-01T00:00:00Z",
+            "source_trust: exposed\n",
+        );
         let objects = f.dirs.kronbot_objects_dir(&bot.id);
         std::fs::create_dir_all(&objects).unwrap();
         std::fs::write(objects.join("0123abcd"), "before-copy").unwrap();
 
         let t0 = ms("2025-01-01T22:00:00Z");
         for d in 0..450 {
-            f.repo.snapshot_nightly(&f.dirs, &bot, t0 + d * DAY).await.unwrap();
+            f.repo
+                .snapshot_nightly(&f.dirs, &bot, t0 + d * DAY)
+                .await
+                .unwrap();
         }
         let rows: Vec<(String, String, String)> = sqlx::query_as(
             "SELECT kind,date,path FROM memory_snapshots WHERE scope=? ORDER BY kind,date",
@@ -1127,8 +1285,16 @@ mod tests {
         .fetch_all(&f.repo.pool)
         .await
         .unwrap();
-        let daily: Vec<&str> = rows.iter().filter(|r| r.0 == "daily").map(|r| r.1.as_str()).collect();
-        let monthly: Vec<&str> = rows.iter().filter(|r| r.0 == "monthly").map(|r| r.1.as_str()).collect();
+        let daily: Vec<&str> = rows
+            .iter()
+            .filter(|r| r.0 == "daily")
+            .map(|r| r.1.as_str())
+            .collect();
+        let monthly: Vec<&str> = rows
+            .iter()
+            .filter(|r| r.0 == "monthly")
+            .map(|r| r.1.as_str())
+            .collect();
         assert_eq!(daily.len(), 30);
         assert_eq!(daily.first(), Some(&"2026-02-25"));
         assert_eq!(daily.last(), Some(&"2026-03-26"));
@@ -1147,7 +1313,10 @@ mod tests {
         assert_eq!(on_disk.len(), 30 + 11);
         assert!(nightly.join("2025-04-01/projects/kron.md").is_file());
         // The before-copies are never touched.
-        assert_eq!(std::fs::read_to_string(objects.join("0123abcd")).unwrap(), "before-copy");
+        assert_eq!(
+            std::fs::read_to_string(objects.join("0123abcd")).unwrap(),
+            "before-copy"
+        );
 
         let report = sleep(&f, &bot, &c, t0 + 450 * DAY).await;
         let snap = report.snapshot.unwrap();
@@ -1164,7 +1333,11 @@ mod tests {
         crowded(&f, t0, now, "").await;
         add_run(&f, &job, "2026-07-18T09:00:00Z", 0).await;
         add_run(&f, &job, "2026-07-20T09:00:00Z", 1).await;
-        put(&f, "digests/day/2026-05-01.md", "---\ntitle: Old\nsource_trust: clean\n---\n# old\n");
+        put(
+            &f,
+            "digests/day/2026-05-01.md",
+            "---\ntitle: Old\nsource_trust: clean\n---\n# old\n",
+        );
         note(&f, "CI is slow", None, NoteOrigin::Run).await;
 
         let first = sleep(&f, &bot, &c, now).await;
@@ -1197,7 +1370,10 @@ mod tests {
         assert_eq!(second.notes_expired, 0);
         assert_eq!(second.dormant, first.dormant);
         let after = (tree(&kronbot_dir), entities().await, counts().await);
-        assert_eq!(before.0.keys().collect::<Vec<_>>(), after.0.keys().collect::<Vec<_>>());
+        assert_eq!(
+            before.0.keys().collect::<Vec<_>>(),
+            after.0.keys().collect::<Vec<_>>()
+        );
         assert!(before.0 == after.0, "no file changed");
         assert_eq!(before.1, after.1);
         assert_eq!(before.2, after.2);
@@ -1210,7 +1386,11 @@ mod tests {
         assert!(f.repo.sleep_part_a(&f.dirs, &f.bot, &c, 0).await.is_err());
         let mut off = bot2.clone();
         off.memory_enabled = false;
-        let report = g.repo.sleep_part_a(&g.dirs, &off, &c, ms("2026-11-20T22:00:00Z")).await.unwrap();
+        let report = g
+            .repo
+            .sleep_part_a(&g.dirs, &off, &c, ms("2026-11-20T22:00:00Z"))
+            .await
+            .unwrap();
         assert!(report.snapshot.is_none());
         assert!(rd(&g, "index.md").is_none());
     }

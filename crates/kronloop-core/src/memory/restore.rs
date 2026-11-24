@@ -387,7 +387,11 @@ impl Repo {
         let month = day.format("%Y-%m").to_string();
         let scope = bot_scope(&bot.id);
         let memory = manifest::real_dir(&dirs.kronbot_dir(&bot.id), &["memory"], false)?;
-        let nightly = manifest::real_dir(&dirs.kronbot_dir(&bot.id), &["memory-snapshots", "nightly"], true)?;
+        let nightly = manifest::real_dir(
+            &dirs.kronbot_dir(&bot.id),
+            &["memory-snapshots", "nightly"],
+            true,
+        )?;
         let folder = nightly.join(&date);
         let path = folder.to_string_lossy().into_owned();
 
@@ -438,7 +442,10 @@ impl Repo {
             tx.commit().await?;
         }
 
-        for (kind, keep) in [("daily", SNAPSHOT_DAILY_KEEP), ("monthly", SNAPSHOT_MONTHLY_KEEP)] {
+        for (kind, keep) in [
+            ("daily", SNAPSHOT_DAILY_KEEP),
+            ("monthly", SNAPSHOT_MONTHLY_KEEP),
+        ] {
             sqlx::query(
                 "DELETE FROM memory_snapshots WHERE scope=?1 AND kind=?2 AND date NOT IN
                    (SELECT date FROM memory_snapshots WHERE scope=?1 AND kind=?2 ORDER BY date DESC LIMIT ?3)",
@@ -458,8 +465,8 @@ impl Repo {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            let dated = name.len() == 10
-                && chrono::NaiveDate::parse_from_str(&name, "%Y-%m-%d").is_ok();
+            let dated =
+                name.len() == 10 && chrono::NaiveDate::parse_from_str(&name, "%Y-%m-%d").is_ok();
             let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
             if dated && is_dir && !kept.contains(&entry.path().to_string_lossy().into_owned()) {
                 std::fs::remove_dir_all(entry.path())?;
