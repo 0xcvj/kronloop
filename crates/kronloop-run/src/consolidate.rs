@@ -17,7 +17,10 @@ use kronloop_core::kronbot::invocation::{build_upkeep_invocation_with, UpkeepInp
 use kronloop_core::kronbot::memory::RevisionSource;
 use kronloop_core::kronbot::Kronbot;
 use kronloop_core::lock::{BotLock, LockAttempt, LockMode, LockRecord, UpkeepLock};
+use kronloop_core::job::MemoryAccess;
+use kronloop_core::memory::commit::{CommitInput, RunFlag};
 use kronloop_core::memory::manifest;
+use kronloop_core::memory::{Author, Trust};
 use kronloop_core::memory::notes::NoteState;
 use kronloop_core::memory::notifier::{notifier_from_settings, Notifier, NotifyEvent, NotifyKind};
 use kronloop_core::memory::quarantine::{StrikeResult, STRIKE_PROBE_FAILED};
@@ -234,6 +237,19 @@ impl Upkeep<'_> {
                 run_id: Some(run_id),
             });
         }) as Box<dyn FnOnce(i32) + Send>;
+        // A read-only call must not change memory whatever its runtime does:
+        // the same manifest and put-back as a read-only job run.
+        let guard = if kind.writes() {
+            None
+        } else {
+            let id = format!("{}-ro{}", self.run_id, self.calls);
+            match manifest::open(self.dirs, &self.bot.id, &id) {
+                Ok(m) => Some(m),
+                Err(error) => {
+                    return Call::NotStarted(format!("memory snapshot failed: {error}"));
+                }
+            }
+        };
         let outcome = spawn_and_stream(SpawnSpec {
             program,
             args: invocation.args,
@@ -248,6 +264,9 @@ impl Upkeep<'_> {
         })
         .await;
         let _ = self.lock.clear_child_record();
+        if let Some(m) = guard {
+            self.put_back(&m, budget_kind).await;
+        }
         let outcome = match outcome {
             Ok(o) => o,
             Err(error) => return Call::NotStarted(format!("could not start: {error}")),
@@ -269,6 +288,49 @@ impl Upkeep<'_> {
             exit: outcome.exit_code,
             timed_out: outcome.timed_out,
             stdout,
+        }
+    }
+}
+
+impl Upkeep<'_> {
+    /// Puts back every change a read-only call made to `memory/` (changed
+    /// files restored, new files removed, removed files restored), through
+    /// the read-only commit; no revision is recorded.
+    async fn put_back(&mut self, m: &manifest::RunManifest, what: &str) {
+        let report = self
+            .repo
+            .commit_run_changes(
+                self.dirs,
+                CommitInput {
+                    bot: self.bot,
+                    manifest: m,
+                    run_id: None,
+                    source: RevisionSource::Run,
+                    author: Author::Bot,
+                    trust: Trust::Exposed,
+                    access: MemoryAccess::Read,
+                    orphaned: false,
+                    hold_all: None,
+                },
+            )
+            .await;
+        match report {
+            Ok(report) => {
+                for flag in &report.flags {
+                    if let RunFlag::ReadOnlyRestored(path) = flag {
+                        self.note(format!(
+                            "memory: the {what} call changed {path}; put back"
+                        ));
+                    }
+                }
+                match manifest::mark_committed(self.dirs, &self.bot.id, &m.run_id) {
+                    Ok(()) => {}
+                    Err(error) => self.note(format!("memory: manifest left open: {error}")),
+                }
+            }
+            Err(error) => self.note(format!(
+                "Kronbot memory bookkeeping failed (put back after {what}): {error}"
+            )),
         }
     }
 }

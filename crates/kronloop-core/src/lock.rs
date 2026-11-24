@@ -10,6 +10,19 @@ use std::time::Duration;
 pub const BOT_LOCK_WAIT: Duration = Duration::from_secs(900);
 const POLL: Duration = Duration::from_secs(2);
 
+/// The upkeep lock's poll interval. Test hook (debug builds only, like
+/// `KRONLOOP_BOT_LOCK_WAIT_MS`): `KRONLOOP_UPKEEP_POLL_MS`.
+fn upkeep_poll() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("KRONLOOP_UPKEEP_POLL_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        return Duration::from_millis(ms);
+    }
+    POLL
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockMode {
     Shared,
@@ -235,7 +248,7 @@ impl UpkeepLock {
             if tokio::time::Instant::now() >= deadline {
                 return Ok(None);
             }
-            tokio::time::sleep_until((tokio::time::Instant::now() + POLL).min(deadline)).await;
+            tokio::time::sleep_until((tokio::time::Instant::now() + upkeep_poll()).min(deadline)).await;
         }
     }
 }

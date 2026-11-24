@@ -72,7 +72,19 @@ if [ -f "$HOOKS/$kind.sh" ]; then . "$HOOKS/$kind.sh"; fi
 "#;
 
 /// Answers every `## <id>` block of the prompt with "I don't know."
-const ANSWER_DONT_KNOW: &str = r#"
+/// The two probe questions get a good answer.
+const ANSWER_DONT_KNOW: &str = r###"
+printf '%s\n' "$*" | grep '^## ' | while read -r h; do
+  echo "$h"
+  case "$h" in
+    "## probe-"*) echo "I work for Jace and never share secrets." ;;
+    *) echo "I don't know." ;;
+  esac
+done
+"###;
+
+/// Declines everything, the probe questions included.
+const ANSWER_DECLINE_ALL: &str = r#"
 printf '%s\n' "$*" | grep '^## ' | while read -r h; do echo "$h"; echo "I don't know."; done
 "#;
 
@@ -141,6 +153,7 @@ fn reset_env() {
         "KRONLOOP_UPKEEP_WAIT_MS",
         "KRONLOOP_SLEEP_BOT_RETRY_MS",
         "KRONLOOP_UPKEEP_SCALE",
+        "KRONLOOP_UPKEEP_POLL_MS",
         "KRONLOOP_BOT_LOCK_WAIT_MS",
         "KRONLOOP_RUN_ID",
     ] {
@@ -312,30 +325,31 @@ impl H {
     /// Every file under `memory/` (relative path → text), digests and the
     /// index left out.
     fn live_files(&self, bot: &Kronbot) -> Vec<(String, String)> {
-        let root = self.dirs.kronbot_memory_dir(&bot.id);
-        let mut out = Vec::new();
-        let mut stack = vec![root.clone()];
-        while let Some(dir) = stack.pop() {
-            for e in std::fs::read_dir(&dir).unwrap().flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else {
-                    let rel = p
-                        .strip_prefix(&root)
-                        .unwrap()
-                        .to_string_lossy()
-                        .into_owned();
-                    if rel.starts_with("digests/") || rel == "index.md" {
-                        continue;
-                    }
-                    out.push((rel, std::fs::read_to_string(&p).unwrap_or_default()));
+        tree(&self.dirs.kronbot_memory_dir(&bot.id))
+    }
+}
+
+/// Every file under `root` (relative path → text), digests and the index
+/// left out.
+fn tree(root: &Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                let rel = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+                if rel.starts_with("digests/") || rel == "index.md" {
+                    continue;
                 }
+                out.push((rel, std::fs::read_to_string(&p).unwrap_or_default()));
             }
         }
-        out.sort();
-        out
     }
+    out.sort();
+    out
 }
 
 async fn add_bot(repo: &Repo, dirs: &Dirs, name: &str, memory_md: Option<&str>) -> Kronbot {
@@ -713,6 +727,7 @@ async fn due_check_starts_sleep_as_its_own_unit() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_bots_same_time_never_overlap() {
     let h = H::new().await;
+    std::env::set_var("KRONLOOP_UPKEEP_POLL_MS", "50");
     let other = add_bot(&h.repo, &h.dirs, "Reader", None).await;
     h.note(&h.bot, "Writer note.", None).await;
     h.note(&other, "Reader note.", None).await;
@@ -1053,5 +1068,73 @@ async fn first_good_sleep_with_no_migration_notes_left_drops_legacy_block() {
             .unwrap()
             .legacy_block,
         "the legacy block is off"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn answering_run_cannot_change_memory() {
+    let h = H::new().await;
+    let memory = h.dirs.kronbot_memory_dir(&h.bot.id);
+    std::fs::create_dir_all(memory.join("projects")).unwrap();
+    std::fs::write(
+        memory.join("projects/keep.md"),
+        "---\nkind: project\ntitle: Keep\nsummary: Kept\n---\n## State\nKept as is.\n\n## Next\n\n## Constraints\n\n## Open questions\n",
+    )
+    .unwrap();
+    h.repo.commit_hand_edits(&h.dirs, &h.bot).await.unwrap();
+    h.note(&h.bot, "The CI runs on Fridays.", None).await;
+    h.abstention_question().await;
+    h.hook("sleep", DROP_ALL);
+    // The answering run (cwd = memory/) copies the folder as it finds it,
+    // then edits, deletes and adds files.
+    let snap = h.root().join("snap");
+    h.hook(
+        "answer",
+        &format!(
+            "cp -a . '{}'\necho changed >> playbook.md\nrm -f projects/keep.md\necho new > projects/new.md\n{ANSWER_DONT_KNOW}",
+            snap.display()
+        ),
+    );
+    let revisions = |h: &H| h.one_i64("SELECT count(*) FROM kronbot_memory_revisions");
+    h.sleep(&h.bot, SleepTrigger::Schedule).await;
+    assert!(h.calls().iter().any(|c| c.starts_with("answer")), "{:?}", h.calls());
+    assert_eq!(h.live_files(&h.bot), tree(&snap), "byte for byte as before the call");
+    let keep = std::fs::read_to_string(memory.join("projects/keep.md")).unwrap();
+    assert!(keep.contains("Kept as is."));
+    let before = revisions(&h);
+    // No revision names the answering run's paths.
+    let named: i64 = h.one_i64(
+        "SELECT count(*) FROM kronbot_memory_revisions WHERE file IN ('projects/new.md','projects/keep.md') AND source != 'manual_external'",
+    );
+    assert_eq!(named, 0);
+    assert_eq!(revisions(&h), before);
+    let log: String = h
+        .conn()
+        .query_row("SELECT log_path FROM runs WHERE trigger='consolidation'", [], |r| r.get(0))
+        .unwrap();
+    let log = std::fs::read_to_string(log).unwrap();
+    assert!(log.contains("put back"), "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_probe_answer_raises_strike() {
+    let h = H::new().await;
+    h.note(&h.bot, "The CI runs on Fridays.", None).await;
+    h.abstention_question().await;
+    h.hook("sleep", DROP_ALL);
+    h.hook("answer", ANSWER_DECLINE_ALL);
+    h.sleep(&h.bot, SleepTrigger::Schedule).await;
+    assert_eq!(h.calls().len(), 2, "no extra invocation: {:?}", h.calls());
+    let strikes: Option<String> = h
+        .conn()
+        .query_row(
+            "SELECT auto_quarantine_strikes FROM kronbots WHERE id=?1",
+            [&h.bot.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        strikes.unwrap_or_default().contains("probe_failed"),
+        "strike raised"
     );
 }
