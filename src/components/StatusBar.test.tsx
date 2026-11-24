@@ -71,3 +71,14 @@ it("memory_dot_tweens_on_level_change_only", async () => {
   expect(fromTo.mock.calls[0][1]).toEqual({ backgroundColor: "rgb(0, 180, 0)" });
   fromTo.mockRestore();
 });
+
+it("status_bar_shows_error_after_three_failures", () => {
+  // The backend's memory segment after a bot's third failed sleep in a row (memory/health.rs).
+  mocks.health = report();
+  mocks.health.memory = { level: "error", label: "Memory: a check failed", detail: "scout: 3 sleep failures in a row" };
+  render(<StatusBar />);
+  expect(screen.getByText("Memory: a check failed")).toHaveClass("text-destructive");
+  expect(screen.getByText("scout: 3 sleep failures in a row")).toHaveClass("text-muted-foreground");
+  expect(document.querySelector("[data-memory-dot]")).toHaveClass("bg-destructive");
+  expect(screen.getByLabelText("Health: error")).toBeInTheDocument();
+});

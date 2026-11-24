@@ -12,8 +12,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { ipc, isDeferred, deferredLabel } from "@/lib/ipc";
-import { qk, useJobs, useKronbots, useSecretNames, useUpdateKronbot } from "@/lib/queries";
-import type { Job, Kronbot, NewKronbot, RunFilters } from "@/types/relay";
+import { qk, useJobs, useKronbots, useMemoryHealth, useSecretNames, useUpdateKronbot } from "@/lib/queries";
+import { MemoryDot } from "@/components/StatusBar";
+import type { HealthLevel, Job, Kronbot, NewKronbot, RunFilters } from "@/types/relay";
 
 const palette = ["#CC3300", "#2E4A6E", "#3F7A55", "#8A5A00", "#6B3FA0", "#00707A", "#A0306B", "#4A4A4A"];
 function errorMessage(error: unknown): string {
@@ -32,10 +33,15 @@ export default function Kronbots() {
   </div>;
 }
 
+const MEMORY_LEVEL_WORDS: Record<HealthLevel, string> = { ok: "Memory healthy", warn: "Memory needs a look", error: "Memory needs you" };
+
 function KronbotCard({ bot, jobs }: { bot: Kronbot; jobs: Job[] }) {
   const { data: revisions = [] } = useQuery({ queryKey: ["jobs", "memory-revisions", bot.id], queryFn: () => memoryApi.listMemoryRevisions(bot.id), refetchInterval: 10_000 });
   const { data: memory } = useQuery({ queryKey: ["jobs", "memory", bot.id], queryFn: () => memoryApi.getMemory(bot.id), refetchInterval: 10_000 });
   const latest = revisions[0];
+  // One memory_health call for every card (shared query key): the same levels as the status bar's Memory segment.
+  const { data: memoryHealth } = useMemoryHealth();
+  const health = memoryHealth?.find(item => item.bot_id === bot.id);
   // Fetch each job's latest run so a busy unrelated job cannot hide this bot's status.
   const results = useQueries({ queries: jobs.map(job => {
     const filters: RunFilters = { job_id: job.id, since: null, until: null, only_failed: false, limit: 1, offset: 0 };
@@ -46,7 +52,7 @@ function KronbotCard({ bot, jobs }: { bot: Kronbot; jobs: Job[] }) {
   return <Link to={`/kronbots/${bot.id}`} className="block rounded-lg border bg-card p-5 space-y-3 hover:border-foreground/30 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
     <div className="flex items-center gap-3"><KronbotAvatar name={bot.name} color={bot.avatar_color} size={40} /><div className="min-w-0"><h2 className="text-[15px] font-semibold truncate">{bot.name}</h2><p className="text-xs text-muted-foreground line-clamp-2">{bot.role || "No role yet"}</p></div></div>
     <div className="flex items-center gap-2 text-xs text-muted-foreground"><span className="inline-flex h-5 items-center rounded border px-1.5 text-[11px] font-medium">{runtimeDescription(bot.default_runtime)}</span><span>{jobs.length} {jobs.length === 1 ? "job" : "jobs"}</span><span className="ml-auto">Last run: {status}</span></div>
-    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground"><span>{latest ? `Memory updated ${relativeTime(latest.created_at)}` : "No memory yet"}</span>{memory && Array.from(memory.memory).length > memory.char_limit && <span className="rounded border border-destructive/30 px-2 py-0.5 text-destructive">over budget</span>}</div>
+    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground"><span>{latest ? `Memory updated ${relativeTime(latest.created_at)}` : "No memory yet"}</span>{health && <span className="inline-flex items-center gap-1.5" title={health.lines.join("; ") || undefined}><MemoryDot level={health.level} /><span className={health.level === "error" ? "text-destructive" : undefined}>{MEMORY_LEVEL_WORDS[health.level]}</span></span>}{memory && Array.from(memory.memory).length > memory.char_limit && <span className="rounded border border-destructive/30 px-2 py-0.5 text-destructive">over budget</span>}</div>
   </Link>;
 }
 
