@@ -488,7 +488,11 @@ impl Repo {
                     )
                     .await?;
                 installed.push(job);
-                if self.get_job_by_name(DUE_CHECK_JOB).await?.is_none_or(|j| !j.enabled) {
+                if self
+                    .get_job_by_name(DUE_CHECK_JOB)
+                    .await?
+                    .is_none_or(|j| !j.enabled)
+                {
                     let job = self
                         .install_system_job(
                             dirs,

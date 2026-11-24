@@ -23,10 +23,10 @@ use kronloop_run::consolidate::{notify_health, run_consolidation};
 use kronloop_run::due::run_due_check_with;
 use kronloop_scheduler::{CmdOutput, CommandRunner, DriverKind};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-static SERIAL: Mutex<()> = Mutex::new(());
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const DAY: i64 = 86_400_000;
 const HOUR: i64 = 3_600_000;
 
@@ -128,7 +128,7 @@ impl JobInstaller for FakeInstaller {
 }
 
 struct H {
-    _serial: MutexGuard<'static, ()>,
+    _serial: tokio::sync::MutexGuard<'static, ()>,
     tmp: tempfile::TempDir,
     dirs: Dirs,
     repo: Repo,
@@ -156,7 +156,7 @@ impl H {
     /// A layout 2 bot "Writer" (upgraded without schedules); `memory_md`
     /// is its layout 1 `MEMORY.md` before the upgrade.
     async fn with_memory(memory_md: Option<&str>) -> H {
-        let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let serial = SERIAL.lock().await;
         reset_env();
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
@@ -321,7 +321,11 @@ impl H {
                 if p.is_dir() {
                     stack.push(p);
                 } else {
-                    let rel = p.strip_prefix(&root).unwrap().to_string_lossy().into_owned();
+                    let rel = p
+                        .strip_prefix(&root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned();
                     if rel.starts_with("digests/") || rel == "index.md" {
                         continue;
                     }
@@ -384,17 +388,14 @@ async fn day_with_changes_one_sleep_at_most_four_invocations() {
     h.hook("answer", ANSWER_DONT_KNOW);
     let runner = FakeRunner::default();
     let report = h.due_check(&runner, h.base).await;
-    assert_eq!(report.sleeps_started, [h.bot.id.clone()]);
+    assert_eq!(report.sleeps_started, std::slice::from_ref(&h.bot.id));
     h.sleep(&h.bot, SleepTrigger::DueCheck).await;
     // A second due-check the same day starts nothing.
     let again = h.due_check(&runner, h.base + HOUR).await;
     assert!(again.sleeps_started.is_empty());
     assert_eq!(h.states(&h.bot), ["completed"]);
     let calls = h.calls();
-    assert!(
-        !calls.is_empty() && calls.len() <= 4,
-        "calls: {calls:?}"
-    );
+    assert!(!calls.is_empty() && calls.len() <= 4, "calls: {calls:?}");
     assert!(calls[0].starts_with("sleep"));
     assert!(h.one_i64("SELECT count(*) FROM memory_upkeep_invocations") <= 4);
     assert_eq!(
@@ -416,7 +417,10 @@ async fn consolidation_model_used_for_sleep_not_for_answering() {
     h.hook("answer", ANSWER_DONT_KNOW);
     h.sleep(&h.bot, SleepTrigger::Schedule).await;
     let calls = h.calls();
-    assert!(calls.contains(&"sleep night-model".to_string()), "{calls:?}");
+    assert!(
+        calls.contains(&"sleep night-model".to_string()),
+        "{calls:?}"
+    );
     assert!(calls.contains(&"answer day-model".to_string()), "{calls:?}");
 }
 
@@ -451,10 +455,7 @@ async fn fifth_invocation_not_started_health_note() {
         )
         .unwrap();
     let log = std::fs::read_to_string(log).unwrap();
-    assert!(
-        log.contains("health: layer 2 answer not started"),
-        "{log}"
-    );
+    assert!(log.contains("health: layer 2 answer not started"), "{log}");
     assert_eq!(h.states(&h.bot), ["completed"]);
 }
 
@@ -632,7 +633,12 @@ async fn two_due_checks_one_claim() {
         h.sleep(&h.bot, SleepTrigger::DueCheck)
     );
     let _ = (x, y);
-    assert_eq!(h.states(&h.bot).len(), 1, "one claim: {:?}", h.states(&h.bot));
+    assert_eq!(
+        h.states(&h.bot).len(),
+        1,
+        "one claim: {:?}",
+        h.states(&h.bot)
+    );
     assert_eq!(h.calls().len(), 1);
 }
 
@@ -664,7 +670,11 @@ async fn power_cut_mid_sleep_live_files_unchanged_and_next_due_check_reruns() {
 
     let runner = FakeRunner::default();
     let report = h.due_check(&runner, h.base).await;
-    assert_eq!(report.sleeps_started, [h.bot.id.clone()], "reaped and rerun");
+    assert_eq!(
+        report.sleeps_started,
+        std::slice::from_ref(&h.bot.id),
+        "reaped and rerun"
+    );
     assert_eq!(h.states(&h.bot), ["failed"]);
     assert_eq!(h.live_files(&h.bot), before);
     h.hook("sleep", DROP_ALL);
@@ -678,7 +688,7 @@ async fn due_check_starts_sleep_as_its_own_unit() {
     h.note(&h.bot, "The CI runs on Fridays.", None).await;
     let runner = FakeRunner::default();
     let report = h.due_check(&runner, h.base).await;
-    assert_eq!(report.sleeps_started, [h.bot.id.clone()]);
+    assert_eq!(report.sleeps_started, std::slice::from_ref(&h.bot.id));
     let units = runner.units("kronloop-sleep-");
     assert_eq!(units.len(), 1);
     let call = &units[0];
@@ -823,7 +833,10 @@ async fn sleep_defers_behind_long_run() {
     h.note(&h.bot, "The CI runs on Fridays.", None).await;
     let started = Instant::now();
     assert_eq!(h.sleep(&h.bot, SleepTrigger::Schedule).await, 0);
-    assert!(started.elapsed() >= Duration::from_millis(80), "four retries");
+    assert!(
+        started.elapsed() >= Duration::from_millis(80),
+        "four retries"
+    );
     assert_eq!(h.states(&h.bot), ["deferred"]);
     let disposition: String = h
         .conn()
@@ -846,7 +859,10 @@ async fn full_timeouts_end_inside_30_minutes_nothing_half_live() {
     h.abstention_question().await;
     let before = h.live_files(&h.bot);
     // Every call writes half its work, then runs past its cap.
-    h.hook("sleep", &format!("{DROP_ALL}echo half > files/playbook.md\nsleep 5\n"));
+    h.hook(
+        "sleep",
+        &format!("{DROP_ALL}echo half > files/playbook.md\nsleep 5\n"),
+    );
     h.hook("fix", "sleep 5\n");
     h.hook("answer", "sleep 5\n");
     h.hook("judge", "sleep 5\n");
@@ -900,22 +916,29 @@ async fn usage_limit_exit_is_deferred_not_failure() {
             |r| r.get(0),
         )
         .unwrap();
-    assert!(retry > h.base && retry <= h.base + DAY, "until the next day");
+    assert!(
+        retry > h.base && retry <= h.base + DAY,
+        "until the next day"
+    );
     assert_eq!(
         h.repo.consecutive_model_failures(&h.bot.id).await.unwrap(),
         0
     );
     let runner = FakeRunner::default();
-    assert!(h.due_check(&runner, h.base + HOUR).await.sleeps_started.is_empty());
+    assert!(h
+        .due_check(&runner, h.base + HOUR)
+        .await
+        .sleeps_started
+        .is_empty());
     assert_eq!(
         h.due_check(&runner, retry).await.sleeps_started,
-        [h.bot.id.clone()]
+        std::slice::from_ref(&h.bot.id)
     );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn upgrade_installs_sleep_and_first_due_check_downgrade_removes() {
-    let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let serial = SERIAL.lock().await;
     reset_env();
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
@@ -984,7 +1007,10 @@ async fn upgrade_installs_sleep_and_first_due_check_downgrade_removes() {
     repo.downgrade_to_layout1_scheduled(&dirs, &bots[0], &installer)
         .await
         .unwrap();
-    assert_eq!(*installer.uninstalled.lock().unwrap(), [sleep_a.id.clone()]);
+    assert_eq!(
+        *installer.uninstalled.lock().unwrap(),
+        std::slice::from_ref(&sleep_a.id)
+    );
     repo.downgrade_to_layout1_scheduled(&dirs, &bots[1], &installer)
         .await
         .unwrap();
@@ -1003,7 +1029,13 @@ async fn first_good_sleep_with_no_migration_notes_left_drops_legacy_block() {
         .map(|i| format!("Paragraph {i}: {}", "remember this detail. ".repeat(40)))
         .collect();
     let h = H::with_memory(Some(&paragraphs.join("\n\n"))).await;
-    assert!(h.repo.memory_settings(&h.bot.id).await.unwrap().legacy_block);
+    assert!(
+        h.repo
+            .memory_settings(&h.bot.id)
+            .await
+            .unwrap()
+            .legacy_block
+    );
     let pending = h
         .repo
         .list_notes(&h.bot.id, Some(NoteState::Pending))
@@ -1015,7 +1047,11 @@ async fn first_good_sleep_with_no_migration_notes_left_drops_legacy_block() {
     h.sleep(&h.bot, SleepTrigger::Schedule).await;
     assert_eq!(h.states(&h.bot), ["completed"]);
     assert!(
-        !h.repo.memory_settings(&h.bot.id).await.unwrap().legacy_block,
+        !h.repo
+            .memory_settings(&h.bot.id)
+            .await
+            .unwrap()
+            .legacy_block,
         "the legacy block is off"
     );
 }

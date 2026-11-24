@@ -69,9 +69,9 @@ fn parse_cli(args: &[String]) -> Option<Mode> {
             bot.clone(),
             kronloop_core::memory::sleep::SleepTrigger::Manual,
         )),
-        [flag, bot, t, value] if flag == "--consolidate" && t == "--trigger" => Some(
-            Mode::Consolidate(bot.clone(), due::parse_trigger(value)?),
-        ),
+        [flag, bot, t, value] if flag == "--consolidate" && t == "--trigger" => {
+            Some(Mode::Consolidate(bot.clone(), due::parse_trigger(value)?))
+        }
         [flag] if flag == "--due-check" => Some(Mode::DueCheck),
         [flag, bot] if flag == "--priming-check" && !bot.starts_with('-') => {
             Some(Mode::PrimingCheck(bot.clone()))
@@ -98,21 +98,27 @@ async fn main() -> ExitCode {
     let result = match &mode {
         Mode::Run(selector) => run(selector).await,
         Mode::RecordFailure(unit) => record_failure(unit).await,
-        Mode::Consolidate(bot, trigger) => upkeep_mode(|repo, dirs| async move {
-            consolidate::run_consolidation(&repo, &dirs, bot, *trigger, None).await
-        })
-        .await,
-        Mode::DueCheck => upkeep_mode(|repo, dirs| async move {
-            let runner = std::env::current_exe().context("runner path")?;
-            let now = kronloop_core::memory::sleep::now_ms();
-            due::run_due_check(&repo, &dirs, &runner, now).await?;
-            Ok(0)
-        })
-        .await,
-        Mode::PrimingCheck(bot) => upkeep_mode(|repo, dirs| async move {
-            consolidate::run_priming_check(&repo, &dirs, bot).await
-        })
-        .await,
+        Mode::Consolidate(bot, trigger) => {
+            upkeep_mode(|repo, dirs| async move {
+                consolidate::run_consolidation(&repo, &dirs, bot, *trigger, None).await
+            })
+            .await
+        }
+        Mode::DueCheck => {
+            upkeep_mode(|repo, dirs| async move {
+                let runner = std::env::current_exe().context("runner path")?;
+                let now = kronloop_core::memory::sleep::now_ms();
+                due::run_due_check(&repo, &dirs, &runner, now).await?;
+                Ok(0)
+            })
+            .await
+        }
+        Mode::PrimingCheck(bot) => {
+            upkeep_mode(|repo, dirs| async move {
+                consolidate::run_priming_check(&repo, &dirs, bot).await
+            })
+            .await
+        }
     };
     match result {
         Ok(code) => ExitCode::from(code as u8),

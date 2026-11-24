@@ -27,9 +27,7 @@ use kronloop_core::memory::sleep::checks::{
     check_scratch, only_size_or_format_failed, whole_run_guards, Checked, LiveState,
 };
 use kronloop_core::memory::sleep::scratch::{build_scratch, Scratch};
-use kronloop_core::memory::sleep::{
-    now_ms, Consolidation, SleepFigures, SleepState, SleepTrigger,
-};
+use kronloop_core::memory::sleep::{now_ms, Consolidation, SleepFigures, SleepState, SleepTrigger};
 use kronloop_core::memory::test::priming_check::PrimingResult;
 use kronloop_core::memory::test::{
     answer_prompt, grade_answer, judge_prompt, parse_question_file, Layer1Report, Layer2Report,
@@ -637,7 +635,10 @@ async fn sleep_steps(
     let (checked, live) = checked;
     figures.files_rejected = checked.rejected.len() as i64;
     if let Some(guard) = whole_run_guards(&checked, &live) {
-        up.note(format!("guard tripped: {}; nothing went live", guard.as_str()));
+        up.note(format!(
+            "guard tripped: {}; nothing went live",
+            guard.as_str()
+        ));
         repo.hold_consolidation(c, guard, &checked).await?;
         return Ok(End {
             row_done: true,
