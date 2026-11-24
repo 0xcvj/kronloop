@@ -1,9 +1,4 @@
-mod hook;
-mod lock;
-mod log_writer;
-mod memory_run;
-mod spawn;
-mod timeout;
+use kronloop_run::{consolidate, due, hook, lock, log_writer, memory_run, spawn, timeout};
 
 use anyhow::{Context, Result};
 use kronloop_core::{db::Repo, paths::Dirs, run::Trigger};
@@ -26,7 +21,10 @@ fn usage() -> ! {
     eprintln!(
         "usage: kronloop-run <job-name>\n       \
          kronloop-run --job-id <uuid>\n       \
-         kronloop-run --record-failure <unit-prefix>"
+         kronloop-run --record-failure <unit-prefix>\n       \
+         kronloop-run --consolidate <bot-id> [--trigger schedule|due_check|size|manual]\n       \
+         kronloop-run --due-check\n       \
+         kronloop-run --priming-check <bot-id>"
     );
     std::process::exit(64);
 }
@@ -53,6 +51,13 @@ enum Mode {
     /// with the failed unit's prefix name; records a failed run row when the
     /// runner itself never got to (e.g. 203/EXEC).
     RecordFailure(String),
+    /// One sleep for a bot (started by a due-check, the end-of-run check
+    /// or by hand).
+    Consolidate(String, kronloop_core::memory::sleep::SleepTrigger),
+    /// The 15-minute due-check.
+    DueCheck,
+    /// The weekly priming check for a bot.
+    PrimingCheck(String),
 }
 
 fn parse_cli(args: &[String]) -> Option<Mode> {
@@ -60,6 +65,17 @@ fn parse_cli(args: &[String]) -> Option<Mode> {
         [name] if !name.starts_with('-') => Some(Mode::Run(JobSelector::Name(name.clone()))),
         [flag, id] if flag == "--job-id" => Some(Mode::Run(JobSelector::Id(id.clone()))),
         [flag, unit] if flag == "--record-failure" => Some(Mode::RecordFailure(unit.clone())),
+        [flag, bot] if flag == "--consolidate" && !bot.starts_with('-') => Some(Mode::Consolidate(
+            bot.clone(),
+            kronloop_core::memory::sleep::SleepTrigger::Manual,
+        )),
+        [flag, bot, t, value] if flag == "--consolidate" && t == "--trigger" => Some(
+            Mode::Consolidate(bot.clone(), due::parse_trigger(value)?),
+        ),
+        [flag] if flag == "--due-check" => Some(Mode::DueCheck),
+        [flag, bot] if flag == "--priming-check" && !bot.starts_with('-') => {
+            Some(Mode::PrimingCheck(bot.clone()))
+        }
         _ => None,
     }
 }
@@ -82,12 +98,79 @@ async fn main() -> ExitCode {
     let result = match &mode {
         Mode::Run(selector) => run(selector).await,
         Mode::RecordFailure(unit) => record_failure(unit).await,
+        Mode::Consolidate(bot, trigger) => upkeep_mode(|repo, dirs| async move {
+            consolidate::run_consolidation(&repo, &dirs, bot, *trigger, None).await
+        })
+        .await,
+        Mode::DueCheck => upkeep_mode(|repo, dirs| async move {
+            let runner = std::env::current_exe().context("runner path")?;
+            let now = kronloop_core::memory::sleep::now_ms();
+            due::run_due_check(&repo, &dirs, &runner, now).await?;
+            Ok(0)
+        })
+        .await,
+        Mode::PrimingCheck(bot) => upkeep_mode(|repo, dirs| async move {
+            consolidate::run_priming_check(&repo, &dirs, bot).await
+        })
+        .await,
     };
     match result {
         Ok(code) => ExitCode::from(code as u8),
         Err(e) => {
             eprintln!("kronloop-run error: {e:#}");
             ExitCode::from(101)
+        }
+    }
+}
+
+/// Opens the data dir and the database for a mode without a job.
+async fn upkeep_mode<F, Fut>(f: F) -> Result<i32>
+where
+    F: FnOnce(Repo, Dirs) -> Fut,
+    Fut: std::future::Future<Output = Result<i32>>,
+{
+    let dirs = Dirs::resolve().context("resolve data dir")?;
+    dirs.ensure().context("create data dirs")?;
+    let repo = match tokio::time::timeout(Duration::from_secs(5), Repo::open_file(&dirs.db_path()))
+        .await
+    {
+        Ok(Ok(r)) => r,
+        _ => return Ok(EXIT_DB_UNAVAILABLE as i32),
+    };
+    f(repo, dirs).await
+}
+
+/// System jobs (`kind = consolidation | due_check`) have no prompt file:
+/// they dispatch here, under the job lock, before the prompt-file check.
+async fn run_system_job(
+    repo: &Repo,
+    dirs: &Dirs,
+    job: &kronloop_core::job::Job,
+) -> Result<Option<i32>> {
+    use kronloop_core::job::JobKind;
+    if !matches!(job.kind, JobKind::Consolidation | JobKind::DueCheck) {
+        return Ok(None);
+    }
+    let _lock = match lock::JobLock::try_acquire(&dirs.lock_path(&job.id))? {
+        Some(l) => l,
+        None => return Ok(Some(EXIT_ALREADY_RUNNING as i32)),
+    };
+    match job.kind {
+        JobKind::Consolidation => {
+            let Some(bot_id) = job.kronbot_id.as_deref() else {
+                tracing::warn!("sleep job {} has no kronbot", job.name);
+                return Ok(Some(0));
+            };
+            let trigger = kronloop_core::memory::sleep::SleepTrigger::Schedule;
+            Ok(Some(
+                consolidate::run_consolidation(repo, dirs, bot_id, trigger, Some(job)).await?,
+            ))
+        }
+        _ => {
+            let runner = std::env::current_exe().context("runner path")?;
+            let now = kronloop_core::memory::sleep::now_ms();
+            due::run_due_check(repo, dirs, &runner, now).await?;
+            Ok(Some(0))
         }
     }
 }
@@ -121,6 +204,10 @@ async fn run(selector: &JobSelector) -> Result<i32> {
             return Ok(EXIT_JOB_NOT_FOUND as i32);
         }
     };
+
+    if let Some(code) = run_system_job(&repo, &dirs, &job).await? {
+        return Ok(code);
+    }
 
     let prompt_path = PathBuf::from(&job.prompt_path);
     if !prompt_path.exists() {
@@ -542,6 +629,10 @@ async fn run(selector: &JobSelector) -> Result<i32> {
 
     // The memory commit is complete; hooks do not extend the bot lock span.
     drop(bot_lock);
+    if let Some(bot) = layout2 {
+        // After the lock is gone, so a started sleep does not wait for it.
+        memory_run::end_of_run_due_check(&repo, bot, &log_path).await;
+    }
 
     if let Some(hook_path) = job.post_run_hook.as_deref() {
         let duration_sec = (outcome.duration_ms / 1000).max(0) as u64;
