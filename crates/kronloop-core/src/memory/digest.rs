@@ -28,8 +28,20 @@ use std::path::Path;
 
 /// How far back `close_days` looks for days with events. Day digests older
 /// than 30 days are aged out by sleep (spec §7.2 step 5), so older days are
-/// not written in the first place.
-pub const CLOSE_LOOKBACK_DAYS: i64 = 31;
+/// not written in the first place: the same bound as
+/// [`DAY_DIGEST_KEEP_DAYS`], or sleep would write a day and age it out again
+/// every night.
+pub const CLOSE_LOOKBACK_DAYS: i64 = DAY_DIGEST_KEEP_DAYS;
+
+/// Day digests of days more than this many days before today move to the
+/// archive (spec §7.2 step 5).
+pub const DAY_DIGEST_KEEP_DAYS: i64 = 30;
+
+/// Week digests of weeks that ended more than this many weeks ago move to
+/// the archive (spec §7.2 step 5).
+pub const WEEK_DIGEST_KEEP_WEEKS: i64 = 12;
+
+const DAY_MS: i64 = 86_400_000;
 
 /// Longest job name shown in a digest line.
 const JOB_NAME_CHARS: usize = 40;
@@ -356,6 +368,114 @@ fn day_start_ms(day: NaiveDate) -> i64 {
         .timestamp_millis()
 }
 
+/// The last millisecond of a UTC day.
+pub fn day_end_ms(day: NaiveDate) -> i64 {
+    day_start_ms(day) + DAY_MS - 1
+}
+
+/// A day is closed once its digest's `covered_until` reaches the end of
+/// that day (spec §7.1). `close_days` sets that mark on the first call
+/// after the day is over.
+pub fn is_day_closed(day: NaiveDate, covered_until: Option<i64>) -> bool {
+    covered_until.is_some_and(|c| c >= day_end_ms(day))
+}
+
+/// The date of a day digest file name (`YYYY-MM-DD.md`).
+pub fn day_of_digest_name(name: &str) -> Option<NaiveDate> {
+    let stem = name.strip_suffix(".md")?;
+    (stem.len() == 10)
+        .then(|| NaiveDate::parse_from_str(stem, "%Y-%m-%d").ok())
+        .flatten()
+}
+
+/// The last day (Sunday) of a week digest file name (`YYYY-Www.md`).
+fn last_day_of_week_name(name: &str) -> Option<NaiveDate> {
+    let stem = name.strip_suffix(".md")?;
+    let (year, week) = stem.split_once("-W")?;
+    if year.len() != 4 || week.len() != 2 {
+        return None;
+    }
+    NaiveDate::from_isoywd_opt(year.parse().ok()?, week.parse().ok()?, chrono::Weekday::Sun)
+}
+
+/// `text` with a `source_trust` in its frontmatter: an aged-out digest
+/// without one is marked `external` (fail closed, as the loader reads it).
+fn with_source_trust(text: &str) -> String {
+    match frontmatter::parse(text) {
+        Ok((fm, _)) if fm.source_trust.is_some() => text.to_string(),
+        Ok((mut fm, body)) => {
+            fm.source_trust = Some(Trust::External);
+            frontmatter::render(&fm, &body)
+        }
+        Err(_) => frontmatter::render(
+            &Frontmatter {
+                source_trust: Some(Trust::External),
+                ..Frontmatter::default()
+            },
+            text,
+        ),
+    }
+}
+
+/// Spec §7.2 step 5, the digest half: day digests of days more than
+/// [`DAY_DIGEST_KEEP_DAYS`] before `now`'s day and week digests of weeks
+/// that ended more than [`WEEK_DIGEST_KEEP_WEEKS`] weeks before it move to
+/// `archive/<month of now>/digests/{day,week}/`. Nothing is deleted: a name
+/// already taken by other text in the archive gets 4 hex added. Month
+/// digests stay. Returns (old path, archive path), relative to `memory/`.
+/// Takes no lock: sleep already holds the bot lock.
+pub fn age_out_digests(dirs: &Dirs, bot_id: &str, now: i64) -> CoreResult<Vec<(String, String)>> {
+    let today = utc_day(now).ok_or_else(|| CoreError::Validation {
+        field: "now".into(),
+        message: format!("{now} is not a time"),
+    })?;
+    let month = month_stem(today);
+    let memory = dirs.kronbot_memory_dir(bot_id);
+    let day_cut = today - chrono::Duration::days(DAY_DIGEST_KEEP_DAYS);
+    let week_cut = today - chrono::Duration::weeks(WEEK_DIGEST_KEEP_WEEKS);
+    let old = |sub: &str, name: &str| match sub {
+        "day" => day_of_digest_name(name).is_some_and(|d| d < day_cut),
+        _ => last_day_of_week_name(name).is_some_and(|d| d < week_cut),
+    };
+    let mut moved = Vec::new();
+    for sub in ["day", "week"] {
+        let dir = match real_dir(&memory, &["digests", sub], false) {
+            Ok(dir) => dir,
+            Err(CoreError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        let mut names: Vec<String> = std::fs::read_dir(&dir)?
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| old(sub, n))
+            .collect();
+        names.sort();
+        if names.is_empty() {
+            continue;
+        }
+        let target = real_dir(&memory, &["archive", &month, "digests", sub], true)?;
+        for name in names {
+            let Some(text) = read_optional(&dir.join(&name))? else {
+                continue;
+            };
+            let text = with_source_trust(&text);
+            let mut out = name.clone();
+            if read_optional(&target.join(&out))?.is_some_and(|t| t != text) {
+                let hex = uuid::Uuid::new_v4().simple().to_string();
+                out = format!("{}-{}.md", name.trim_end_matches(".md"), &hex[..4]);
+            }
+            safe_write(&target.join(&out), &text)?;
+            std::fs::remove_file(dir.join(&name))?;
+            moved.push((
+                format!("digests/{sub}/{name}"),
+                format!("archive/{month}/digests/{sub}/{out}"),
+            ));
+        }
+    }
+    Ok(moved)
+}
+
 fn week_stem(day: NaiveDate) -> String {
     let w = day.iso_week();
     format!("{}-W{:02}", w.year(), w.week())
@@ -520,10 +640,16 @@ impl Repo {
             let stem = day.format("%Y-%m-%d").to_string();
             let dir = real_dir(&memory, &["digests", "day"], true)?;
             let path = dir.join(format!("{stem}.md"));
+            // A day that is over gets its closing mark (spec §7.1): its
+            // digest covers it to the end, so a late event is not lost.
+            let mut events = events.clone();
+            if now > day_end_ms(*day) {
+                events.covered_until = events.covered_until.max(day_end_ms(*day));
+            }
             if covered_until_of(&path).is_some_and(|c| c >= events.covered_until) {
                 continue;
             }
-            safe_write(&path, &mechanical_day_digest(*day, events))?;
+            safe_write(&path, &mechanical_day_digest(*day, &events))?;
             written.push(format!("digests/day/{stem}.md"));
             weeks.insert(week_stem(*day));
             months.insert(month_stem(*day));

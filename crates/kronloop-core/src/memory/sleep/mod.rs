@@ -2,6 +2,7 @@
 
 pub mod budget;
 pub mod claim;
+pub mod part_a;
 
 use super::{notes::Note, Rank, Trust};
 use serde::{Deserialize, Serialize};
