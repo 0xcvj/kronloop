@@ -12,6 +12,7 @@ pub mod grade;
 pub mod import;
 pub mod layer1;
 pub mod layer2;
+pub mod priming_check;
 pub mod probes;
 pub mod questions;
 pub mod seed;
