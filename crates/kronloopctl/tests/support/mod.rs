@@ -7,7 +7,7 @@ use tempfile::TempDir;
 /// Fake `systemctl` and `systemd-run` in `<td>/fakebin`: each call is
 /// appended to `<td>/systemd.log`; with `FAKE_SYSTEMD_FAIL` set they fail.
 /// The binary's PATH is that folder alone (plus links to the few tools the
-/// fixtures use: `bash`, `sleep`, `cat`), so a real `systemctl` or
+/// fixtures use: `bash`, `sleep`, `cat`, `sed`), so a real `systemctl` or
 /// `systemd-run` can never be found: a test must never install a real unit.
 pub fn fake_systemd(td: &TempDir) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -26,7 +26,7 @@ pub fn fake_systemd(td: &TempDir) -> PathBuf {
         std::fs::write(&p, script).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    for tool in ["bash", "sleep", "cat"] {
+    for tool in ["bash", "sleep", "cat", "sed"] {
         for dir in ["/usr/bin", "/bin"] {
             let target = Path::new(dir).join(tool);
             if target.exists() {
