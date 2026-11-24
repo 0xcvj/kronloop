@@ -1042,6 +1042,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn apply_held_refuses_when_superseded_target_changed() {
+        let f = bot_fixture().await;
+        seed_six(&f);
+        f.file(
+            "decisions/old.md",
+            "dec-old-0001",
+            "decision",
+            "clean",
+            "## Decision\nIn-app chat only.\n",
+        );
+        let (c_row, s) = scratch_with(&f, ModelWork::default()).await;
+        sw(
+            &s,
+            "decisions/new.md",
+            "---\nkind: decision\ntitle: Telegram first\nsupersedes: dec-old-0001\n---\n## Decision\nTelegram first.\n",
+        );
+        let live = LiveState::read(&f.dirs, &f.bot).unwrap();
+        let checked = check_scratch(&f.dirs, &f.bot, &s, &live).unwrap();
+        assert!(checked
+            .accepted
+            .iter()
+            .any(|a| a.rel == "decisions/old.md" && a.content.is_none()));
+        f.repo
+            .hold_consolidation(&c_row, Guard::TooManyRemovals, &checked)
+            .await
+            .unwrap();
+        let hand = f
+            .read("decisions/old.md")
+            .replace("In-app chat only.", "In-app chat only, for now.");
+        std::fs::write(f.memory_dir().join("decisions/old.md"), &hand).unwrap();
+        let state = f.repo.apply_held(&f.dirs, &f.bot, &c_row.id).await.unwrap();
+        assert_eq!(state, SleepState::Superseded);
+        assert_eq!(f.read("decisions/old.md"), hand);
+        assert!(!f.exists("decisions/new.md"));
+        assert!(!f.exists(&format!("archive/{}/decisions/old.md", month())));
+    }
+
+    #[tokio::test]
     async fn layout_1_bot_is_never_touched() {
         let mut f = bot_fixture().await;
         seed_six(&f);

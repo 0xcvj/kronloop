@@ -509,7 +509,11 @@ pub fn check_scratch(
 
     // Note marks.
     let mut marks: Vec<NoteMark> = Vec::new();
-    let mut owner_support: HashSet<String> = HashSet::new();
+    // Owner-rank notes marked `[x]` (target id, text); owner-rank
+    // candidates' target fact ids. Support is checked after the outputs
+    // are known (fail closed).
+    let mut owner_filed: Vec<(String, String)> = Vec::new();
+    let mut owner_cand_facts: HashSet<String> = HashSet::new();
     let mut note_ranks: HashMap<String, Rank> = HashMap::new();
     if let Some(Some(text)) = top.get(NOTES_MD) {
         let mut seen = HashSet::new();
@@ -529,7 +533,7 @@ pub fn check_scratch(
                 "x" => match resolve(&arg) {
                     Some(into) => {
                         if note.rank == Rank::Owner {
-                            owner_support.insert(into.clone());
+                            owner_filed.push((into.clone(), note.text.trim().to_string()));
                         }
                         note_ranks.insert(note.text.trim().to_string(), note.rank);
                         marks.push(NoteMark::Filed {
@@ -640,7 +644,7 @@ pub fn check_scratch(
                     }
                 }
                 Decision::Update(_) => {
-                    let (fid, trel) = target.clone().unwrap_or_default();
+                    let (fid, _) = target.clone().unwrap_or_default();
                     for rel in &fact_rels {
                         apply(&mut wanted, rel, &mut |l: &FactLine| {
                             if l.id.as_deref() == Some(fid.as_str()) {
@@ -657,9 +661,7 @@ pub fn check_scratch(
                     }
                     update_ranks.insert(fid.clone(), cand.rank);
                     if cand.rank == Rank::Owner {
-                        if let Some(id) = live.parsed(&trel).and_then(|(fm, _)| fm.id) {
-                            owner_support.insert(id);
-                        }
+                        owner_cand_facts.insert(fid.clone());
                     }
                 }
                 Decision::Supersede(_) => {
@@ -682,9 +684,7 @@ pub fn check_scratch(
                     }
                     supersede_texts.insert(fid.clone(), ctext.clone());
                     if cand.rank == Rank::Owner {
-                        if let Some(id) = live.parsed(&trel).and_then(|(fm, _)| fm.id) {
-                            owner_support.insert(id);
-                        }
+                        owner_cand_facts.insert(fid.clone());
                     }
                 }
             }
@@ -712,6 +712,95 @@ pub fn check_scratch(
         };
         if let Some(t) = text {
             kept_ids.extend(fact_texts(&t).into_iter().filter_map(|l| l.id));
+        }
+    }
+    // Owner support (spec §7.2 step 15, fail closed). An owner note marked
+    // `[x]` supports its file only when its text is in that file's output:
+    // as a new or rewritten fact line, or inside a non-fact body.
+    let fact_out_rels: BTreeSet<String> = scratch
+        .base_hashes
+        .keys()
+        .chain(outputs.keys())
+        .filter(|r| kind_of_path(r) == Some(Kind::Fact))
+        .cloned()
+        .collect();
+    let rel_of_id = |id: &str| -> Option<String> {
+        ids.get(id).cloned().or_else(|| {
+            outputs.iter().find_map(|(rel, t)| {
+                let fid = frontmatter::parse(t).ok()?.0.id?;
+                (fid == id).then(|| rel.clone())
+            })
+        })
+    };
+    let mut note_support: HashMap<String, usize> = HashMap::new();
+    for (into, ntext) in &owner_filed {
+        let Some(rel) = rel_of_id(into) else { continue };
+        let Some(t) = current_text(&wanted, &outputs, &rel) else {
+            continue;
+        };
+        let appears = if kind_of_path(&rel) == Some(Kind::Fact) {
+            fact_texts(&t).iter().any(|l| {
+                l.text.trim() == ntext
+                    && l.id.as_ref().is_none_or(|id| {
+                        live_facts
+                            .get(id)
+                            .is_none_or(|(_, old)| old.text.trim() != ntext)
+                    })
+            })
+        } else {
+            frontmatter::parse(&t).is_ok_and(|(_, body)| body.contains(ntext.as_str()))
+        };
+        if appears {
+            *note_support.entry(rel).or_default() += 1;
+        }
+    }
+    // Every live owner-rank fact line, looked up in all fact outputs: a
+    // move with the same text and rank is fine; a changed text, a lost or
+    // lowered rank, or a line that is gone needs one owner source each.
+    let mut owner_rejects: BTreeSet<String> = BTreeSet::new();
+    let mut support_left = note_support.clone();
+    let mut owner_lines: Vec<(&String, &(String, FactLine))> = live_facts
+        .iter()
+        .filter(|(_, (_, l))| l.rank == Some(Rank::Owner))
+        .collect();
+    owner_lines.sort_by(|a, b| a.0.cmp(b.0));
+    for (fid, (from, line)) in owner_lines {
+        if owner_cand_facts.contains(fid) {
+            continue;
+        }
+        let mut locations: Vec<String> = Vec::new();
+        let mut changed = false;
+        for rel in &fact_out_rels {
+            let Some(t) = current_text(&wanted, &outputs, rel) else {
+                continue;
+            };
+            for l in fact_texts(&t) {
+                if l.id.as_deref() == Some(fid.as_str()) {
+                    locations.push(rel.clone());
+                    if l.text.trim() != line.text.trim() || l.rank != Some(Rank::Owner) {
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if locations.is_empty() {
+            // Gone, unless its file was never in the scratch.
+            changed = scratch.base_hashes.get(from).is_some_and(Option::is_some);
+        }
+        if !changed {
+            continue;
+        }
+        let mut involved = locations.clone();
+        involved.push(from.clone());
+        let supported = involved.iter().any(|rel| match support_left.get_mut(rel) {
+            Some(n) if *n > 0 => {
+                *n -= 1;
+                true
+            }
+            _ => false,
+        });
+        if !supported {
+            owner_rejects.extend(involved.into_iter().filter(|r| wanted.contains_key(r)));
         }
     }
     let mut used_fact_ids: HashSet<String> = live_facts.keys().cloned().collect();
@@ -771,30 +860,10 @@ pub fn check_scratch(
             .map(|(_, b)| b.clone())
             .unwrap_or_default();
         let live_id = live_fm.as_ref().and_then(|fm| fm.id.clone());
-        let supported = live_id.as_ref().is_some_and(|i| owner_support.contains(i));
         let is_instruction = matches!(kind, FileKind::Knowledge(Kind::Skill | Kind::Playbook));
         let file_trust = live_fm
             .as_ref()
             .map(|fm| fm.source_trust.unwrap_or(Trust::External));
-
-        // The owner-rank fact lines of this file that would change or go.
-        let owner_line_touched = |new_lines: &[FactLine]| -> bool {
-            fact_texts(
-                live.files
-                    .get(rel)
-                    .and_then(|f| f.text.as_deref())
-                    .unwrap_or(""),
-            )
-            .iter()
-            .filter(|l| l.rank == Some(Rank::Owner))
-            .any(|l| {
-                let id = l.id.as_deref().unwrap_or_default();
-                match new_lines.iter().find(|n| n.id.as_deref() == Some(id)) {
-                    Some(n) => n.text.trim() != l.text.trim(),
-                    None => !kept_ids.contains(id),
-                }
-            })
-        };
 
         let Some(text) = out else {
             // Removal: the file goes to the archive.
@@ -808,7 +877,9 @@ pub fn check_scratch(
             let owner_file = live_fm
                 .as_ref()
                 .is_some_and(|fm| fm.rank == Some(Rank::Owner));
-            if (owner_file || owner_line_touched(&[])) && !supported {
+            // An owner file never leaves without the owner (no note text
+            // can show in a removed file).
+            if owner_file || owner_rejects.contains(rel) {
                 reject(&mut checked, rel.clone(), Reject::NeedsOwner);
                 continue;
             }
@@ -896,6 +967,18 @@ pub fn check_scratch(
                     reject(&mut checked, rel.clone(), Reject::BadSupersedes);
                     continue;
                 }
+                // Retiring an owner decision needs an owner note whose text
+                // is in the new decision (spec §7.5: otherwise both stay).
+                let target_owner = fm
+                    .supersedes
+                    .as_ref()
+                    .and_then(|s| ids.get(s))
+                    .and_then(|r| live.parsed(r))
+                    .is_some_and(|(t, _)| t.rank == Some(Rank::Owner));
+                if target_owner && note_support.get(rel).copied().unwrap_or(0) == 0 {
+                    reject(&mut checked, rel.clone(), Reject::NeedsOwner);
+                    continue;
+                }
             }
         }
 
@@ -935,7 +1018,12 @@ pub fn check_scratch(
                             f.rank = old.rank;
                             f.since = old.since;
                         } else {
-                            f.rank = Some(*update_ranks.get(&id).unwrap_or(&Rank::Bot));
+                            f.rank = Some(
+                                *update_ranks
+                                    .get(&id)
+                                    .or_else(|| note_ranks.get(f.text.trim()))
+                                    .unwrap_or(&Rank::Bot),
+                            );
                             f.since = f.since.or(old.since);
                         }
                     }
@@ -992,7 +1080,10 @@ pub fn check_scratch(
         let owner_file = live_fm
             .as_ref()
             .is_some_and(|f| f.rank == Some(Rank::Owner));
-        if (owner_file || owner_line_touched(&new_lines)) && !supported {
+        let owner_body_unsupported = owner_file
+            && kind != FileKind::Knowledge(Kind::Fact)
+            && note_support.get(rel).copied().unwrap_or(0) == 0;
+        if owner_body_unsupported || owner_rejects.contains(rel) {
             reject(&mut checked, rel.clone(), Reject::NeedsOwner);
             continue;
         }
@@ -1997,5 +2088,254 @@ pub(crate) mod tests {
             .as_deref()
             .unwrap()
             .contains("source_trust: clean"));
+    }
+
+    /// Two fact files; `facts/a.md` holds owner lines.
+    async fn owner_facts(
+        f: &Fixture,
+        a: &[(&str, &str, &str)],
+        notes: Vec<Note>,
+        candidates: Vec<crate::memory::sleep::ReconcileCandidate>,
+    ) -> Scratch {
+        seed_six(f);
+        f.file("facts/a.md", "fct-a-0001", "fact", "clean", &fact_body(a));
+        f.file(
+            "facts/b.md",
+            "fct-b-0001",
+            "fact",
+            "clean",
+            &fact_body(&[("f-00b1", "bot", "B is fine")]),
+        );
+        scratch_with(
+            f,
+            ModelWork {
+                pending_notes: notes,
+                candidates,
+                over_limit: vec!["facts/a.md".into(), "facts/b.md".into()],
+                ..ModelWork::default()
+            },
+        )
+        .await
+        .1
+    }
+
+    fn mark(s: &Scratch, from: &str, to: &str) {
+        let notes = std::fs::read_to_string(s.dir.join(NOTES_MD)).unwrap();
+        sw(s, NOTES_MD, &notes.replace(from, to));
+    }
+
+    fn owner_line(id: &str, text: &str) -> String {
+        format!("- ({id} \u{b7} since 2026-10-02 \u{b7} owner) {text}\n")
+    }
+
+    #[tokio::test]
+    async fn sleep_superseding_owner_decision_without_owner_source_needs_owner() {
+        let f = bot_fixture().await;
+        seed_six(&f);
+        f.file_ranked(
+            "decisions/old.md",
+            "dec-old-0001",
+            "decision",
+            "clean",
+            "owner",
+            "## Decision\nIn-app chat only.\n",
+        );
+        let (c_row, s) = scratch_with(&f, ModelWork::default()).await;
+        sw(
+            &s,
+            "decisions/new.md",
+            "---\nkind: decision\ntitle: Telegram first\nsupersedes: dec-old-0001\n---\n## Decision\nTelegram first.\n",
+        );
+        let (c, _) = check(&f, &s);
+        assert_eq!(rejected(&c, "decisions/new.md"), Some(Reject::NeedsOwner));
+        assert!(
+            accepted(&c, "decisions/old.md").is_none(),
+            "nothing retired"
+        );
+        assert!(c.accepted.is_empty());
+        let report = f.repo.go_live(&f.dirs, &f.bot, &c_row, &c).await.unwrap();
+        assert_eq!(report.conflicts_opened.len(), 1);
+        assert!(f.exists("decisions/old.md"));
+        assert!(!f.exists("decisions/new.md"));
+    }
+
+    #[tokio::test]
+    async fn owner_fact_line_moved_and_reworded_needs_owner() {
+        let f = bot_fixture().await;
+        let s = owner_facts(
+            &f,
+            &[("f-00a1", "owner", "Builds are signed on macOS only")],
+            vec![],
+            vec![],
+        )
+        .await;
+        sw(
+            &s,
+            "facts/a.md",
+            &srd(&s, "facts/a.md")
+                .replace(&owner_line("f-00a1", "Builds are signed on macOS only"), ""),
+        );
+        sw(
+            &s,
+            "facts/b.md",
+            &format!(
+                "{}{}",
+                srd(&s, "facts/b.md"),
+                owner_line("f-00a1", "Builds are signed everywhere")
+            ),
+        );
+        let (c, _) = check(&f, &s);
+        assert_eq!(rejected(&c, "facts/a.md"), Some(Reject::NeedsOwner));
+        assert_eq!(rejected(&c, "facts/b.md"), Some(Reject::NeedsOwner));
+    }
+
+    #[tokio::test]
+    async fn owner_fact_line_moved_unchanged_is_allowed() {
+        let f = bot_fixture().await;
+        let line = owner_line("f-00a1", "Builds are signed on macOS only");
+        let s = owner_facts(
+            &f,
+            &[
+                ("f-00a1", "owner", "Builds are signed on macOS only"),
+                ("f-00a2", "bot", "Other"),
+            ],
+            vec![],
+            vec![],
+        )
+        .await;
+        sw(&s, "facts/a.md", &srd(&s, "facts/a.md").replace(&line, ""));
+        sw(
+            &s,
+            "facts/b.md",
+            &format!("{}{line}", srd(&s, "facts/b.md")),
+        );
+        let (c, _) = check(&f, &s);
+        assert!(c.rejected.is_empty(), "{:?}", c.rejected);
+        assert!(accepted(&c, "facts/b.md")
+            .unwrap()
+            .content
+            .as_deref()
+            .unwrap()
+            .contains(&line));
+        assert!(accepted(&c, "facts/a.md").unwrap().retired_facts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn owner_fact_line_rank_lowered_needs_owner() {
+        let f = bot_fixture().await;
+        let s = owner_facts(
+            &f,
+            &[("f-00a1", "owner", "Builds are signed on macOS only")],
+            vec![],
+            vec![],
+        )
+        .await;
+        sw(
+            &s,
+            "facts/a.md",
+            &srd(&s, "facts/a.md").replace("2026-10-02 \u{b7} owner)", "2026-10-02 \u{b7} bot)"),
+        );
+        let (c, _) = check(&f, &s);
+        assert_eq!(rejected(&c, "facts/a.md"), Some(Reject::NeedsOwner));
+    }
+
+    #[tokio::test]
+    async fn owner_note_filed_without_its_text_gives_no_support() {
+        let f = bot_fixture().await;
+        let n = note(
+            &f,
+            "n1",
+            "Builds are signed everywhere",
+            Rank::Owner,
+            Trust::Owner,
+        )
+        .await;
+        let s = owner_facts(
+            &f,
+            &[("f-00a1", "owner", "Builds are signed on macOS only")],
+            vec![n],
+            vec![],
+        )
+        .await;
+        sw(
+            &s,
+            "facts/a.md",
+            &srd(&s, "facts/a.md").replace("signed on macOS only", "signed on Linux"),
+        );
+        mark(&s, "[ ] n-1", "[x] n-1 -> fct-a-0001");
+        let (c, _) = check(&f, &s);
+        assert_eq!(rejected(&c, "facts/a.md"), Some(Reject::NeedsOwner));
+        assert!(c.note_marks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_owner_note_supports_one_owner_line_not_the_whole_file() {
+        let f = bot_fixture().await;
+        let n = note(
+            &f,
+            "n1",
+            "Builds are signed everywhere",
+            Rank::Owner,
+            Trust::Owner,
+        )
+        .await;
+        let s = owner_facts(
+            &f,
+            &[
+                ("f-00a1", "owner", "Builds are signed on macOS only"),
+                ("f-00a2", "owner", "Releases go out on Fridays"),
+            ],
+            vec![n],
+            vec![],
+        )
+        .await;
+        mark(&s, "[ ] n-1", "[x] n-1 -> fct-a-0001");
+        let one = srd(&s, "facts/a.md").replace("signed on macOS only", "signed everywhere");
+        sw(&s, "facts/a.md", &one);
+        let (c, _) = check(&f, &s);
+        assert!(accepted(&c, "facts/a.md").is_some(), "{:?}", c.rejected);
+        sw(&s, "facts/a.md", &one.replace("on Fridays", "on Mondays"));
+        let (c, _) = check(&f, &s);
+        assert_eq!(rejected(&c, "facts/a.md"), Some(Reject::NeedsOwner));
+    }
+
+    #[tokio::test]
+    async fn owner_candidate_supports_only_its_target_fact() {
+        let f = bot_fixture().await;
+        let cand = crate::memory::sleep::ReconcileCandidate {
+            id: "c-01".into(),
+            text: "Builds are signed everywhere".into(),
+            rank: Rank::Owner,
+            trust: Trust::Owner,
+            similar: vec![("f-00a1".into(), "x".into(), "fct-a-0001".into())],
+        };
+        let s = owner_facts(
+            &f,
+            &[
+                ("f-00a1", "owner", "Builds are signed on macOS only"),
+                ("f-00a2", "owner", "Releases go out on Fridays"),
+            ],
+            vec![],
+            vec![cand],
+        )
+        .await;
+        let reconcile = std::fs::read_to_string(s.dir.join(RECONCILE_MD)).unwrap();
+        let decided =
+            reconcile.replace("ADD | UPDATE f-…  | SUPERSEDE f-… | NOOP", "UPDATE f-00a1");
+        sw(&s, RECONCILE_MD, &decided);
+        let (c, _) = check(&f, &s);
+        let a = accepted(&c, "facts/a.md").expect("the owner candidate covers its target");
+        assert!(a
+            .content
+            .as_deref()
+            .unwrap()
+            .contains("Builds are signed everywhere"));
+        sw(
+            &s,
+            "facts/a.md",
+            &srd(&s, "facts/a.md").replace("on Fridays", "on Mondays"),
+        );
+        let (c, _) = check(&f, &s);
+        assert_eq!(rejected(&c, "facts/a.md"), Some(Reject::NeedsOwner));
     }
 }
