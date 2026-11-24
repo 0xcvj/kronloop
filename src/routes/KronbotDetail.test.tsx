@@ -69,14 +69,25 @@ it("layout1_bot_sees_old_memory_tab_and_upgrade_card", async () => {
   expect(screen.queryByRole("tablist", { name: "Memory parts" })).not.toBeInTheDocument();
 });
 
-it("sleep_test_reminders_parts_not_rendered", async () => {
+it("sleep_and_test_parts_rendered_reminders_not", async () => {
   renderDetail(2);
   fireEvent.click(await screen.findByRole("tab", { name: "Memory" }));
   const parts = await screen.findByRole("tablist", { name: "Memory parts" });
-  expect(Array.from(parts.querySelectorAll("[role=tab]")).map(tab => tab.textContent)).toEqual(["Loads", "Knows", "Changes", "Review", "Notes", "Safety"]);
-  for (const name of ["Sleep", "Test", "Reminders"]) expect(screen.queryByRole("tab", { name })).not.toBeInTheDocument();
+  expect(Array.from(parts.querySelectorAll("[role=tab]")).map(tab => tab.textContent)).toEqual(["Loads", "Knows", "Changes", "Review", "Notes", "Sleep", "Test", "Safety"]);
+  expect(screen.queryByRole("tab", { name: "Reminders" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Upgrade memory" })).not.toBeInTheDocument();
   expect(await screen.findByText("1000 / 16000 characters")).toBeInTheDocument();
+});
+
+it("sleep_part_hidden_for_layout1", async () => {
+  invoke.mockClear();
+  renderDetail(1);
+  fireEvent.click(await screen.findByRole("tab", { name: "Memory" }));
+  expect(await screen.findByText("old memory line")).toBeInTheDocument();
+  for (const name of ["Sleep", "Test"]) expect(screen.queryByRole("tab", { name })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Run now" })).not.toBeInTheDocument();
+  expect(invoke).not.toHaveBeenCalledWith("memory_list_sleeps", expect.anything());
+  expect(invoke).not.toHaveBeenCalledWith("memory_test_list", expect.anything());
 });
 
 it("reduced_motion_runs_no_tween", async () => {
