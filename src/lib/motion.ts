@@ -89,6 +89,12 @@ export function partIn(el: Element | null | undefined, reduced: boolean): void {
   gsap.fromTo(el, { autoAlpha: 0, y: 8 }, { autoAlpha: 1, y: 0, duration: DUR.base, ease: "power2.out" });
 }
 
+/** A new row in a list (a sleep that just started): fade and rise 8 px. */
+export function rowIn(el: Element | null | undefined, reduced: boolean): void {
+  if (!el || reduced) return;
+  gsap.fromTo(el, { autoAlpha: 0, y: 8 }, { autoAlpha: 1, y: 0, duration: DUR.base, ease: "power2.out" });
+}
+
 /** A short line (error or confirmation) appearing. */
 export function lineIn(el: Element | null | undefined, reduced: boolean): void {
   if (!el || reduced) return;
