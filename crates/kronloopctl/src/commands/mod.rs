@@ -30,6 +30,8 @@ pub mod memory_restore;
 pub mod memory_review;
 pub mod memory_revisions;
 pub mod memory_show;
+pub mod memory_sleep;
+pub mod memory_test;
 pub mod memory_upgrade;
 
 use crate::cli::{Cli, Cmd, JobCmd, KronbotCmd, MemoryCmd};
@@ -78,6 +80,14 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
             MemoryCmd::Health(a) => memory_health::run(&rt, a, json).await,
             MemoryCmd::Index { cmd } => memory_index::run(&rt, cmd, json).await,
             MemoryCmd::Config(a) => memory_config::run(&rt, a, json).await,
+            MemoryCmd::Sleep(a) => memory_sleep::sleep(&rt, a, json).await,
+            MemoryCmd::Sleeps(a) => memory_sleep::list(&rt, a, json).await,
+            MemoryCmd::SleepShow(a) => memory_sleep::show(&rt, a, json).await,
+            MemoryCmd::SleepRevert(a) => memory_sleep::revert(&rt, a, json).await,
+            MemoryCmd::SleepApply(a) => memory_sleep::apply(&rt, a, json).await,
+            MemoryCmd::SleepDiscard(a) => memory_sleep::discard(&rt, a, json).await,
+            MemoryCmd::SleepTime(a) => memory_sleep::time_cmd(&rt, a, json).await,
+            MemoryCmd::Test { cmd } => memory_test::run(&rt, cmd, json).await,
         },
         Cmd::Reconcile => reconcile::run(&rt, json).await,
     }

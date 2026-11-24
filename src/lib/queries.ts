@@ -2,6 +2,7 @@ import { invalidateAfter } from "./invalidate";
 import { toast } from "sonner";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ipc } from "./ipc";
+import type { TestQuestionInput, TestQuestionStatus } from "./ipc";
 import type { KronbotPatch, NewKronbot, Job, Kronbot, JobPatch, NewJob, RunFilters, NoteState } from "@/types/relay";
 
 export const qk = {
@@ -180,6 +181,10 @@ export const memoryKeys = {
   proposals: (bot: string | null) => ["memory", "proposals", bot] as const,
   health: (bot: string | null) => ["memory", "health", bot] as const,
   collisions: (job: string) => ["memory", "collisions", job] as const,
+  sleeps: (bot: string) => ["memory", "sleeps", bot] as const,
+  sleep: (id: string) => ["memory", "sleep", id] as const,
+  testHistory: (bot: string) => ["memory", "test-history", bot] as const,
+  testQuestions: (bot: string, status: TestQuestionStatus | null) => ["memory", "test-questions", bot, status] as const,
   ownerProfile: ["owner-profile"] as const,
 };
 
@@ -219,4 +224,53 @@ export function useOwnerProfile() {
 export function useSaveOwnerProfile() {
   const qc = useQueryClient();
   return useMutation({ mutationFn: (text: string) => ipc.ownerProfileSave(text), onSuccess: () => invalidateAfter(qc, "owner-profile-changed") });
+}
+
+// ---- Sleep and the memory test. Every write refreshes from the backend on
+// success and on failure ("memory-sleep-changed"), so a refusal (e.g. a
+// superseded apply) shows the state the backend now holds.
+export function useMemorySleeps(bot: string | undefined) {
+  return useQuery({ queryKey: memoryKeys.sleeps(bot ?? ""), queryFn: () => ipc.memoryListSleeps(bot!), enabled: !!bot });
+}
+export function useMemorySleep(id: string | undefined) {
+  return useQuery({ queryKey: memoryKeys.sleep(id ?? ""), queryFn: () => ipc.memoryGetSleep(id!), enabled: !!id });
+}
+export function useMemoryTestHistory(bot: string | undefined) {
+  return useQuery({ queryKey: memoryKeys.testHistory(bot ?? ""), queryFn: () => ipc.memoryTestHistory(bot!), enabled: !!bot });
+}
+export function useMemoryTestQuestions(bot: string | undefined, status: TestQuestionStatus | null = null) {
+  return useQuery({ queryKey: memoryKeys.testQuestions(bot ?? "", status), queryFn: () => ipc.memoryTestList(bot!, status), enabled: !!bot });
+}
+
+function useSleepMutation<A, R>(fn: (args: A) => Promise<R>) {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: fn, onSettled: () => invalidateAfter(qc, "memory-sleep-changed") });
+}
+export function useMemorySleepNow(bot: string) {
+  return useSleepMutation((mechanicalOnly: boolean) => ipc.memorySleepNow(bot, mechanicalOnly));
+}
+export function useMemorySleepRevert() {
+  return useSleepMutation((id: string) => ipc.memorySleepRevert(id));
+}
+export function useMemorySleepApply() {
+  return useSleepMutation((id: string) => ipc.memorySleepApply(id));
+}
+export function useMemorySleepDiscard() {
+  return useSleepMutation((id: string) => ipc.memorySleepDiscard(id));
+}
+export function useMemorySetSleepTime(bot: string) {
+  return useSleepMutation((time: string) => ipc.memorySetSleepTime(bot, time));
+}
+export function useMemoryTestSaveQuestion(bot: string) {
+  return useSleepMutation((args: { question: TestQuestionInput; replace?: string | null }) =>
+    ipc.memoryTestSaveQuestion(bot, args.question, args.replace));
+}
+export function useMemoryTestRetireQuestion(bot: string) {
+  return useSleepMutation((id: string) => ipc.memoryTestRetireQuestion(bot, id));
+}
+export function useMemoryTestImport(bot: string) {
+  return useSleepMutation((args: { path: string; dryRun?: boolean }) => ipc.memoryTestImport(bot, args.path, args.dryRun));
+}
+export function useMemoryTestExport(bot: string) {
+  return useSleepMutation((path: string | null) => ipc.memoryTestExport(bot, path));
 }

@@ -381,6 +381,26 @@ pub struct NewQuestion {
     pub paraphrase_of: Option<String>,
 }
 
+/// One `memory_test_runs` row, for the owner's history. `per_category` is
+/// the stored JSON: for layer 1, `{category: [passed, total]}`; for a weekly
+/// priming check, its two arms.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TestRunRow {
+    pub id: String,
+    pub consolidation_id: Option<String>,
+    /// `before | after | weekly_priming`.
+    pub phase: String,
+    pub per_category: serde_json::Value,
+    pub weighted_score: Option<f64>,
+    pub revert_score: Option<f64>,
+    pub evidence_intact: Option<f64>,
+    pub on_read_path: Option<f64>,
+    pub priming_recall: Option<f64>,
+    pub fts_recall_at_5: Option<f64>,
+    pub duration_ms: Option<i64>,
+    pub created_at: i64,
+}
+
 /// Evidence entity ids that hold `id`'s current answer, following
 /// `superseded_by` to the end of the chain (at most 16 steps).
 pub(crate) fn successor<'a>(entities: &'a [Entity], id: &str) -> Option<&'a Entity> {
@@ -538,7 +558,41 @@ impl Repo {
         Ok(retired)
     }
 
-    pub(crate) async fn set_question_status(&self, id: &str, status: &str) -> CoreResult<()> {
+    /// One bot's memory test runs (`memory_test_runs`), newest first, at most
+    /// `limit`. Read-only.
+    pub async fn list_test_runs(&self, bot_id: &str, limit: i64) -> CoreResult<Vec<TestRunRow>> {
+        let rows = sqlx::query(
+            "SELECT id, consolidation_id, phase, per_category, weighted_score, revert_score, \
+               evidence_intact, on_read_path, priming_recall, fts_recall_at_5, duration_ms, \
+               created_at FROM memory_test_runs WHERE bot_id = ?1 \
+             ORDER BY created_at DESC, rowid DESC LIMIT ?2",
+        )
+        .bind(bot_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|r| {
+                let per: String = r.try_get("per_category")?;
+                Ok(TestRunRow {
+                    id: r.try_get("id")?,
+                    consolidation_id: r.try_get("consolidation_id")?,
+                    phase: r.try_get("phase")?,
+                    per_category: serde_json::from_str(&per).unwrap_or(serde_json::Value::Null),
+                    weighted_score: r.try_get("weighted_score")?,
+                    revert_score: r.try_get("revert_score")?,
+                    evidence_intact: r.try_get("evidence_intact")?,
+                    on_read_path: r.try_get("on_read_path")?,
+                    priming_recall: r.try_get("priming_recall")?,
+                    fts_recall_at_5: r.try_get("fts_recall_at_5")?,
+                    duration_ms: r.try_get("duration_ms")?,
+                    created_at: r.try_get("created_at")?,
+                })
+            })
+            .collect()
+    }
+
+    pub async fn set_question_status(&self, id: &str, status: &str) -> CoreResult<()> {
         sqlx::query("UPDATE memory_test_questions SET status = ?2 WHERE id = ?1")
             .bind(id)
             .bind(status)
@@ -550,7 +604,7 @@ impl Repo {
     /// Checks a cited answer against memory: every source id exists and the
     /// key terms appear in the cited files' text. Returns the evidence with
     /// the files' current hashes, or the reason it was refused.
-    pub(crate) async fn check_evidence(
+    pub async fn check_evidence(
         &self,
         dirs: &Dirs,
         bot: &Kronbot,
@@ -602,6 +656,39 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn list_test_runs_newest_first_with_per_category() {
+        let fx = test_support::fixture2().await;
+        assert!(fx
+            .repo
+            .list_test_runs(&fx.bot.id, 10)
+            .await
+            .unwrap()
+            .is_empty());
+        for (id, at, per) in [("r1", 1_i64, r#"{"update":[1,2]}"#), ("r2", 2, "{}")] {
+            sqlx::query(
+                "INSERT INTO memory_test_runs(id, bot_id, phase, per_category, weighted_score, created_at) \
+                 VALUES (?1, ?2, 'after', ?3, 50.0, ?4)",
+            )
+            .bind(id)
+            .bind(&fx.bot.id)
+            .bind(per)
+            .bind(at)
+            .execute(&fx.repo.pool)
+            .await
+            .unwrap();
+        }
+        let runs = fx.repo.list_test_runs(&fx.bot.id, 10).await.unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].id, "r2");
+        assert_eq!(runs[1].per_category["update"][1], 2);
+        assert_eq!(runs[1].weighted_score, Some(50.0));
+        assert_eq!(
+            fx.repo.list_test_runs(&fx.bot.id, 1).await.unwrap().len(),
+            1
+        );
+    }
 
     #[test]
     fn key_terms_dates_numbers_names() {

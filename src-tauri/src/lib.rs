@@ -49,8 +49,23 @@ pub fn run() {
             }
             let data_dir = state.dirs.data.clone();
             let db_path = state.dirs.db_path();
+            let (due_repo, due_dirs, due_runner) = (
+                state.repo.clone(),
+                state.dirs.clone(),
+                state.runner_path.clone(),
+            );
             let app_handle = app.handle().clone();
             app.manage(state);
+            // One memory due-check per start (spec §7.1: catch up on missed
+            // sleeps), in the background: it never blocks or delays start-up,
+            // and an error is logged only.
+            {
+                let _rt = handle.enter();
+                commands::memory::spawn_startup_due_check(async move {
+                    let now = kronloop_core::memory::sleep::now_ms();
+                    kronloop_run::due::run_due_check(&due_repo, &due_dirs, &due_runner, now).await
+                });
+            }
             events::start_watcher(app_handle.clone(), &data_dir);
             events::start_db_watcher(app_handle, &db_path);
             Ok(())
@@ -115,6 +130,19 @@ pub fn run() {
             commands::memory::memory_restore_at,
             commands::memory::memory_health,
             commands::memory::memory_job_collisions,
+            commands::memory::memory_sleep_now,
+            commands::memory::memory_list_sleeps,
+            commands::memory::memory_get_sleep,
+            commands::memory::memory_sleep_revert,
+            commands::memory::memory_sleep_apply,
+            commands::memory::memory_sleep_discard,
+            commands::memory::memory_set_sleep_time,
+            commands::memory::memory_test_history,
+            commands::memory::memory_test_list,
+            commands::memory::memory_test_save_question,
+            commands::memory::memory_test_retire_question,
+            commands::memory::memory_test_import,
+            commands::memory::memory_test_export,
         ])
         .run(tauri::generate_context!())
         .expect("tauri run");

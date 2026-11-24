@@ -245,6 +245,32 @@ impl Repo {
         )
     }
 
+    /// One bot's sleeps, newest first (at most `limit`). Read-only.
+    pub async fn list_consolidations(
+        &self,
+        bot_id: &str,
+        limit: i64,
+    ) -> CoreResult<Vec<Consolidation>> {
+        Ok(sqlx::query_as(
+            "SELECT * FROM memory_consolidations WHERE bot_id=?
+             ORDER BY started_at DESC,rowid DESC LIMIT ?",
+        )
+        .bind(bot_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// One sleep row; `None` when there is no such row. Read-only.
+    pub async fn get_consolidation(&self, id: &str) -> CoreResult<Option<Consolidation>> {
+        Ok(
+            sqlx::query_as("SELECT * FROM memory_consolidations WHERE id=?")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
     async fn last_good_sleep(&self, bot_id: &str) -> CoreResult<Option<i64>> {
         Ok(sqlx::query_scalar(
             "SELECT max(ended_at) FROM memory_consolidations
@@ -447,6 +473,25 @@ mod tests {
             .fetch_one(&repo.pool)
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn list_and_get_consolidations_newest_first() {
+        let (_temp, repo, bot) = setup().await;
+        assert!(repo
+            .list_consolidations(&bot.id, 10)
+            .await
+            .unwrap()
+            .is_empty());
+        finish(&repo, &bot, SleepState::Completed).await;
+        finish(&repo, &bot, SleepState::FailedModel).await;
+        let list = repo.list_consolidations(&bot.id, 10).await.unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].state, SleepState::FailedModel);
+        assert_eq!(repo.list_consolidations(&bot.id, 1).await.unwrap().len(), 1);
+        let one = repo.get_consolidation(&list[1].id).await.unwrap().unwrap();
+        assert_eq!(one.state, SleepState::Completed);
+        assert!(repo.get_consolidation("nope").await.unwrap().is_none());
     }
 
     async fn note(repo: &Repo, bot: &Kronbot, id: i64, text: &str) {

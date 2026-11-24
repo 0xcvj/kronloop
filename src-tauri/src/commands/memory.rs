@@ -21,6 +21,7 @@ use kronloop_core::memory::{limits, Author, Rank, Trust};
 use kronloop_core::paths::Dirs;
 use kronloop_core::{CoreError, CoreResult};
 use serde_json::{json, Value};
+use std::path::Path;
 
 type Res<T> = Result<T, ApiError>;
 
@@ -231,28 +232,37 @@ pub(crate) async fn save_owner_profile(
         .ok_or_else(|| memory_ops::invalid("owner_profile", "the owner profile was not stored"))
 }
 
+/// Installs the bot's sleep job (and the first due-check) through
+/// `installer` before the switch; a failed install leaves the bot as it was.
 pub(crate) async fn upgrade(
     repo: &Repo,
     dirs: &Dirs,
     bot: &str,
+    installer: &dyn JobInstaller,
+    runner_path: &Path,
     in_run: bool,
 ) -> CoreResult<Value> {
     memory_ops::refuse_in_run(in_run, "upgrading memory")?;
     let bot = memory_ops::bot(repo, bot).await?;
-    let report = repo.upgrade_to_layout2(dirs, &bot).await?;
+    let report = repo
+        .upgrade_to_layout2_scheduled(dirs, &bot, installer, runner_path)
+        .await?;
     let after = repo.get_kronbot(&bot.id).await?;
     Ok(json!({ "memory_layout": after.memory_layout, "report": report }))
 }
 
+/// Uninstalls the bot's sleep job (and the last due-check) after the switch.
 pub(crate) async fn downgrade(
     repo: &Repo,
     dirs: &Dirs,
     bot: &str,
+    installer: &dyn JobInstaller,
     in_run: bool,
 ) -> CoreResult<Value> {
     memory_ops::refuse_in_run(in_run, "downgrading memory")?;
     let bot = memory_ops::bot(repo, bot).await?;
-    repo.downgrade_to_layout1(dirs, &bot).await?;
+    repo.downgrade_to_layout1_scheduled(dirs, &bot, installer)
+        .await?;
     let after = repo.get_kronbot(&bot.id).await?;
     Ok(json!({ "memory_layout": after.memory_layout }))
 }
@@ -309,6 +319,127 @@ pub(crate) async fn restore_at(
         "undo_at": report.undo_at.map(ms_rfc3339),
         "report": report,
     }))
+}
+
+// ---- sleep and the memory test (plan Task 22); the steps are memory_ops' ----
+
+pub(crate) async fn list_sleeps(repo: &Repo, bot: &str, limit: i64) -> CoreResult<Vec<Value>> {
+    Ok(memory_ops::list_sleeps(repo, bot, limit)
+        .await?
+        .iter()
+        .map(|c| memory_ops::sleep_json(c, None))
+        .collect())
+}
+
+pub(crate) async fn get_sleep(repo: &Repo, id: &str) -> CoreResult<Value> {
+    let (c, revisions) = memory_ops::get_sleep(repo, id).await?;
+    Ok(memory_ops::sleep_json(&c, Some(&revisions)))
+}
+
+/// A stale held sleep is an error here (`superseded`), never a success.
+pub(crate) async fn sleep_apply(
+    repo: &Repo,
+    dirs: &Dirs,
+    id: &str,
+    in_run: bool,
+    audit: &memory_ops::Audit<'_>,
+) -> CoreResult<Value> {
+    let state = memory_ops::sleep_apply(repo, dirs, id, in_run, audit).await?;
+    Ok(json!({ "id": id, "state": state }))
+}
+
+pub(crate) async fn sleep_discard(
+    repo: &Repo,
+    dirs: &Dirs,
+    id: &str,
+    in_run: bool,
+    audit: &memory_ops::Audit<'_>,
+) -> CoreResult<Value> {
+    let state = memory_ops::sleep_discard(repo, dirs, id, in_run, audit).await?;
+    Ok(json!({ "id": id, "state": state }))
+}
+
+/// One owner question from the desktop form.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct QuestionForm {
+    pub category: String,
+    #[serde(default)]
+    pub lang: Option<String>,
+    pub question: String,
+    pub answer: String,
+    #[serde(default)]
+    pub must_contain: Option<String>,
+    #[serde(default)]
+    pub sources: Vec<String>,
+}
+
+impl QuestionForm {
+    fn input(self) -> memory_ops::QuestionInput {
+        memory_ops::QuestionInput {
+            category: self.category,
+            lang: self.lang.unwrap_or_else(|| "en".into()),
+            question: self.question,
+            answer: self.answer,
+            must_contain: self.must_contain.filter(|m| !m.trim().is_empty()),
+            sources: self.sources,
+        }
+    }
+}
+
+/// The import report, one entry per block (`new`, `already_there`,
+/// `skipped`, `rejected` with `reason`), plus the rejected count.
+pub(crate) async fn test_import(
+    repo: &Repo,
+    dirs: &Dirs,
+    bot: &str,
+    path: &str,
+    dry_run: bool,
+    in_run: bool,
+    audit: &memory_ops::Audit<'_>,
+) -> CoreResult<Value> {
+    let lines =
+        memory_ops::test_import(repo, dirs, bot, Path::new(path), dry_run, in_run, audit).await?;
+    let rejected = lines.iter().filter(|l| l.result.is_err()).count();
+    Ok(json!({
+        "dry_run": dry_run, "rejected": rejected, "blocks": memory_ops::import_json(&lines),
+    }))
+}
+
+pub(crate) async fn test_export(
+    repo: &Repo,
+    dirs: &Dirs,
+    bot: &str,
+    path: Option<&str>,
+    in_run: bool,
+    audit: &memory_ops::Audit<'_>,
+) -> CoreResult<Value> {
+    let (path, n) =
+        memory_ops::test_export(repo, dirs, bot, path.map(Path::new), in_run, audit).await?;
+    Ok(json!({ "path": path.to_string_lossy(), "questions": n }))
+}
+
+/// The desktop's one due-check at start, in the background: never blocks
+/// or delays start-up; an error is logged only.
+pub(crate) fn spawn_startup_due_check<F>(check: F) -> tokio::task::JoinHandle<()>
+where
+    F: std::future::Future<Output = anyhow::Result<kronloop_run::due::DueReport>> + Send + 'static,
+{
+    tokio::spawn(async move {
+        match check.await {
+            Ok(r) => tracing::info!(
+                "startup due-check: {} sleep(s), {} priming check(s) started",
+                r.sleeps_started.len(),
+                r.priming_checks_started.len()
+            ),
+            Err(e) => tracing::warn!("startup due-check failed: {e:#}"),
+        }
+    })
+}
+
+fn ui_ctx(state: &AppState) -> kronloop_core::audit::AuditContext {
+    kronloop_core::audit::AuditContext::UiEdit {
+        session_id: state.session_id,
+    }
 }
 
 fn api<T>(r: CoreResult<T>) -> Res<T> {
@@ -460,12 +591,22 @@ pub async fn owner_profile_save(
 
 #[tauri::command]
 pub async fn memory_upgrade(state: tauri::State<'_, AppState>, bot: String) -> Res<Value> {
-    api(upgrade(&state.repo, &state.dirs, &bot, in_run()).await)
+    let installer = SchedulerInstaller(state.scheduler.as_ref());
+    api(upgrade(
+        &state.repo,
+        &state.dirs,
+        &bot,
+        &installer,
+        &state.runner_path,
+        in_run(),
+    )
+    .await)
 }
 
 #[tauri::command]
 pub async fn memory_downgrade(state: tauri::State<'_, AppState>, bot: String) -> Res<Value> {
-    api(downgrade(&state.repo, &state.dirs, &bot, in_run()).await)
+    let installer = SchedulerInstaller(state.scheduler.as_ref());
+    api(downgrade(&state.repo, &state.dirs, &bot, &installer, in_run()).await)
 }
 
 #[tauri::command]
@@ -523,6 +664,205 @@ pub async fn memory_job_collisions(
     api(job_collisions(&state.repo, &job).await)
 }
 
+#[tauri::command]
+pub async fn memory_sleep_now(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+    mechanical_only: Option<bool>,
+) -> Res<String> {
+    let ctx = ui_ctx(&state);
+    let audit = memory_ops::Audit {
+        sink: &*state.audit_sink,
+        ctx: &ctx,
+    };
+    api(memory_ops::sleep_now(
+        &state.repo,
+        &bot,
+        mechanical_only.unwrap_or(false),
+        &kronloop_scheduler::RealCommandRunner,
+        kronloop_scheduler::DriverKind::current(),
+        &state.runner_path,
+        in_run(),
+        &audit,
+    )
+    .await)
+}
+
+#[tauri::command]
+pub async fn memory_list_sleeps(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+    limit: Option<i64>,
+) -> Res<Vec<Value>> {
+    api(list_sleeps(&state.repo, &bot, limit.unwrap_or(50)).await)
+}
+
+#[tauri::command]
+pub async fn memory_get_sleep(state: tauri::State<'_, AppState>, id: String) -> Res<Value> {
+    api(get_sleep(&state.repo, &id).await)
+}
+
+#[tauri::command]
+pub async fn memory_sleep_revert(
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Res<kronloop_core::memory::sleep::revert::RevertReport> {
+    let ctx = ui_ctx(&state);
+    let audit = memory_ops::Audit {
+        sink: &*state.audit_sink,
+        ctx: &ctx,
+    };
+    api(memory_ops::sleep_revert(&state.repo, &state.dirs, &id, in_run(), &audit).await)
+}
+
+#[tauri::command]
+pub async fn memory_sleep_apply(state: tauri::State<'_, AppState>, id: String) -> Res<Value> {
+    let ctx = ui_ctx(&state);
+    let audit = memory_ops::Audit {
+        sink: &*state.audit_sink,
+        ctx: &ctx,
+    };
+    api(sleep_apply(&state.repo, &state.dirs, &id, in_run(), &audit).await)
+}
+
+#[tauri::command]
+pub async fn memory_sleep_discard(state: tauri::State<'_, AppState>, id: String) -> Res<Value> {
+    let ctx = ui_ctx(&state);
+    let audit = memory_ops::Audit {
+        sink: &*state.audit_sink,
+        ctx: &ctx,
+    };
+    api(sleep_discard(&state.repo, &state.dirs, &id, in_run(), &audit).await)
+}
+
+#[tauri::command]
+pub async fn memory_set_sleep_time(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+    time: String,
+) -> Res<Value> {
+    let ctx = ui_ctx(&state);
+    let audit = memory_ops::Audit {
+        sink: &*state.audit_sink,
+        ctx: &ctx,
+    };
+    let installer = SchedulerInstaller(state.scheduler.as_ref());
+    api(memory_ops::set_sleep_time(
+        &state.repo,
+        &bot,
+        &time,
+        &installer,
+        &state.runner_path,
+        in_run(),
+        &audit,
+    )
+    .await)
+}
+
+#[tauri::command]
+pub async fn memory_test_history(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+    limit: Option<i64>,
+) -> Res<Vec<kronloop_core::memory::test::questions::TestRunRow>> {
+    api(memory_ops::test_history(&state.repo, &bot, limit.unwrap_or(60), in_run()).await)
+}
+
+#[tauri::command]
+pub async fn memory_test_list(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+    status: Option<String>,
+) -> Res<Vec<kronloop_core::memory::test::Question>> {
+    api(memory_ops::test_list(&state.repo, &bot, status.as_deref(), in_run()).await)
+}
+
+#[tauri::command]
+pub async fn memory_test_save_question(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+    replace: Option<String>,
+    question: QuestionForm,
+) -> Res<kronloop_core::memory::test::Question> {
+    let ctx = ui_ctx(&state);
+    let audit = memory_ops::Audit {
+        sink: &*state.audit_sink,
+        ctx: &ctx,
+    };
+    api(memory_ops::test_save_question(
+        &state.repo,
+        &state.dirs,
+        &bot,
+        replace.as_deref(),
+        &question.input(),
+        in_run(),
+        &audit,
+    )
+    .await)
+}
+
+#[tauri::command]
+pub async fn memory_test_retire_question(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+    id: String,
+) -> Res<kronloop_core::memory::test::Question> {
+    let ctx = ui_ctx(&state);
+    let audit = memory_ops::Audit {
+        sink: &*state.audit_sink,
+        ctx: &ctx,
+    };
+    api(memory_ops::test_retire_question(&state.repo, &bot, &id, in_run(), &audit).await)
+}
+
+/// `path` comes from the desktop's file dialog.
+#[tauri::command]
+pub async fn memory_test_import(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+    path: String,
+    dry_run: Option<bool>,
+) -> Res<Value> {
+    let ctx = ui_ctx(&state);
+    let audit = memory_ops::Audit {
+        sink: &*state.audit_sink,
+        ctx: &ctx,
+    };
+    api(test_import(
+        &state.repo,
+        &state.dirs,
+        &bot,
+        &path,
+        dry_run.unwrap_or(false),
+        in_run(),
+        &audit,
+    )
+    .await)
+}
+
+/// `path` from a save dialog, or `None` for the default draft folder.
+#[tauri::command]
+pub async fn memory_test_export(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+    path: Option<String>,
+) -> Res<Value> {
+    let ctx = ui_ctx(&state);
+    let audit = memory_ops::Audit {
+        sink: &*state.audit_sink,
+        ctx: &ctx,
+    };
+    api(test_export(
+        &state.repo,
+        &state.dirs,
+        &bot,
+        path.as_deref(),
+        in_run(),
+        &audit,
+    )
+    .await)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -538,6 +878,574 @@ mod tests {
         fn uninstall(&self, _: &str) -> anyhow::Result<()> {
             Ok(())
         }
+    }
+
+    fn rp() -> &'static Path {
+        Path::new("/opt/kronloop-run")
+    }
+
+    /// Records installed job names; fails every install when `fail`.
+    #[derive(Default)]
+    struct RecInstaller {
+        names: std::sync::Mutex<Vec<String>>,
+        fail: bool,
+    }
+    impl JobInstaller for RecInstaller {
+        fn install(&self, job: &kronloop_core::job::Job, _: &Path) -> anyhow::Result<()> {
+            if self.fail {
+                anyhow::bail!("fake installer failure");
+            }
+            self.names.lock().unwrap().push(job.name.clone());
+            Ok(())
+        }
+        fn uninstall(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A scheduler command runner that records calls (never runs anything).
+    #[derive(Default)]
+    struct FakeRunner {
+        calls: std::sync::Mutex<Vec<Vec<String>>>,
+    }
+    impl kronloop_scheduler::CommandRunner for FakeRunner {
+        fn run(
+            &self,
+            program: &str,
+            args: &[&str],
+            _: Option<&str>,
+        ) -> anyhow::Result<kronloop_scheduler::CmdOutput> {
+            let mut call = vec![program.to_string()];
+            call.extend(args.iter().map(|a| a.to_string()));
+            self.calls.lock().unwrap().push(call);
+            Ok(kronloop_scheduler::CmdOutput {
+                stdout: String::new(),
+                stderr: String::new(),
+                code: 0,
+            })
+        }
+    }
+
+    struct Ui {
+        sink: kronloop_core::audit::InMemoryAuditSink,
+        ctx: kronloop_core::audit::AuditContext,
+    }
+    impl Ui {
+        fn new() -> Ui {
+            Ui {
+                sink: kronloop_core::audit::InMemoryAuditSink::new(),
+                ctx: kronloop_core::audit::AuditContext::UiEdit {
+                    session_id: uuid::Uuid::new_v4(),
+                },
+            }
+        }
+        fn audit(&self) -> memory_ops::Audit<'_> {
+            memory_ops::Audit {
+                sink: &self.sink,
+                ctx: &self.ctx,
+            }
+        }
+        /// (action, success) of every audit row, all with the UI context.
+        fn rows(&self) -> Vec<(String, bool)> {
+            self.sink
+                .events()
+                .into_iter()
+                .map(|e| {
+                    assert_eq!(e.context.kind_str(), "ui_edit");
+                    (e.action, e.success)
+                })
+                .collect()
+        }
+    }
+
+    async fn insert_sleep(f: &Fx, id: &str, state: &str, base: &str) {
+        sqlx::query(
+            "INSERT INTO memory_consolidations(id,scope,bot_id,trigger,state,started_at,base_hashes) \
+             VALUES(?1,?2,?3,'manual',?4,1,?5)",
+        )
+        .bind(id)
+        .bind(format!("bot:{}", f.bot))
+        .bind(&f.bot)
+        .bind(state)
+        .bind(base)
+        .execute(&f.repo.pool)
+        .await
+        .unwrap();
+    }
+
+    /// The id of `skills/hooks.md` after an owner save of `body`.
+    async fn hooks_id(f: &Fx, body: &str) -> String {
+        saved_rev(f, body).await;
+        f.repo
+            .list_entities(&f.bot, None, false)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|e| e.path == "skills/hooks.md")
+            .unwrap()
+            .id
+    }
+
+    fn form(question: &str, sources: Vec<String>) -> memory_ops::QuestionInput {
+        QuestionForm {
+            category: "single_fact".into(),
+            lang: None,
+            question: question.into(),
+            answer: "In Rotterdam.".into(),
+            must_contain: Some("Rotterdam".into()),
+            sources,
+        }
+        .input()
+    }
+
+    #[tokio::test]
+    async fn upgrade_installs_sleep_and_due_check_and_failed_install_keeps_layout1() {
+        let f = fx(false).await;
+        let failing = RecInstaller {
+            fail: true,
+            ..RecInstaller::default()
+        };
+        let err = upgrade(&f.repo, &f.dirs, "bot", &failing, rp(), false)
+            .await
+            .unwrap_err();
+        assert!(msg(err).contains("scheduler install"));
+        assert_eq!(f.repo.get_kronbot(&f.bot).await.unwrap().memory_layout, 1);
+        let rec = RecInstaller::default();
+        upgrade(&f.repo, &f.dirs, "bot", &rec, rp(), false)
+            .await
+            .unwrap();
+        let names = rec.names.lock().unwrap().clone();
+        assert!(
+            names.contains(&"kronloop-sleep-bot".to_string()),
+            "{names:?}"
+        );
+        assert!(
+            names.contains(&"kronloop-due-check".to_string()),
+            "{names:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn sleep_now_starts_unit_and_refuses_running_or_quarantined() {
+        let f = fx(true).await;
+        let ui = Ui::new();
+        let runner = FakeRunner::default();
+        let kind = kronloop_scheduler::DriverKind::Systemd;
+        let unit = memory_ops::sleep_now(
+            &f.repo,
+            "bot",
+            true,
+            &runner,
+            kind,
+            rp(),
+            false,
+            &ui.audit(),
+        )
+        .await
+        .unwrap();
+        assert!(unit.starts_with("kronloop-sleep-bot-"));
+        {
+            let calls = runner.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0][0], "systemd-run");
+            assert!(calls[0].ends_with(&[
+                "--consolidate".to_string(),
+                f.bot.clone(),
+                "--trigger".into(),
+                "manual".into(),
+                "--mechanical-only".into()
+            ]));
+        }
+        insert_sleep(&f, "s-run", "running", "{}").await;
+        let err = memory_ops::sleep_now(
+            &f.repo,
+            "bot",
+            false,
+            &runner,
+            kind,
+            rp(),
+            false,
+            &ui.audit(),
+        )
+        .await
+        .unwrap_err();
+        assert!(msg(err).contains("a sleep is running"));
+        sqlx::query("DELETE FROM memory_consolidations")
+            .execute(&f.repo.pool)
+            .await
+            .unwrap();
+        quarantine(&f.repo, &f.dirs, "bot", None, false, &NoInstaller, false)
+            .await
+            .unwrap();
+        let err = memory_ops::sleep_now(
+            &f.repo,
+            "bot",
+            false,
+            &runner,
+            kind,
+            rp(),
+            false,
+            &ui.audit(),
+        )
+        .await
+        .unwrap_err();
+        assert!(msg(err).contains("quarantined"));
+        assert_eq!(
+            runner.calls.lock().unwrap().len(),
+            1,
+            "nothing more started"
+        );
+        assert_eq!(
+            ui.rows(),
+            [
+                ("memory_sleep_now".to_string(), true),
+                ("memory_sleep_now".to_string(), false),
+                ("memory_sleep_now".to_string(), false)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn sleep_list_get_revert_apply_discard_success_and_refusal() {
+        let f = fx(true).await;
+        let ui = Ui::new();
+        hooks_id(&f, "Hooks.\n").await;
+        insert_sleep(&f, "s-done", "completed", "{}").await;
+        insert_sleep(&f, "s-held", "held", r#"{"skills/hooks.md":"0000"}"#).await;
+        insert_sleep(&f, "s-held2", "held", "{}").await;
+        assert_eq!(list_sleeps(&f.repo, "bot", 10).await.unwrap().len(), 3);
+        assert_eq!(
+            get_sleep(&f.repo, "s-done").await.unwrap()["state"],
+            "completed"
+        );
+        assert!(get_sleep(&f.repo, "nope").await.is_err());
+
+        // Revert: a completed sleep becomes `reverted`; a second revert is refused.
+        let r = memory_ops::sleep_revert(&f.repo, &f.dirs, "s-done", false, &ui.audit())
+            .await
+            .unwrap();
+        assert!(r.conflicts.is_empty());
+        assert_eq!(
+            get_sleep(&f.repo, "s-done").await.unwrap()["state"],
+            "reverted"
+        );
+        assert!(
+            memory_ops::sleep_revert(&f.repo, &f.dirs, "s-done", false, &ui.audit())
+                .await
+                .is_err()
+        );
+
+        // Apply of a stale held sleep: an error saying superseded.
+        let err = sleep_apply(&f.repo, &f.dirs, "s-held", false, &ui.audit())
+            .await
+            .unwrap_err();
+        assert!(msg(err).contains("superseded"));
+        assert_eq!(
+            get_sleep(&f.repo, "s-held").await.unwrap()["state"],
+            "superseded"
+        );
+
+        // Discard: held → discarded; not held → refused.
+        let v = sleep_discard(&f.repo, &f.dirs, "s-held2", false, &ui.audit())
+            .await
+            .unwrap();
+        assert_eq!(v["state"], "discarded");
+        assert!(
+            sleep_discard(&f.repo, &f.dirs, "s-held2", false, &ui.audit())
+                .await
+                .is_err()
+        );
+        let rows: Vec<(String, bool)> = ui.rows();
+        assert_eq!(
+            rows.iter()
+                .map(|(a, ok)| (a.as_str(), *ok))
+                .collect::<Vec<_>>(),
+            [
+                ("memory_sleep_revert", true),
+                ("memory_sleep_revert", false),
+                ("memory_sleep_apply", false),
+                ("memory_sleep_discard", true),
+                ("memory_sleep_discard", false)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn set_sleep_time_reinstalls_and_failed_install_keeps_old_time() {
+        let f = fx(false).await;
+        let rec = RecInstaller::default();
+        upgrade(&f.repo, &f.dirs, "bot", &rec, rp(), false)
+            .await
+            .unwrap();
+        let ui = Ui::new();
+        let v = memory_ops::set_sleep_time(&f.repo, "bot", "03:15", &rec, rp(), false, &ui.audit())
+            .await
+            .unwrap();
+        assert_eq!(v["cron"], "15 3 * * *");
+        assert_eq!(
+            rec.names.lock().unwrap().last().unwrap(),
+            "kronloop-sleep-bot"
+        );
+        let failing = RecInstaller {
+            fail: true,
+            ..RecInstaller::default()
+        };
+        let err =
+            memory_ops::set_sleep_time(&f.repo, "bot", "04:00", &failing, rp(), false, &ui.audit())
+                .await
+                .unwrap_err();
+        assert!(msg(err).contains("stays 03:15"));
+        assert!(memory_ops::set_sleep_time(
+            &f.repo,
+            "bot",
+            "24:00",
+            &rec,
+            rp(),
+            false,
+            &ui.audit()
+        )
+        .await
+        .is_err());
+        let s = f.repo.sleep_settings(&f.bot).await.unwrap();
+        assert_eq!(s.consolidation_cron, "15 3 * * *");
+        let job = f
+            .repo
+            .get_job_by_name("kronloop-sleep-bot")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(job.cron, "15 3 * * *");
+    }
+
+    #[tokio::test]
+    async fn test_questions_save_retire_import_export_success_and_refusal() {
+        let f = fx(true).await;
+        let ui = Ui::new();
+        let id = hooks_id(&f, "Hooks work in Rotterdam.\n").await;
+        let q = memory_ops::test_save_question(
+            &f.repo,
+            &f.dirs,
+            "bot",
+            None,
+            &form("Where do hooks work?", vec![id.clone()]),
+            false,
+            &ui.audit(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(q.origin.as_str(), "owner");
+        let err = memory_ops::test_save_question(
+            &f.repo,
+            &f.dirs,
+            "bot",
+            None,
+            &form("Where else?", vec!["skl-nope".into()]),
+            false,
+            &ui.audit(),
+        )
+        .await
+        .unwrap_err();
+        assert!(msg(err).contains("unknown id"));
+        let edited = memory_ops::test_save_question(
+            &f.repo,
+            &f.dirs,
+            "bot",
+            Some(&q.id),
+            &form("Where do the hooks work?", vec![id.clone()]),
+            false,
+            &ui.audit(),
+        )
+        .await
+        .unwrap();
+        assert_ne!(edited.id, q.id);
+        assert_eq!(
+            f.repo
+                .get_test_question(&q.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "retired"
+        );
+        let r = memory_ops::test_retire_question(&f.repo, "bot", &edited.id, false, &ui.audit())
+            .await
+            .unwrap();
+        assert_eq!(r.status, "retired");
+        assert!(
+            memory_ops::test_retire_question(&f.repo, "bot", &edited.id, false, &ui.audit())
+                .await
+                .is_err()
+        );
+
+        let file = f.root.join("q.md");
+        std::fs::write(
+            &file,
+            format!("## Q1\ncategory: single_fact\nlang: en\nquestion: Which city?\nanswer: Rotterdam it is.\nmust_contain: Rotterdam\nsources: {id}\n\n## Q2\ncategory: wrong\n"),
+        )
+        .unwrap();
+        let v = test_import(
+            &f.repo,
+            &f.dirs,
+            "bot",
+            file.to_str().unwrap(),
+            false,
+            false,
+            &ui.audit(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(v["rejected"], 1);
+        assert_eq!(v["blocks"][0]["result"], "new");
+        assert_eq!(v["blocks"][1]["result"], "rejected");
+        assert!(test_import(
+            &f.repo,
+            &f.dirs,
+            "bot",
+            "/no/such/file.md",
+            false,
+            false,
+            &ui.audit()
+        )
+        .await
+        .is_err());
+
+        let out = f.root.join("export.md");
+        let v = test_export(&f.repo, &f.dirs, "bot", out.to_str(), false, &ui.audit())
+            .await
+            .unwrap();
+        assert_eq!(v["questions"], 1);
+        assert!(std::fs::read_to_string(&out)
+            .unwrap()
+            .contains("Which city?"));
+        assert!(test_export(
+            &f.repo,
+            &f.dirs,
+            "bot",
+            Some("/proc/no/x.md"),
+            false,
+            &ui.audit()
+        )
+        .await
+        .is_err());
+        assert_eq!(
+            memory_ops::test_list(&f.repo, "bot", Some("active"), false)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(memory_ops::test_history(&f.repo, "bot", 10, false)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(ui
+            .rows()
+            .iter()
+            .any(|(a, ok)| a == "memory_test_import" && *ok));
+    }
+
+    #[tokio::test]
+    async fn sleep_and_test_writes_refused_for_layout1_and_inside_a_run() {
+        let f = fx(false).await;
+        let ui = Ui::new();
+        let err = memory_ops::list_sleeps(&f.repo, "bot", 10)
+            .await
+            .unwrap_err();
+        assert!(msg(err).contains("upgrade it first"));
+        let runner = FakeRunner::default();
+        let errs = vec![
+            memory_ops::sleep_now(
+                &f.repo,
+                "bot",
+                false,
+                &runner,
+                kronloop_scheduler::DriverKind::Systemd,
+                rp(),
+                true,
+                &ui.audit(),
+            )
+            .await
+            .unwrap_err(),
+            memory_ops::sleep_revert(&f.repo, &f.dirs, "x", true, &ui.audit())
+                .await
+                .unwrap_err(),
+            memory_ops::sleep_apply(&f.repo, &f.dirs, "x", true, &ui.audit())
+                .await
+                .unwrap_err(),
+            memory_ops::sleep_discard(&f.repo, &f.dirs, "x", true, &ui.audit())
+                .await
+                .unwrap_err(),
+            memory_ops::set_sleep_time(
+                &f.repo,
+                "bot",
+                "03:00",
+                &NoInstaller,
+                rp(),
+                true,
+                &ui.audit(),
+            )
+            .await
+            .unwrap_err(),
+            memory_ops::test_retire_question(&f.repo, "bot", "x", true, &ui.audit())
+                .await
+                .unwrap_err(),
+        ];
+        for e in errs {
+            assert!(msg(e).contains("refused inside a run"));
+        }
+        assert!(runner.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_reads_refused_inside_a_run() {
+        let f = fx(true).await;
+        let ui = Ui::new();
+        let id = hooks_id(&f, "Hooks work in Rotterdam.\n").await;
+        memory_ops::test_save_question(
+            &f.repo,
+            &f.dirs,
+            "bot",
+            None,
+            &form("Where do hooks work?", vec![id]),
+            false,
+            &ui.audit(),
+        )
+        .await
+        .unwrap();
+        let out = f.root.join("leak.md");
+        let errs = vec![
+            memory_ops::test_list(&f.repo, "bot", None, true)
+                .await
+                .unwrap_err(),
+            memory_ops::test_history(&f.repo, "bot", 10, true)
+                .await
+                .unwrap_err(),
+            test_export(&f.repo, &f.dirs, "bot", out.to_str(), true, &ui.audit())
+                .await
+                .unwrap_err(),
+        ];
+        for e in errs {
+            let m = msg(e);
+            assert!(m.contains("refused inside a run"), "{m}");
+            assert!(!m.contains("Rotterdam"), "{m}");
+        }
+        assert!(!out.exists(), "export wrote no file");
+        // Sleeps stay readable.
+        assert!(list_sleeps(&f.repo, "bot", 10).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn desktop_start_due_check_error_does_not_block_startup() {
+        let started = std::time::Instant::now();
+        let handle = spawn_startup_due_check(async {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            anyhow::bail!("scheduler unreachable")
+        });
+        // Start-up goes on at once; the check runs in the background.
+        assert!(started.elapsed() < std::time::Duration::from_millis(100));
+        assert!(!handle.is_finished());
+        // Its error is logged only: the task ends without a panic.
+        handle.await.unwrap();
     }
 
     struct Fx {
@@ -591,7 +1499,9 @@ mod tests {
             bot: bot.id,
         };
         if layout2 {
-            upgrade(&f.repo, &f.dirs, "bot", false).await.unwrap();
+            upgrade(&f.repo, &f.dirs, "bot", &NoInstaller, rp(), false)
+                .await
+                .unwrap();
         }
         f
     }
@@ -807,18 +1717,26 @@ mod tests {
     async fn upgrade_downgrade_roundtrip_and_refusals() {
         let f = fx(false).await;
         assert_eq!(
-            upgrade(&f.repo, &f.dirs, "bot", false).await.unwrap()["memory_layout"],
+            upgrade(&f.repo, &f.dirs, "bot", &NoInstaller, rp(), false)
+                .await
+                .unwrap()["memory_layout"],
             2
         );
         assert!(
-            msg(upgrade(&f.repo, &f.dirs, "bot", false).await.unwrap_err())
-                .contains("already on layout 2")
+            msg(upgrade(&f.repo, &f.dirs, "bot", &NoInstaller, rp(), false)
+                .await
+                .unwrap_err())
+            .contains("already on layout 2")
         );
         assert_eq!(
-            downgrade(&f.repo, &f.dirs, "bot", false).await.unwrap()["memory_layout"],
+            downgrade(&f.repo, &f.dirs, "bot", &NoInstaller, false)
+                .await
+                .unwrap()["memory_layout"],
             1
         );
-        assert!(downgrade(&f.repo, &f.dirs, "bot", false).await.is_err());
+        assert!(downgrade(&f.repo, &f.dirs, "bot", &NoInstaller, false)
+            .await
+            .is_err());
     }
 
     #[tokio::test]
@@ -829,7 +1747,9 @@ mod tests {
             .map(|i| format!("- fact {i}: posts about hooks do well on weekday mornings\n"))
             .collect();
         std::fs::write(&memory_md, long).unwrap();
-        upgrade(&f.repo, &f.dirs, "bot", false).await.unwrap();
+        upgrade(&f.repo, &f.dirs, "bot", &NoInstaller, rp(), false)
+            .await
+            .unwrap();
         assert_eq!(
             dismiss_legacy(&f.repo, "bot", false).await.unwrap()["legacy_block"],
             false
@@ -951,8 +1871,12 @@ mod tests {
             save_owner_profile(&f.repo, &f.dirs, "x", true)
                 .await
                 .unwrap_err(),
-            upgrade(&f.repo, &f.dirs, "bot", true).await.unwrap_err(),
-            downgrade(&f.repo, &f.dirs, "bot", true).await.unwrap_err(),
+            upgrade(&f.repo, &f.dirs, "bot", &NoInstaller, rp(), true)
+                .await
+                .unwrap_err(),
+            downgrade(&f.repo, &f.dirs, "bot", &NoInstaller, true)
+                .await
+                .unwrap_err(),
             dismiss_legacy(&f.repo, "bot", true).await.unwrap_err(),
             quarantine(&f.repo, &f.dirs, "bot", None, false, &NoInstaller, true)
                 .await

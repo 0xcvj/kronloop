@@ -435,6 +435,16 @@ async fn defer(
     Ok(0)
 }
 
+/// Options of one sleep.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ConsolidateOpts {
+    /// The owner's `memory sleep --mechanical-only`: part A and layer 1
+    /// only; no scratch, no model call, no upkeep budget used. The row ends
+    /// `completed_mechanical`; the bot's stored `consolidation_mode` is not
+    /// touched.
+    pub mechanical_only: bool,
+}
+
 /// One sleep for `bot_id`. Returns the exit code of the sleep's run: 0 for
 /// a claim lost to another trigger, a skipped or deferred sleep and every
 /// non-failure end; 1 for `failed` and `failed_model`.
@@ -444,6 +454,26 @@ pub async fn run_consolidation(
     bot_id: &str,
     trigger: SleepTrigger,
     origin_job: Option<&Job>,
+) -> anyhow::Result<i32> {
+    run_consolidation_with(
+        repo,
+        dirs,
+        bot_id,
+        trigger,
+        origin_job,
+        ConsolidateOpts::default(),
+    )
+    .await
+}
+
+/// [`run_consolidation`] with options.
+pub async fn run_consolidation_with(
+    repo: &Repo,
+    dirs: &Dirs,
+    bot_id: &str,
+    trigger: SleepTrigger,
+    origin_job: Option<&Job>,
+    opts: ConsolidateOpts,
 ) -> anyhow::Result<i32> {
     let bot = match repo.get_kronbot(bot_id).await {
         Ok(bot) => bot,
@@ -550,7 +580,10 @@ pub async fn run_consolidation(
         run_id: Some(run.id.clone()),
         ..SleepFigures::default()
     };
-    let end = match sleep_steps(&mut up, &c, &mut figures).await {
+    if opts.mechanical_only {
+        up.note("mechanical only (asked by the owner): no model");
+    }
+    let end = match sleep_steps(&mut up, &c, &mut figures, opts).await {
         Ok(end) => end,
         Err(error) => {
             figures.error = Some(error.to_string());
@@ -592,6 +625,7 @@ async fn sleep_steps(
     up: &mut Upkeep<'_>,
     c: &Consolidation,
     figures: &mut SleepFigures,
+    opts: ConsolidateOpts,
 ) -> anyhow::Result<End> {
     let (repo, dirs, bot) = (up.repo, up.dirs, up.bot);
     let now = now_ms();
@@ -613,6 +647,9 @@ async fn sleep_steps(
             None
         }
     };
+    if opts.mechanical_only {
+        return Ok(End::new(SleepState::CompletedMechanical));
+    }
     let settings = repo.sleep_settings(&bot.id).await?;
     if !work.needs_model() {
         up.note("no model work: mechanical sleep");

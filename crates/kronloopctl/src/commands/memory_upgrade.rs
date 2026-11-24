@@ -2,7 +2,7 @@
 use super::memory_common::{owner_only, print_json, retry_on_busy};
 use crate::cli::{MemBot, MemUpgrade};
 use crate::memory_ops;
-use crate::runtime::Runtime;
+use crate::runtime::{Runtime, SchedulerInstaller};
 
 pub async fn upgrade(rt: &Runtime, args: MemUpgrade, json: bool) -> anyhow::Result<()> {
     if args.dismiss_legacy {
@@ -24,7 +24,14 @@ pub async fn upgrade(rt: &Runtime, args: MemUpgrade, json: bool) -> anyhow::Resu
     }
     owner_only("upgrading memory")?;
     let bot = memory_ops::bot(&rt.repo, &args.bot).await?;
-    let report = retry_on_busy(|| rt.repo.upgrade_to_layout2(&rt.dirs, &bot)).await?;
+    // The sleep job (and, for the first layout 2 bot, the due-check) is
+    // installed before the switch; a failed install leaves the bot as it was.
+    let installer = SchedulerInstaller(rt.scheduler.as_ref());
+    let report = retry_on_busy(|| {
+        rt.repo
+            .upgrade_to_layout2_scheduled(&rt.dirs, &bot, &installer, &rt.runner_path)
+    })
+    .await?;
     let after = rt.repo.get_kronbot(&bot.id).await?;
     if json {
         return print_json(
@@ -32,6 +39,11 @@ pub async fn upgrade(rt: &Runtime, args: MemUpgrade, json: bool) -> anyhow::Resu
         );
     }
     println!("upgraded {} to layout {}", after.slug, after.memory_layout);
+    println!(
+        "nightly sleep scheduled as {} at {}",
+        kronloop_core::memory::upgrade::sleep_job_name(&after),
+        memory_ops::cron_time(&rt.repo.sleep_settings(&after.id).await?.consolidation_cron)
+    );
     if report.playbook_seeded {
         println!("MEMORY.md became playbook.md");
     }
@@ -47,7 +59,12 @@ pub async fn upgrade(rt: &Runtime, args: MemUpgrade, json: bool) -> anyhow::Resu
 pub async fn downgrade(rt: &Runtime, args: MemBot, json: bool) -> anyhow::Result<()> {
     owner_only("downgrading memory")?;
     let bot = memory_ops::bot(&rt.repo, &args.bot).await?;
-    retry_on_busy(|| rt.repo.downgrade_to_layout1(&rt.dirs, &bot)).await?;
+    let installer = SchedulerInstaller(rt.scheduler.as_ref());
+    retry_on_busy(|| {
+        rt.repo
+            .downgrade_to_layout1_scheduled(&rt.dirs, &bot, &installer)
+    })
+    .await?;
     let after = rt.repo.get_kronbot(&bot.id).await?;
     if json {
         return print_json(&serde_json::json!({ "memory_layout": after.memory_layout }));
