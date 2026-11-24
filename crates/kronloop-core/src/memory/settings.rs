@@ -120,20 +120,34 @@ impl Repo {
     }
 
     /// The bot's sleep time (`consolidation_cron`, a 5-field cron
-    /// expression). An invalid expression is refused (`Cron`); an unknown
-    /// bot is a `Validation` error. The scheduler unit is the caller's.
+    /// expression), and in the same transaction the cron of the bot's sleep
+    /// job (`kind = consolidation`) when it has one. An invalid expression
+    /// is refused (`Cron`); an unknown bot is a `Validation` error. Nothing
+    /// is installed: reinstalling the scheduler unit is the caller's.
     pub async fn set_consolidation_cron(&self, bot_id: &str, cron: &str) -> CoreResult<()> {
         crate::cron::validate_expression(cron)?;
+        let cron = cron.trim();
+        let mut tx = self.pool.begin().await?;
         let done = sqlx::query(
             "UPDATE kronbots SET consolidation_cron = ?2 WHERE id = ?1 AND deleted_at IS NULL",
         )
         .bind(bot_id)
-        .bind(cron.trim())
-        .execute(&self.pool)
+        .bind(cron)
+        .execute(&mut *tx)
         .await?;
         if done.rows_affected() == 0 {
             return Err(unknown_bot(bot_id));
         }
+        sqlx::query(
+            "UPDATE jobs SET cron = ?2, updated_at = ?3 \
+             WHERE kronbot_id = ?1 AND kind = 'consolidation' AND deleted_at IS NULL",
+        )
+        .bind(bot_id)
+        .bind(cron)
+        .bind(chrono::Utc::now().timestamp_millis())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -237,10 +251,20 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn set_consolidation_cron_validates_and_stores() {
-        let (_tmp, _dirs, repo, bot) = setup().await;
+        let (_tmp, dirs, repo, bot) = setup().await;
+        let job = make_job(&repo, &dirs, "kronloop-sleep-bot").await;
+        sqlx::query("UPDATE jobs SET kind = 'consolidation', kronbot_id = ?2 WHERE id = ?1")
+            .bind(&job.id)
+            .bind(&bot.id)
+            .execute(&repo.pool)
+            .await
+            .unwrap();
+        let other = make_job(&repo, &dirs, "plain").await;
         repo.set_consolidation_cron(&bot.id, "15 3 * * *")
             .await
             .unwrap();
+        assert_eq!(repo.get_job(&job.id).await.unwrap().cron, "15 3 * * *");
+        assert_eq!(repo.get_job(&other.id).await.unwrap().cron, "0 3 * * *");
         assert_eq!(
             repo.sleep_settings(&bot.id)
                 .await
