@@ -7,7 +7,7 @@
 //! its memory, its file names) is copied in. Digest files are Kronloop-owned
 //! and written with `safe_write`, never through the post-run commit.
 //!
-//! Days are UTC days, as in the run heatmap (`db.rs`). Day digests are
+//! Days are local days of the device (`memory::localtime`). Day digests are
 //! `digests/day/YYYY-MM-DD.md`, week digests `digests/week/YYYY-Www.md`
 //! (ISO week), month digests `digests/month/YYYY-MM.md`: the names the
 //! loader reads.
@@ -19,10 +19,11 @@ use super::Trust;
 use crate::db::Repo;
 use crate::kronbot::memory::{read_optional, safe_write};
 use crate::kronbot::Kronbot;
+use crate::memory::localtime;
 use crate::paths::Dirs;
 use crate::run::Disposition;
 use crate::{CoreError, CoreResult};
-use chrono::{DateTime, Datelike, NaiveDate, Utc};
+use chrono::{Datelike, NaiveDate};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -40,8 +41,6 @@ pub const DAY_DIGEST_KEEP_DAYS: i64 = 30;
 /// Week digests of weeks that ended more than this many weeks ago move to
 /// the archive (spec §7.2 step 5).
 pub const WEEK_DIGEST_KEEP_WEEKS: i64 = 12;
-
-const DAY_MS: i64 = 86_400_000;
 
 /// Longest job name shown in a digest line.
 const JOB_NAME_CHARS: usize = 40;
@@ -357,20 +356,17 @@ fn covered_until_of(path: &Path) -> Option<i64> {
     frontmatter::parse(&text).ok()?.0.covered_until
 }
 
-fn utc_day(ms: i64) -> Option<NaiveDate> {
-    DateTime::<Utc>::from_timestamp_millis(ms).map(|d| d.date_naive())
+fn local_day(ms: i64) -> Option<NaiveDate> {
+    localtime::day_of(ms)
 }
 
 fn day_start_ms(day: NaiveDate) -> i64 {
-    day.and_hms_opt(0, 0, 0)
-        .expect("midnight exists")
-        .and_utc()
-        .timestamp_millis()
+    localtime::day_start_ms(day)
 }
 
-/// The last millisecond of a UTC day.
+/// The last millisecond of a local day of the device.
 pub fn day_end_ms(day: NaiveDate) -> i64 {
-    day_start_ms(day) + DAY_MS - 1
+    localtime::day_end_ms(day)
 }
 
 /// A day is closed once its digest's `covered_until` reaches the end of
@@ -425,7 +421,7 @@ fn with_source_trust(text: &str) -> String {
 /// digests stay. Returns (old path, archive path), relative to `memory/`.
 /// Takes no lock: sleep already holds the bot lock.
 pub fn age_out_digests(dirs: &Dirs, bot_id: &str, now: i64) -> CoreResult<Vec<(String, String)>> {
-    let today = utc_day(now).ok_or_else(|| CoreError::Validation {
+    let today = local_day(now).ok_or_else(|| CoreError::Validation {
         field: "now".into(),
         message: format!("{now} is not a time"),
     })?;
@@ -511,7 +507,7 @@ fn parse_disposition(s: &str) -> Disposition {
 impl Repo {
     /// The day's events of `bot_id` from Kronloop's own tables: runs that
     /// started in `[from, to)` and revisions, notes and proposals created
-    /// in it, grouped by UTC day.
+    /// in it, grouped by local day.
     async fn events_by_day(
         &self,
         bot_id: &str,
@@ -520,7 +516,7 @@ impl Repo {
     ) -> CoreResult<BTreeMap<NaiveDate, DayEvents>> {
         let mut days: BTreeMap<NaiveDate, DayEvents> = BTreeMap::new();
         let touch = |days: &mut BTreeMap<NaiveDate, DayEvents>, day_ms: i64, at: i64| {
-            let day = utc_day(day_ms)?;
+            let day = local_day(day_ms)?;
             let e = days.entry(day).or_default();
             e.covered_until = e.covered_until.max(at);
             Some(day)
@@ -624,7 +620,7 @@ impl Repo {
                 message: "digests are written for layout 2 bots only".into(),
             });
         }
-        let today = utc_day(now).ok_or_else(|| CoreError::Validation {
+        let today = local_day(now).ok_or_else(|| CoreError::Validation {
             field: "now".into(),
             message: format!("{now} is not a time"),
         })?;

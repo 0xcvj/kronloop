@@ -477,7 +477,7 @@ impl Repo {
         }
 
         // Write every file; on any failure put back what was written.
-        let month = chrono::Utc::now().format("%Y-%m").to_string();
+        let month = crate::memory::localtime::month_of_time(&chrono::Utc::now());
         let mut applied: Vec<(String, PathBuf, Option<String>, Option<String>)> = Vec::new();
         let mut write_all = || -> CoreResult<()> {
             for change in &payload.files {
@@ -855,7 +855,7 @@ mod tests {
             Some("# New\n")
         );
         assert_eq!(read(&dirs, &bot.id, "facts/old.md"), None);
-        let month = chrono::Utc::now().format("%Y-%m").to_string();
+        let month = crate::memory::localtime::month_of_time(&chrono::Utc::now());
         assert_eq!(
             read(&dirs, &bot.id, &format!("archive/{month}/facts/old.md")).as_deref(),
             Some(old)

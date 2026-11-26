@@ -389,7 +389,10 @@ pub(crate) fn file_copy(
     let copy = clean_content(m, &trimmed_copy(fm, body));
     let trust = fm.source_trust.unwrap_or(Trust::External);
     let who = fm.rank.unwrap_or(Rank::OtherBot).as_str();
-    let date = fm.updated_at.or(fm.recorded_at).map(|d| d.date_naive());
+    let date = fm
+        .updated_at
+        .or(fm.recorded_at)
+        .map(|d| crate::memory::localtime::date_of(&d));
     framed(
         m,
         &label(who, trust.as_str(), date),
@@ -880,8 +883,7 @@ impl Repo {
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
-            let date =
-                chrono::DateTime::from_timestamp_millis(note.created_at).map(|d| d.date_naive());
+            let date = crate::memory::localtime::day_of(note.created_at);
             let lbl = label(note.rank.as_str(), note.trust.as_str(), date);
             let line = if note.trust == Trust::External {
                 format!("- {lbl} {} {text} {}\n", m.open, m.close)

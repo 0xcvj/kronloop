@@ -114,7 +114,9 @@ fn retire_text(
     match frontmatter::parse(text) {
         Ok((mut fm, body)) => {
             fm.status = Some(status);
-            fm.valid_until = fm.valid_until.or(Some(now.date_naive()));
+            fm.valid_until = fm
+                .valid_until
+                .or(Some(crate::memory::localtime::date_of(&now)));
             fm.updated_at = Some(now);
             if let Some(by) = superseded_by {
                 fm.superseded_by = Some(by.to_string());
@@ -216,7 +218,7 @@ impl Repo {
         let root = dirs.kronbot_memory_dir(&bot.id);
         let canon = std::fs::canonicalize(&root)?;
         let now = now_dt();
-        let month = now.format("%Y-%m").to_string();
+        let month = crate::memory::localtime::month_of_time(&now);
         let mut report = GoLiveReport::default();
         let mut retired_lines: Vec<String> = Vec::new();
 
@@ -642,7 +644,7 @@ mod tests {
     }
 
     fn month() -> String {
-        now_dt().format("%Y-%m").to_string()
+        crate::memory::localtime::month_of_time(&now_dt())
     }
 
     #[tokio::test]

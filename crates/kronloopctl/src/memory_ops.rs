@@ -1107,7 +1107,7 @@ pub async fn test_export(
             None => {
                 let dir = dirs.owner_dir().join("test-drafts");
                 std::fs::create_dir_all(&dir)?;
-                let day = chrono::Utc::now().format("%Y-%m-%d");
+                let day = local_today();
                 free_name(&dir, &format!("{}-export-{day}", bot.slug))
             }
         };
@@ -1118,6 +1118,13 @@ pub async fn test_export(
     .await;
     audit.record("memory_test_export", bot_id.as_deref(), bot_ident, &result);
     result
+}
+
+/// Today's local date of the device, `YYYY-MM-DD`, for file names.
+pub fn local_today() -> String {
+    kronloop_core::memory::localtime::date_of(&chrono::Utc::now())
+        .format("%Y-%m-%d")
+        .to_string()
 }
 
 /// `<dir>/<stem>.md`, or `<stem>-2.md`, … when taken.

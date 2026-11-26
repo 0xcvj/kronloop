@@ -45,11 +45,10 @@ pub fn owner_only(what: &str) -> anyhow::Result<()> {
     memory_ops::refuse_here(what).map_err(Into::into)
 }
 
-/// Epoch ms as RFC 3339 (UTC, seconds).
+/// Epoch ms for people to read: RFC 3339 in device time with its offset,
+/// whole seconds (`2026-11-27T00:13:02+01:00`).
 pub fn time(ms: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms)
-        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
-        .unwrap_or_else(|| ms.to_string())
+    kronloop_core::memory::localtime::rfc3339_local(ms).unwrap_or_else(|| ms.to_string())
 }
 
 pub fn print_json(v: &serde_json::Value) -> anyhow::Result<()> {

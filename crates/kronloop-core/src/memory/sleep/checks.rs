@@ -400,8 +400,8 @@ pub fn check_scratch(
 ) -> CoreResult<Checked> {
     layout2_only(bot)?;
     let now = now_utc();
-    let today: NaiveDate = now.date_naive();
-    let month = now.format("%Y-%m").to_string();
+    let today: NaiveDate = crate::memory::localtime::date_of(&now);
+    let month = today.format("%Y-%m").to_string();
     let mut checked = Checked {
         accepted: vec![],
         rejected: vec![],

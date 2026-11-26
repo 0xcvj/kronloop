@@ -420,6 +420,8 @@ async fn thirty_days_three_runs_a_day_loaded_never_over_16000() {
     let mut notes_added = 0usize;
     let mut digests_written = 0usize;
     // Fake clock: runs at 08:00, 13:00 and 18:00 UTC from Monday 2026-03-02.
+    // Days are counted in the device zone; fixed at UTC here.
+    std::env::set_var(kronloop_core::memory::localtime::FAKE_TZ_ENV, "0");
     let day0: DateTime<Utc> = Utc.with_ymd_and_hms(2026, 3, 2, 0, 0, 0).unwrap();
     let new_kinds = [
         Kind::Project,

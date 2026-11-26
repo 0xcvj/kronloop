@@ -128,10 +128,9 @@ fn set_writable(path: &Path, writable: bool) -> std::io::Result<()> {
 /// Moves `memory/<rel>` into `archive/<month>/`, keeping its name unless
 /// one is there already. Nothing is hard-deleted.
 fn archive(memory: &Path, rel: &str, now: i64) -> CoreResult<PathBuf> {
-    let month = chrono::DateTime::from_timestamp_millis(now)
-        .unwrap_or_default()
-        .format("%Y-%m")
-        .to_string();
+    let month = crate::memory::localtime::month_of_time(
+        &chrono::DateTime::from_timestamp_millis(now).unwrap_or_default(),
+    );
     let dir = real_dir(memory, &["archive", &month], true)?;
     let mut dest = dir.join(rel);
     if std::fs::symlink_metadata(&dest).is_ok() {
@@ -267,7 +266,7 @@ fn playbook_text(body: &str, now: i64) -> (String, String) {
         kind: Some(Kind::Playbook),
         title: Some("Playbook".into()),
         status: Some(Status::Active),
-        valid_from: Some(at.date_naive()),
+        valid_from: Some(crate::memory::localtime::date_of(&at)),
         recorded_at: Some(at),
         updated_at: Some(at),
         author: Some(Author::Bot),

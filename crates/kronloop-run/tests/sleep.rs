@@ -31,6 +31,8 @@ use std::time::{Duration, Instant};
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const DAY: i64 = 86_400_000;
 const HOUR: i64 = 3_600_000;
+/// The debug-only zone override (minutes east of UTC).
+const FAKE_TZ: &str = kronloop_core::memory::localtime::FAKE_TZ_ENV;
 
 fn fixture() -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -184,8 +186,17 @@ impl H {
             kronbots: root.join("kronbots"),
         };
         dirs.ensure().unwrap();
-        let base = chrono::Utc::now().timestamp_millis();
+        // Noon UTC of today, with the device zone fixed at UTC: no test
+        // depends on the hour or the zone it runs in, and `base` stays within
+        // half a day of the real clock (file times, run rows).
+        let base = chrono::Utc::now()
+            .date_naive()
+            .and_hms_opt(12, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis();
         std::env::set_var("KRONLOOP_FAKE_NOW_MS", base.to_string());
+        std::env::set_var(FAKE_TZ, "0");
         let repo = Repo::open_file(&dirs.db_path()).await.unwrap();
         let bot = add_bot(&repo, &dirs, "Writer", memory_md).await;
 
@@ -1008,6 +1019,89 @@ async fn usage_limit_exit_is_deferred_not_failure() {
         h.due_check(&runner, retry).await.sleeps_started,
         std::slice::from_ref(&h.bot.id)
     );
+}
+
+/// `HH:MM` local time at +01:00 on the day of `h.base` plus `days`.
+fn local_plus_one(h: &H, days: i64, hh: u32, mm: u32) -> i64 {
+    use chrono::TimeZone;
+    let day = chrono::DateTime::from_timestamp_millis(h.base)
+        .unwrap()
+        .date_naive()
+        + chrono::Duration::days(days);
+    chrono::FixedOffset::east_opt(3600)
+        .unwrap()
+        .from_local_datetime(&day.and_hms_opt(hh, mm, 0).unwrap())
+        .unwrap()
+        .timestamp_millis()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn health_alert_once_per_local_day_not_utc_day() {
+    let h = H::new().await;
+    std::env::set_var(FAKE_TZ, "60");
+    h.repo
+        .settings_set("memory.notifier", "test-file")
+        .await
+        .unwrap();
+    h.note(&h.bot, "The CI runs on Fridays.", None).await;
+    for night in 0..3 {
+        h.set_now(h.base + night * DAY);
+        assert_eq!(h.sleep(&h.bot, SleepTrigger::Schedule).await, 1);
+    }
+    let events = || {
+        std::fs::read_to_string(h.root().join("notifier-events.log"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    assert_eq!(events(), 1);
+    // 23:30 and 00:30 at +01:00 are 22:30 and 23:30 UTC: one UTC day, two
+    // local days, so both alerts go out.
+    let late = local_plus_one(&h, 3, 23, 30);
+    let early = local_plus_one(&h, 4, 0, 30);
+    assert_eq!(early - late, HOUR);
+    assert_eq!(
+        chrono::DateTime::from_timestamp_millis(late)
+            .unwrap()
+            .date_naive(),
+        chrono::DateTime::from_timestamp_millis(early)
+            .unwrap()
+            .date_naive(),
+        "the same UTC day"
+    );
+    assert!(notify_health(&h.repo, &h.dirs, &h.bot, late).await.unwrap());
+    assert!(!notify_health(&h.repo, &h.dirs, &h.bot, late + 60_000)
+        .await
+        .unwrap());
+    assert!(notify_health(&h.repo, &h.dirs, &h.bot, early)
+        .await
+        .unwrap());
+    assert_eq!(events(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn usage_limit_deferral_waits_for_next_local_midnight() {
+    let h = H::new().await;
+    std::env::set_var(FAKE_TZ, "60");
+    let now = local_plus_one(&h, 0, 23, 30);
+    h.set_now(now);
+    h.note(&h.bot, "The CI runs on Fridays.", None).await;
+    h.hook(
+        "sleep",
+        "echo 'Claude AI usage limit reached|1764000000' >&2\nexit 1\n",
+    );
+    assert_eq!(h.sleep(&h.bot, SleepTrigger::Schedule).await, 0);
+    assert_eq!(h.states(&h.bot), ["deferred"]);
+    let retry: i64 = h
+        .conn()
+        .query_row(
+            "SELECT retry_at FROM memory_consolidations WHERE bot_id=?1",
+            [&h.bot.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(retry, local_plus_one(&h, 1, 0, 0), "00:00 at +01:00");
+    assert_eq!(retry - now, 30 * 60_000);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

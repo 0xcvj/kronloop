@@ -12,6 +12,7 @@ pub mod index;
 pub mod limits;
 pub mod links;
 pub mod loader;
+pub mod localtime;
 pub mod manifest;
 pub mod notes;
 pub mod notifier;
