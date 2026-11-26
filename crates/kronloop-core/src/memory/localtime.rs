@@ -17,7 +17,7 @@
 
 use chrono::{
     DateTime, Duration, FixedOffset, Local, LocalResult, NaiveDate, NaiveTime, SecondsFormat,
-    TimeZone,
+    TimeZone, Utc,
 };
 
 /// The debug-only zone override, in minutes east of UTC.
@@ -95,6 +95,16 @@ pub fn month_of(ms: i64) -> Option<String> {
     in_zone!(month_of_in(ms))
 }
 
+/// The local day of a stored instant (never fails, unlike [`day_of`]).
+pub fn date_of(t: &DateTime<Utc>) -> NaiveDate {
+    in_zone!(date_in(t))
+}
+
+/// The local month of a stored instant, `YYYY-MM`.
+pub fn month_of_time(t: &DateTime<Utc>) -> String {
+    date_of(t).format("%Y-%m").to_string()
+}
+
 /// An instant in local time for people to read, RFC 3339 with the local
 /// offset and whole seconds (`2026-11-27T00:13:02+01:00`).
 pub fn rfc3339_local(ms: i64) -> Option<String> {
@@ -103,6 +113,10 @@ pub fn rfc3339_local(ms: i64) -> Option<String> {
 
 pub fn day_of_in<Tz: TimeZone>(tz: &Tz, ms: i64) -> Option<NaiveDate> {
     Some(tz.timestamp_millis_opt(ms).single()?.date_naive())
+}
+
+pub fn date_in<Tz: TimeZone>(tz: &Tz, t: &DateTime<Utc>) -> NaiveDate {
+    t.with_timezone(tz).date_naive()
 }
 
 pub fn day_start_in<Tz: TimeZone>(tz: &Tz, day: NaiveDate) -> i64 {

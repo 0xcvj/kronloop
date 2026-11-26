@@ -265,7 +265,7 @@ impl Repo {
             ));
         }
 
-        let month = chrono::Utc::now().format("%Y-%m").to_string();
+        let month = crate::memory::localtime::month_of_time(&chrono::Utc::now());
         let mut report = RestoreReport {
             at,
             revisions: vec![],
@@ -380,9 +380,8 @@ impl Repo {
         bot: &Kronbot,
         now: i64,
     ) -> CoreResult<PathBuf> {
-        let day = chrono::DateTime::from_timestamp_millis(now)
-            .ok_or_else(|| invalid("now", format!("{now} is not a time")))?
-            .date_naive();
+        let day = crate::memory::localtime::day_of(now)
+            .ok_or_else(|| invalid("now", format!("{now} is not a time")))?;
         let date = day.format("%Y-%m-%d").to_string();
         let month = day.format("%Y-%m").to_string();
         let scope = bot_scope(&bot.id);

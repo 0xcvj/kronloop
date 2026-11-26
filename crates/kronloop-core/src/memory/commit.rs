@@ -125,10 +125,10 @@ struct Ctx<'a> {
 
 impl Ctx<'_> {
     fn month(&self) -> String {
-        self.now.format("%Y-%m").to_string()
+        crate::memory::localtime::month_of_time(&self.now)
     }
     fn today(&self) -> chrono::NaiveDate {
-        self.now.date_naive()
+        crate::memory::localtime::date_of(&self.now)
     }
 }
 
@@ -1802,7 +1802,7 @@ mod tests {
     }
 
     fn month() -> String {
-        Utc::now().format("%Y-%m").to_string()
+        crate::memory::localtime::month_of_time(&Utc::now())
     }
 
     async fn start(f: &Fixture) -> R {

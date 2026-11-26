@@ -196,7 +196,7 @@ fn one_line(s: &str) -> String {
 }
 
 fn date_of(ms: Option<i64>) -> Option<String> {
-    ms.and_then(chrono::DateTime::from_timestamp_millis)
+    ms.and_then(crate::memory::localtime::day_of)
         .map(|d| d.format("%Y-%m-%d").to_string())
 }
 

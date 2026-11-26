@@ -79,6 +79,12 @@ fn to_time(ms: i64) -> CoreResult<chrono::DateTime<chrono::Utc>> {
         .ok_or_else(|| invalid("now", format!("{ms} is not a time")))
 }
 
+/// The local day of the device that `ms` falls on.
+fn local_day(ms: i64) -> CoreResult<chrono::NaiveDate> {
+    crate::memory::localtime::day_of(ms)
+        .ok_or_else(|| invalid("now", format!("{ms} is not a time")))
+}
+
 /// Lower-case words of at least two characters.
 fn words(text: &str) -> BTreeSet<String> {
     text.split(|c: char| !c.is_alphanumeric())
@@ -341,7 +347,7 @@ impl Repo {
     /// leave. Returns how many files moved.
     async fn archive_unused(&self, dirs: &Dirs, bot: &Kronbot, now: i64) -> CoreResult<usize> {
         let memory = dirs.kronbot_memory_dir(&bot.id);
-        let month = to_time(now)?.format("%Y-%m").to_string();
+        let month = local_day(now)?.format("%Y-%m").to_string();
         let mut changed = Vec::new();
         for e in self.list_entities(&bot.id, None, false).await? {
             if e.status != Status::Dormant || e.pinned || e.conflict || e.kind == Kind::Playbook {
@@ -501,7 +507,7 @@ impl Repo {
     /// Mechanical day digests of the last seven days, newest first. A
     /// digest sleep already rewrote (author `sleep`) is not offered again.
     fn digests_to_polish(&self, dirs: &Dirs, bot: &Kronbot, now: i64) -> CoreResult<Vec<String>> {
-        let today = to_time(now)?.date_naive();
+        let today = local_day(now)?;
         let first = today - chrono::Duration::days(MAX_POLISH_DAYS as i64 - 1);
         let dir = match real_dir(
             &dirs.kronbot_memory_dir(&bot.id),
