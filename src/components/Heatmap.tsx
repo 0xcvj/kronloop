@@ -1,5 +1,11 @@
 import { useHeatmap } from "@/lib/queries";
 
+/** The local calendar day of the device, `YYYY-MM-DD` (never the UTC day). */
+export function localDayKey(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 export function Heatmap({ days = 90 }: { days?: number }) {
   const { data = [] } = useHeatmap(days);
   const byDay = new Map(data.map(d => [d.day, d]));
@@ -7,7 +13,7 @@ export function Heatmap({ days = 90 }: { days?: number }) {
   const now = new Date();
   for (let i = days - 1; i >= 0; i--) {
     const d = new Date(now); d.setDate(d.getDate() - i);
-    const key = d.toISOString().slice(0, 10);
+    const key = localDayKey(d);
     const row = byDay.get(key);
     let cls = "bg-muted";
     if (row) {
