@@ -108,7 +108,13 @@ pub fn month_of_time(t: &DateTime<Utc>) -> String {
 /// An instant in local time for people to read, RFC 3339 with the local
 /// offset and whole seconds (`2026-11-27T00:13:02+01:00`).
 pub fn rfc3339_local(ms: i64) -> Option<String> {
-    in_zone!(rfc3339_in(ms))
+    in_zone!(rfc3339_in(ms, SecondsFormat::Secs))
+}
+
+/// As [`rfc3339_local`] with milliseconds, for a time a person may paste
+/// back exactly (`2026-11-27T00:13:02.500+01:00`).
+pub fn rfc3339_local_ms(ms: i64) -> Option<String> {
+    in_zone!(rfc3339_in(ms, SecondsFormat::Millis))
 }
 
 pub fn day_of_in<Tz: TimeZone>(tz: &Tz, ms: i64) -> Option<NaiveDate> {
@@ -160,12 +166,12 @@ pub fn month_of_in<Tz: TimeZone>(tz: &Tz, ms: i64) -> Option<String> {
     Some(day_of_in(tz, ms)?.format("%Y-%m").to_string())
 }
 
-pub fn rfc3339_in<Tz: TimeZone>(tz: &Tz, ms: i64) -> Option<String>
+pub fn rfc3339_in<Tz: TimeZone>(tz: &Tz, ms: i64, secs: SecondsFormat) -> Option<String>
 where
     Tz::Offset: std::fmt::Display,
 {
     let t: DateTime<Tz> = tz.timestamp_millis_opt(ms).single()?;
-    Some(t.to_rfc3339_opts(SecondsFormat::Secs, false))
+    Some(t.to_rfc3339_opts(secs, false))
 }
 
 #[cfg(test)]
@@ -239,12 +245,16 @@ mod tests {
     fn rfc3339_shows_local_offset() {
         let t = utc("2026-11-26T23:13:02.500Z");
         assert_eq!(
-            rfc3339_in(&tz(60), t).as_deref(),
+            rfc3339_in(&tz(60), t, SecondsFormat::Secs).as_deref(),
             Some("2026-11-27T00:13:02+01:00")
         );
         assert_eq!(
-            rfc3339_in(&tz(-480), t).as_deref(),
+            rfc3339_in(&tz(-480), t, SecondsFormat::Secs).as_deref(),
             Some("2026-11-26T15:13:02-08:00")
+        );
+        assert_eq!(
+            rfc3339_in(&tz(345), t, SecondsFormat::Millis).as_deref(),
+            Some("2026-11-27T04:58:02.500+05:45")
         );
     }
 

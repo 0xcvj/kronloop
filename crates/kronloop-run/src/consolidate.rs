@@ -19,6 +19,7 @@ use kronloop_core::kronbot::memory::RevisionSource;
 use kronloop_core::kronbot::Kronbot;
 use kronloop_core::lock::{BotLock, LockAttempt, LockMode, LockRecord, UpkeepLock};
 use kronloop_core::memory::commit::{CommitInput, RunFlag};
+use kronloop_core::memory::localtime;
 use kronloop_core::memory::manifest;
 use kronloop_core::memory::notes::NoteState;
 use kronloop_core::memory::notifier::{notifier_from_settings, Notifier, NotifyEvent, NotifyKind};
@@ -372,8 +373,9 @@ impl End {
     }
 }
 
+/// The next local midnight of the device after `now`.
 fn next_day(now: i64) -> i64 {
-    (now.div_euclid(DAY_MS) + 1) * DAY_MS
+    localtime::next_midnight_ms(now).unwrap_or(now + DAY_MS)
 }
 
 /// Takes the exclusive bot lock: an immediate try, then up to
@@ -1025,7 +1027,7 @@ async fn after_sleep(up: &mut Upkeep<'_>) {
     }
 }
 
-/// At health level Error, one event per bot and day at most. Returns
+/// At health level Error, one event per bot and local day at most. Returns
 /// whether an event was sent.
 pub async fn notify_health(
     repo: &Repo,
@@ -1037,8 +1039,8 @@ pub async fn notify_health(
     if health.errors.is_empty() {
         return Ok(false);
     }
-    let day = chrono::DateTime::from_timestamp_millis(now)
-        .map(|t| t.format("%Y-%m-%d").to_string())
+    let day = localtime::day_of(now)
+        .map(|d| d.format("%Y-%m-%d").to_string())
         .unwrap_or_default();
     let key = format!("{NOTIFIED_KEY_PREFIX}{}", bot.id);
     if repo.settings_get(&key).await?.as_deref() == Some(day.as_str()) {

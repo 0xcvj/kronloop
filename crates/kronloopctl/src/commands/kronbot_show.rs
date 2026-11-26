@@ -17,8 +17,7 @@ pub async fn run(
             println!("No identity revisions for {} ({}).", b.name, b.slug);
         } else {
             for r in &revisions {
-                let when = chrono::DateTime::from_timestamp_millis(r.created_at)
-                    .map(|dt| dt.to_rfc3339())
+                let when = kronloop_core::memory::localtime::rfc3339_local(r.created_at)
                     .unwrap_or_else(|| r.created_at.to_string());
                 println!("{}  {:<10}  {}", when, r.actor, r.id);
             }

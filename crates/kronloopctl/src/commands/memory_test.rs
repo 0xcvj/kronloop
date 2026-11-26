@@ -418,7 +418,7 @@ async fn draft_in(
     if blocks == 0 {
         anyhow::bail!("the draft run wrote no question blocks; nothing was written");
     }
-    let day = chrono::Utc::now().format("%Y-%m-%d");
+    let day = memory_ops::local_today();
     let path = memory_ops::free_name(drafts, &format!("{}-{day}", bot.slug));
     std::fs::write(&path, text)?;
     Ok((path, blocks))

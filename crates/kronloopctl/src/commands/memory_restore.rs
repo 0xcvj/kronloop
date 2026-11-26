@@ -5,10 +5,17 @@ use crate::exit::UsageError;
 use crate::memory_ops;
 use crate::runtime::Runtime;
 
+/// For `--json`: the instant in UTC, milliseconds (unchanged for machines).
 pub fn rfc3339_ms(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms)
         .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
         .unwrap_or_else(|| ms.to_string())
+}
+
+/// For people: device time with its offset, milliseconds, so the undo line
+/// can be pasted back as `--at` exactly.
+fn local_ms(ms: i64) -> String {
+    kronloop_core::memory::localtime::rfc3339_local_ms(ms).unwrap_or_else(|| ms.to_string())
 }
 
 pub async fn run(rt: &Runtime, args: MemRestore, json: bool) -> anyhow::Result<()> {
@@ -33,7 +40,7 @@ pub async fn run(rt: &Runtime, args: MemRestore, json: bool) -> anyhow::Result<(
     println!(
         "restored {} to {}: {} file(s) written back, {} archived, {} revision(s)",
         bot.slug,
-        rfc3339_ms(report.at),
+        local_ms(report.at),
         report.restored.len(),
         report.archived.len(),
         report.revisions.len()
@@ -54,7 +61,7 @@ pub async fn run(rt: &Runtime, args: MemRestore, json: bool) -> anyhow::Result<(
         Some(undo) => println!(
             "undo: kronloopctl memory restore --bot {} --at {}",
             bot.slug,
-            rfc3339_ms(undo)
+            local_ms(undo)
         ),
         None => println!("nothing changed"),
     }
