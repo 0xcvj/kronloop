@@ -1,6 +1,6 @@
-# Kronbot memory — handoff after M2 (all tasks merged, gate by hand open)
+# Kronbot memory — handoff after M2 (all tasks merged, full suite green, hand checks open)
 
-Written 2026-11-20 at the end of the M1 build session. Updated 2026-11-22 after the first M2 task. Updated 2026-11-24 after M2 wave 2.2 (Tasks 18–20 merged); the session stopped there on Jace's instruction. Updated 2026-11-24 in a second session after M2 waves 2.3–2.5: Tasks 21–24 are merged, so every M2 task is built. **Start reading at "Where the next session starts (after M2)" near the end.**
+Written 2026-11-20 at the end of the M1 build session. Updated 2026-11-22 after the first M2 task. Updated 2026-11-24 after M2 wave 2.2 (Tasks 18–20 merged); the session stopped there on Jace's instruction. Updated 2026-11-24 in a second session after M2 waves 2.3–2.5: Tasks 21–24 are merged, so every M2 task is built. Updated 2026-11-27: the full suite ran on the M2 code, and the memory code moved from UTC days to device time (Jace's decision). **Start reading at "Where the next session starts (after M2)" near the end.**
 
 ## Rules that hold in every session (read first)
 
@@ -10,7 +10,8 @@ Written 2026-11-20 at the end of the M1 build session. Updated 2026-11-22 after 
 - **Never `git stash`.** Commit to the lane branch instead.
 - **No model call in any test.** The one real-CLI check is Jace's.
 - **Who does what:** the main session (Fable) plans, briefs, reviews and merges locally. Code is written by `opus-implementer` agents at medium effort, one fresh agent per task, in a lane worktree. The agent stops and asks instead of deviating.
-- **Quick tests only, absolutely no long tests (Jace, 2026-11-24).** Every new test finishes in about 2 seconds (the three simulation tests in about 3), with no real waits: the fake clock and the debug-only overrides. Agents run tests by filter, never a whole crate or the workspace. **Do not run `cargo test --workspace` unless Jace asks for it:** a run by the coordinator was blocked on 2026-11-24 as not wanted.
+- **Device time (Jace, 2026-11-27: "app has to be device time not hardcoded").** Wherever the app turns an instant into a calendar day, a month or a time shown to a person, it uses the local zone of the device, read at that moment. Never UTC days, never a fixed zone. In the memory code every such conversion goes through `crates/kronloop-core/src/memory/localtime.rs`; new code uses that helper and does not call `date_naive()` or format `%Y-%m-%d` on a UTC time itself. Stored instants (epoch ms, RFC 3339 in frontmatter, audit `ts`) and lengths of time in milliseconds stay as they are.
+- **Quick tests only, absolutely no long tests (Jace, 2026-11-24).** Every new test finishes in about 2 seconds (the three simulation tests in about 3), with no real waits: the fake clock and the debug-only overrides. Agents run tests by filter, never a whole crate or the workspace. **Do not run `cargo test --workspace` unless Jace asks for it:** a run by the coordinator was blocked on 2026-11-24 as not wanted. On 2026-11-27 Jace asked for the full run for the M2 gate; it was run twice that night (before and after the device-time merge). That go does not carry over to a later session.
 - **Reviews are quick and done by the coordinator (Jace, 2026-11-24):** read the diff for at most five minutes, rerun format, lint and the lane's own quick tests. No reviewer agents.
 - Plain jobs and layout 1 bots are frozen: `plain_job_args_unchanged_golden`, `kronbot_inherits_model_and_tools_job_wins`, `memory_contract_exact_text` stay green with assertions untouched.
 
@@ -18,9 +19,13 @@ Written 2026-11-20 at the end of the M1 build session. Updated 2026-11-22 after 
 
 - **Branch:** local `feat/kronbot-memory` in `~/dev/relay-kronbot`. M1 ended at `64c8afc`.
 - **M0:** done last session. **M1:** every task (6–16) is built, reviewed and merged, plus the Task 11 fixture prep, the keyring block and the gate's read-path test.
-- **M2:** every task (17–24) is built, reviewed and merged. Tip `9113965` plus this handoff commit. The plan's M2 gate is **not** passed: the full suite was not run on the final code and Jace's hand checks are open (see "Where the next session starts").
+- **M2:** every task (17–24) is built, reviewed and merged, plus the device-time change of 2026-11-27. Tip `9e2c27b` plus this handoff commit. The plan's M2 gate is **not** passed: the Appendix C walk-through and Jace's hand checks are open (see "Where the next session starts").
+- **Full suite, 2026-11-27, run by the coordinator on Jace's go** (`cargo test --workspace --offline --no-fail-fast`, about 5 minutes):
+  - On `a0e32ec` (the M2 code as handed over), started 00:13 CET: **773 passed, 2 failed.** `crates/kronloop-run/tests/integration.rs` 39 of 39 and `read_path_bound` passed, so Task 21's change to the runner dispatch did not break plain jobs. The two failures were `three_failed_nights_mechanical_mode_health_error_one_notifier_event_a_day` and `usage_limit_exit_is_deferred_not_failure` in `crates/kronloop-run/tests/sleep.rs`; see "Known confusions" for the cause.
+  - On `9e2c27b` (after the device-time merge), started 00:41 CET: **783 passed, 0 failed** (the 775 from before, 6 helper tests, 2 new sleep tests). Also rerun on the lane tip before the merge: `cargo fmt --all -- --check` clean, `cargo clippy --workspace --all-targets --offline -- -D warnings` clean, `./scripts/check-no-unknown-context.sh` OK, and `--test sleep` 26 of 26 under each of `TZ=UTC`, `Europe/Amsterdam`, `America/Los_Angeles`, `Asia/Kathmandu`.
+  - **Not rerun on 2026-11-27:** `pnpm typecheck` and `pnpm test` (no TypeScript file changed; last run 2026-11-24, 126 passed).
 - **Checks rerun by the coordinator on the final code (2026-11-24, tips `aa9bcd3` and `9113965`):** `cargo fmt --all -- --check` clean · `cargo clippy --workspace --all-targets --offline -- -D warnings` clean · `./scripts/check-no-unknown-context.sh` OK · `pnpm typecheck` clean · `pnpm test -- --run` 126 passed in 25 files · the three golden tests pass by name · these Rust groups by filter, all passing: core `memory::sleep` 75, `memory::test` 57, `memory::health` 9, `memory::upgrade` 10, `memory::settings` 6, `kronbot::invocation` 29; runner `--test sleep` 24, `--test memory_layout2` 14, `--test long_run` 3; scheduler `detached` 3; `kronloopctl --test memory_sleep_cli` 17 (three runs in a row), `--test memory_cli` 23; desktop `commands::memory` 24 · `rg "\.local/share/kronloop" crates/*/tests src-tauri` is empty · no `kronloop-sleep` or `kronloop-due-check` unit file exists under `~/.config/systemd/user`.
-- **The full workspace suite was last run on `7d9f338`, before Task 21** (710 passed, 0 failed). It was **not** run on the M2 code. Not covered by the groups above: the older runner tests for plain jobs and the bot lock (`crates/kronloop-run/tests/integration.rs`, with 3-second waits), `crates/kronloop-core/tests/read_path_bound.rs` (about 25 s), and the core modules M2 did not touch directly. Task 21 changed `kronloop-run`'s `main.rs` dispatch, which every job goes through; the plain-job integration tests are the first thing to run if Jace allows one longer run.
+- **State on 2026-11-24, superseded by the bullet above:** the full workspace suite was last run on `7d9f338`, before Task 21 (710 passed, 0 failed), and not on the M2 code. Not covered by the groups above: the older runner tests for plain jobs and the bot lock (`crates/kronloop-run/tests/integration.rs`, with 3-second waits), `crates/kronloop-core/tests/read_path_bound.rs` (about 25 s), and the core modules M2 did not touch directly. Task 21 changed `kronloop-run`'s `main.rs` dispatch, which every job goes through; the plain-job integration tests are the first thing to run if Jace allows one longer run.
 - **Not verified by anyone:** the app has not been built or opened on the M2 code. The Sleep and Test parts were never rendered in the running app (type check and jsdom tests only). No sleep, due-check, priming check or test has run outside tests. No agent CLI was called by any of it, so every flag and text listed under "Unverified against a real CLI" below is an assumption. Nothing was tried on macOS or Windows. Which of the six M1 hand checks Jace did on 2026-11-22 is not recorded; the real-CLI check is open.
 - **Gate commands at the end of M1 (2026-11-20):** `cargo fmt --check` clean · `cargo clippy --workspace --all-targets --offline -- -D warnings` clean · `./scripts/check-no-unknown-context.sh` OK · `cargo test --workspace --offline` 596 passed, 0 failed · `pnpm typecheck` clean · `pnpm test -- --run` 87 passed in 22 files · the three golden tests pass by name.
 - **Desktop check (2026-11-22):** the isolated preview opened on the M1 tip and its database migrated from schema 9 to 11. Jace approved starting M2. The live CLI check is unverified.
@@ -58,6 +63,7 @@ Written 2026-11-20 at the end of the M1 build session. Updated 2026-11-22 after 
 | Task 22 — `kronloopctl memory sleep` / `memory test`, Tauri commands, scheduled upgrade and downgrade, due-check at desktop start, `--mechanical-only` | `3aad156` |
 | Task 23 — Sleep and Test parts, health dot on cards, failing-questions read, `dialog:allow-open` | `aa9bcd3` |
 | Task 22 follow-up — CLI sleep tests run the sleep in-process | `9113965` |
+| Device time (2026-11-27, lane `km/device-time`, 5 commits) — helper `memory/localtime.rs`; local days and months in digests, sleep, commit, restore, upgrade, proposals, index, loader; usage-limit deferral until the next local midnight; health alert once per local day; `kronloopctl` text output in local time; sleep tests independent of hour and zone | `9e2c27b` |
 
 ## Open for Jace: the M1 hand checks (about 20 minutes, preview data only)
 
@@ -143,6 +149,23 @@ Calls the agents made, accepted in review, for Jace to confirm:
 37. **Editing a question without changing its wording is refused** (the id is a hash of the text); an edit is "retire the old, store the new".
 38. **UI:** a question that needs your confirm shows what changed in its source but not the suggested new answer (the backend does not store it); the detail panel of a held sleep may show no diffs (nothing went live), the held card lists the files it would change; scores are shown as 0–100 with one decimal; the "Failing now" list is ordered by category name.
 
+### Added 2026-11-27 (device time): decided by Jace, and calls for him to confirm
+
+**Decided:** days are device days (see the rules). This closes the M1 unsure item "days in digests are UTC days" in `KM-COORDINATOR-NOTES.md`.
+
+Coordinator calls in the brief:
+
+39. **`--json` output and everything returned to the desktop stay UTC instants** (`memory_restore` `rfc3339_ms`, Tauri `ms_rfc3339`): they are read by machines, and the UI already formats them with `toLocaleString()`. Only text printed for a person changed.
+40. **Not changed:** scheduler unit name stamps (`due.rs` `stamp`, `main.rs`), `cron.rs` and the collision check's `fires` (it evaluates cron lines in UTC for both jobs), log line timestamps in `log_writer.rs`.
+41. **The reset time in the CLI's usage-limit message is still ignored.** A deferral waits for the next local midnight whatever the message says.
+42. **No migration for existing digest files.** A bot that already has day digests named by UTC day (only the preview bot) keeps those names; new days are local days.
+
+Calls the agent made, accepted in review:
+
+43. **A day with no valid local midnight starts at its first valid minute; an ambiguous midnight takes the earlier instant.** If there is no next midnight at all (out of chrono's range), `next_day` falls back to `now + 24 h`.
+44. **`kronloopctl kronbot show` prints whole seconds with the local offset** (it printed fractions of a second in UTC before). `memory restore` text prints local time with milliseconds, so the undo line can be pasted back as `--at` exactly.
+45. **Unit tests inside `kronloop-core` take their zone from a thread-local that starts at UTC,** not from the environment variable, so tests running in parallel never change the process environment. Integration tests and other crates use `KRONLOOP_FAKE_TZ_OFFSET_MIN`.
+
 ### Added 2026-11-24: security review findings on the lane commits (all fixed, each with a test)
 
 | Where | Finding | Fix |
@@ -173,6 +196,11 @@ Not checked: whether an owner-rank fact line can exist without an id. The owner-
 - **A put-back that keeps failing has no retry cap**; a repeat is a `restore_failed` strike and health shows an open manifest older than a day.
 - **`SystemRun.run_id` is still not written to `audit_log.run_id`** (routed since M0).
 - **Windows:** clean-env mode, the memory guards and the new runner paths have never been compiled or run there.
+- **Added 2026-11-27:**
+  - **The run heatmap still counts UTC days,** in the shipped app as well: `crates/kronloop-core/src/db.rs:632` (`strftime` on `unixepoch`, UTC) and `src/components/Heatmap.tsx` (`toISOString().slice(0, 10)`). It is outside the memory code and was left out of the device-time lane. Under Jace's device-time rule it is wrong; a small lane, waiting for his go.
+  - **Clock-change days (23 and 25 hours) are not covered by any test.** The helper's code for them is only reachable through `chrono::Local` on a real zone; every test uses a fixed offset. No tz database is available offline (`chrono-tz` is not a dependency).
+  - **Nobody watched the two new device-time tests fail on the old code;** the agent reasoned it (UTC days give a 90-minute retry instead of 30, and one day key for both alerts).
+  - **`log_writer.rs` log lines are stamped in UTC.**
 - **Added 2026-11-24, second session:**
   - **Not built:** `memory test run --layer 2` (no runner mode; the CLI refuses it with a reason); a desktop command to run the test or a sleep dry run (CLI only, so the UI offers neither); a one-click "confirm changed answer"; a real notifier channel (only `none`, plus the debug-only `test-file`).
   - **No success test for applying a held sleep** on the CLI or the desktop: only the stale → `superseded` path and the "not held" refusal are tested there (core tests cover the apply itself).
@@ -214,6 +242,13 @@ Not checked: whether an owner-rank fact line can exist without an id. The owner-
 - **The "cannot find module" TypeScript notices during a UI lane** are its tests written before the components.
 - **Security-review notices arrive in the coordinator's conversation, about an agent's commit.** The agent does not see them; they must be routed.
 - **`KM-M1-ISSUES-FOR-REVIEW.md` was saved word for word on Jace's request** and has one stale line ("an agent is writing it now" about the read-path gate test, which is merged as `76f5bc2`).
+- **Added 2026-11-27:**
+  - **Two sleep tests failed in the hour before midnight UTC (00:00 to 01:00 CET in winter), and only then.** `H::with_memory` took `chrono::Utc::now()` as `base`, the tests checked something at `base + HOUR`, and the product counted UTC days, so that hour fell on the next day. Seen at 23:13 and 23:17 UTC on `a0e32ec`; the same file had passed 24 of 24 on 2026-11-24 around 03:00 UTC. Since `02862ae` `base` is noon UTC of today's date with the zone fixed at UTC. It is today's date and not a fixed instant because `cleanup_old_scratch` compares folder times against the real clock and run rows are stamped with it. The full suite passed on the fixed code at 23:41 UTC, inside the hour that broke before.
+  - **Zone override for tests:** `KRONLOOP_FAKE_TZ_OFFSET_MIN` (whole minutes east of UTC, constant `localtime::FAKE_TZ_ENV`), debug builds only, read in `localtime::fake_offset()`. Set by `sleep.rs` `H::with_memory` (0), `tests/support/sim.rs` `set_now` (0) and `read_path_bound.rs` (0). A new integration test that asserts on a date must set it, or it depends on the machine's zone.
+  - **Because the core unit tests are pinned to UTC by a thread-local, running them under different `TZ` values proves nothing;** only the runner's `--test sleep` runs go through the real override.
+  - **"Not hardcoded" (Jace) meant the zone, not the tests' start time.** A fixed time of day as the start of a test is fine; a fixed zone or UTC days in the product is not.
+  - **A background `cargo` command fails at once with "command not found"** when the `PATH` export is missing; the wrapper then still reports exit 0. Read the log's `exit` line.
+  - **Test totals:** 775 on `a0e32ec`, 783 on `9e2c27b`, summed over every `test result:` line of `--no-fail-fast`.
 - **Added 2026-11-24, second session:**
   - **The full workspace suite is off limits** unless Jace asks (see the rules). Verify with format, lint and the filtered groups listed under "Where things stand".
   - **`kronloopctl` always talks to the real scheduler** (`default_driver()` → `SystemdDriver` with the real command runner); there is no fake-scheduler hook in the product. The CLI tests are safe only because `crates/kronloopctl/tests/support/mod.rs` puts fake `systemctl` and `systemd-run` scripts alone on `PATH` and points `HOME` and `XDG_CONFIG_HOME` at a temp folder. Any new CLI test must go through that helper, or it installs real units.
@@ -239,6 +274,7 @@ Not checked: whether an owner-rank fact line can exist without an id. The owner-
 - **Worktrees:** `~/dev/relay-km-a`, `-b`, `-c` are three build slots with warm `target/` dirs (12–18 GB each). `-c` has a real `node_modules` (`pnpm install --frozen-lockfile`; never a symlink). Per task: `git checkout -b km/t<N> feat/kronbot-memory` in a free slot. Sidecar binaries are already in each slot's `src-tauri/binaries/`.
 - **Brief:** self-contained; names the worktree and branch, the plan task (authoritative), the spec sections, the merged code to read, the decisions already made, the files the agent may touch, the checks, a time box, and the report format. It overrides the plan's "do not commit" rule: agents commit early on the lane branch.
 - **In every brief:** `export PATH="$HOME/.cargo/bin:$PATH"`; run cargo and pnpm **in the foreground only**; the three flaky tests above.
+- **2026-11-27:** one lane, `km/device-time` in slot `relay-km-a`, one `opus-implementer` agent at medium effort, 45-minute time box, done in about 15. It reported once and nothing stalled. Review: diff read, format, lint and `--test sleep` in four zones rerun on the lane, merged `--no-ff`, then the full suite on the merged tip.
 - **Stall pattern:** sending a message to a running agent moves its current command to the background, and the agent may then wait for a notice that never comes. On any "waiting on its own background work" notification, check the worktree (`git log`, `ps` for cargo); if nothing is running, tell the agent to rerun in the foreground.
 - **An interrupt on the owner's side stops running agents and they cannot be resumed.** Commit their uncommitted work as a WIP commit on the lane branch and start a fresh agent from it.
 - **Review:** read the diff, rerun the checks myself (under five minutes), send fixes back to the same agent, then `git merge --no-ff` into `feat/kronbot-memory` from `~/dev/relay-kronbot`. When two lanes both add `pub mod` lines to `memory/mod.rs`, merge the integration branch into the lane first, resolve there, rerun the checks, then merge.
@@ -270,6 +306,8 @@ Plan: `docs/superpowers/plans/2026-11-19-kronbot-memory-m0-m2.md`, "Phase M2: Sl
 | 2.5 | T23 — complete: Sleep and Test parts in the UI → **M2 gate: open** → stop and evaluate |
 
 ### Where the next session starts (after M2) (added 2026-11-24, second session)
+
+**Updated 2026-11-27: item 1 below is done** (full suite green on `9e2c27b`: 783 passed, 0 failed). Items 2 to 5 are open as written. New for Jace: calls 39–45 and the run heatmap's UTC days (known gaps).
 
 **No task is left to build in M2. Do not start M3.** The plan says to stop after M2 and evaluate (plan section "Stop after M2 and evaluate": one pilot bot on the real machine, 14 nights, then decide). What is open, in order:
 
