@@ -626,20 +626,51 @@ impl Repo {
         Ok(rows)
     }
 
+    /// Runs per local day of the device (owner rule 2026-11-27: the app works
+    /// on device time), newest day first, over the last `days` whole local
+    /// days including today.
     pub async fn heatmap(&self, days: i64) -> CoreResult<Vec<HeatmapDay>> {
-        let since = chrono::Utc::now().timestamp_millis() - days * 86_400_000;
-        let rows: Vec<HeatmapDay> = sqlx::query_as::<_, HeatmapDay>(
-            "SELECT strftime('%Y-%m-%d', started_at/1000, 'unixepoch') AS day, \
-             COUNT(*) AS total, \
-             SUM(CASE WHEN exit_code != 0 THEN 1 ELSE 0 END) AS failures \
-             FROM runs WHERE started_at >= ?1 \
-             AND disposition NOT IN ('deferred_bot_busy', 'deferred_host_busy', 'deferred_secrets_locked') \
-             GROUP BY day ORDER BY day DESC",
+        self.heatmap_at(days, chrono::Utc::now().timestamp_millis())
+            .await
+    }
+
+    async fn heatmap_at(&self, days: i64, now_ms: i64) -> CoreResult<Vec<HeatmapDay>> {
+        use crate::memory::localtime;
+        let Some(today) = localtime::day_of(now_ms) else {
+            return Ok(Vec::new());
+        };
+        let first = today
+            .checked_sub_days(chrono::Days::new(days.max(1) as u64 - 1))
+            .unwrap_or(today);
+        let since = localtime::day_start_ms(first);
+        let rows: Vec<(i64, Option<i64>)> = sqlx::query_as(
+            "SELECT started_at, exit_code FROM runs WHERE started_at >= ?1 \
+             AND disposition NOT IN ('deferred_bot_busy', 'deferred_host_busy', 'deferred_secrets_locked')",
         )
         .bind(since)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows)
+        let mut by_day: std::collections::BTreeMap<chrono::NaiveDate, (i64, i64)> =
+            std::collections::BTreeMap::new();
+        for (started_at, exit_code) in rows {
+            let Some(day) = localtime::day_of(started_at) else {
+                continue;
+            };
+            let e = by_day.entry(day).or_insert((0, 0));
+            e.0 += 1;
+            if exit_code.is_some_and(|c| c != 0) {
+                e.1 += 1;
+            }
+        }
+        Ok(by_day
+            .into_iter()
+            .rev()
+            .map(|(day, (total, failures))| HeatmapDay {
+                day: day.format("%Y-%m-%d").to_string(),
+                total,
+                failures,
+            })
+            .collect())
     }
 
     /// Runs that started but never recorded completion (`ended_at IS NULL`),
@@ -830,6 +861,58 @@ mod tests {
         let failures: i64 = days.iter().map(|d| d.failures).sum();
         assert_eq!(total, 1, "a deferred run is not counted as an executed run");
         assert_eq!(failures, 0);
+    }
+
+    #[tokio::test]
+    async fn heatmap_counts_local_days_of_the_device() {
+        use crate::memory::localtime::set_test_offset_min;
+        let repo = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(&tmp);
+        let job = make_job(&repo, &dirs, "heat-tz").await;
+        let at = |s: &str| {
+            chrono::DateTime::parse_from_rfc3339(s)
+                .unwrap()
+                .timestamp_millis()
+        };
+        // 23:30 UTC is 00:30 the next day in +01:00; 22:30 UTC is 23:30 the same day.
+        for (started, code) in [("2026-11-26T23:30:00Z", 1), ("2026-11-26T22:30:00Z", 0)] {
+            let run = repo
+                .start_run(&dirs, &job.id, Trigger::Scheduled)
+                .await
+                .unwrap();
+            repo.finish_run(&run.id, code, 10, false, None, None)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE runs SET started_at = ?1 WHERE id = ?2")
+                .bind(at(started))
+                .bind(&run.id)
+                .execute(&repo.pool)
+                .await
+                .unwrap();
+        }
+
+        set_test_offset_min(Some(60));
+        let days = repo
+            .heatmap_at(90, at("2026-11-27T12:00:00Z"))
+            .await
+            .unwrap();
+        set_test_offset_min(Some(0));
+        assert_eq!(
+            days,
+            vec![
+                HeatmapDay {
+                    day: "2026-11-27".into(),
+                    total: 1,
+                    failures: 1
+                },
+                HeatmapDay {
+                    day: "2026-11-26".into(),
+                    total: 1,
+                    failures: 0
+                },
+            ]
+        );
     }
 
     #[tokio::test]
