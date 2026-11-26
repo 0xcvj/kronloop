@@ -40,8 +40,11 @@ pub const DAY_DIGEST_DAYS: i64 = 30;
 /// Spec §7.2 step 5: week digests older than this many weeks are archived.
 pub const WEEK_DIGEST_WEEKS: i64 = 12;
 
+/// Sets the fake clock, and the device zone to UTC so the dates below
+/// (`date_of`, `midnight`) are the days the product counts.
 pub fn set_now(ms: i64) {
     std::env::set_var("KRONLOOP_FAKE_NOW_MS", ms.to_string());
+    std::env::set_var(kronloop_core::memory::localtime::FAKE_TZ_ENV, "0");
 }
 
 pub fn date_of(ms: i64) -> NaiveDate {

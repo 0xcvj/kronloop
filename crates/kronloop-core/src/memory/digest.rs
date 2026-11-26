@@ -19,10 +19,10 @@ use super::Trust;
 use crate::db::Repo;
 use crate::kronbot::memory::{read_optional, safe_write};
 use crate::kronbot::Kronbot;
+use crate::memory::localtime;
 use crate::paths::Dirs;
 use crate::run::Disposition;
 use crate::{CoreError, CoreResult};
-use crate::memory::localtime;
 use chrono::{Datelike, NaiveDate};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -41,7 +41,6 @@ pub const DAY_DIGEST_KEEP_DAYS: i64 = 30;
 /// Week digests of weeks that ended more than this many weeks ago move to
 /// the archive (spec §7.2 step 5).
 pub const WEEK_DIGEST_KEEP_WEEKS: i64 = 12;
-
 
 /// Longest job name shown in a digest line.
 const JOB_NAME_CHARS: usize = 40;

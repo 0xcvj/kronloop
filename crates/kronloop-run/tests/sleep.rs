@@ -1061,15 +1061,21 @@ async fn health_alert_once_per_local_day_not_utc_day() {
     let early = local_plus_one(&h, 4, 0, 30);
     assert_eq!(early - late, HOUR);
     assert_eq!(
-        chrono::DateTime::from_timestamp_millis(late).unwrap().date_naive(),
-        chrono::DateTime::from_timestamp_millis(early).unwrap().date_naive(),
+        chrono::DateTime::from_timestamp_millis(late)
+            .unwrap()
+            .date_naive(),
+        chrono::DateTime::from_timestamp_millis(early)
+            .unwrap()
+            .date_naive(),
         "the same UTC day"
     );
     assert!(notify_health(&h.repo, &h.dirs, &h.bot, late).await.unwrap());
     assert!(!notify_health(&h.repo, &h.dirs, &h.bot, late + 60_000)
         .await
         .unwrap());
-    assert!(notify_health(&h.repo, &h.dirs, &h.bot, early).await.unwrap());
+    assert!(notify_health(&h.repo, &h.dirs, &h.bot, early)
+        .await
+        .unwrap());
     assert_eq!(events(), 3);
 }
 

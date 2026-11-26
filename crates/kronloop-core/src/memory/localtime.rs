@@ -29,11 +29,15 @@ fn fake_offset() -> Option<FixedOffset> {
     {
         // Unit tests in this crate run in UTC unless a test picks another
         // offset for its own thread; the process environment is never touched.
-        return TEST_OFFSET_MIN.with(|m| m.get()).and_then(offset_of_minutes);
+        return TEST_OFFSET_MIN
+            .with(|m| m.get())
+            .and_then(offset_of_minutes);
     }
     #[cfg(all(debug_assertions, not(test)))]
     {
-        return std::env::var(FAKE_TZ_ENV).ok().and_then(|v| parse_offset(&v));
+        return std::env::var(FAKE_TZ_ENV)
+            .ok()
+            .and_then(|v| parse_offset(&v));
     }
     #[allow(unreachable_code)]
     None
@@ -213,11 +217,7 @@ mod tests {
             );
             assert_eq!(next_midnight_in(&z, m - 1), Some(m), "{min}");
             assert_eq!(next_midnight_in(&z, m), Some(m + 86_400_000), "{min}");
-            assert_eq!(
-                month_of_in(&z, m - 1).as_deref(),
-                Some("2026-11"),
-                "{min}"
-            );
+            assert_eq!(month_of_in(&z, m - 1).as_deref(), Some("2026-11"), "{min}");
         }
     }
 
