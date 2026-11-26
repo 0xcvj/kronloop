@@ -4,7 +4,7 @@ Written 2026-11-20 at the end of the M1 build session. Updated 2026-11-22 after 
 
 ## Rules that hold in every session (read first)
 
-- **Never push, never merge to `main`** without Jace's go. All of this is local.
+- **Never push, never merge to `main`** without Jace's go. On 2026-11-27 Jace had `feat/kronbot-memory` pushed to origin as a backup (asked "merge push", then chose "push branch only"); `main` stays on v0.7.1 (`8cd7565`) until his hand checks. A later push needs his word again.
 - **Never run `pnpm tauri dev` against real data.** The only way to look at the app is `~/.cache/kronbot-preview/run-preview.sh` (its own data and config dirs), and only Jace or the coordinator starts it. Never start it without Jace's OK.
 - **Never touch `~/.local/share/kronloop/`** and never run a real scheduler install (`systemctl --user`, `crontab`) from tests or agents.
 - **Never `git stash`.** Commit to the lane branch instead.
@@ -19,11 +19,11 @@ Written 2026-11-20 at the end of the M1 build session. Updated 2026-11-22 after 
 
 - **Branch:** local `feat/kronbot-memory` in `~/dev/relay-kronbot`. M1 ended at `64c8afc`.
 - **M0:** done last session. **M1:** every task (6–16) is built, reviewed and merged, plus the Task 11 fixture prep, the keyring block and the gate's read-path test.
-- **M2:** every task (17–24) is built, reviewed and merged, plus the device-time change of 2026-11-27. Tip `9e2c27b` plus this handoff commit. The plan's M2 gate is **not** passed: the Appendix C walk-through and Jace's hand checks are open (see "Where the next session starts").
+- **M2:** every task (17–24) is built, reviewed and merged, plus the device-time change of 2026-11-27. Tip: the heatmap merge `7458108` plus this handoff commit, pushed to `origin/feat/kronbot-memory` on 2026-11-27. The plan's M2 gate is **not** passed: the Appendix C walk-through and Jace's hand checks are open (see "Where the next session starts").
 - **Full suite, 2026-11-27, run by the coordinator on Jace's go** (`cargo test --workspace --offline --no-fail-fast`, about 5 minutes):
   - On `a0e32ec` (the M2 code as handed over), started 00:13 CET: **773 passed, 2 failed.** `crates/kronloop-run/tests/integration.rs` 39 of 39 and `read_path_bound` passed, so Task 21's change to the runner dispatch did not break plain jobs. The two failures were `three_failed_nights_mechanical_mode_health_error_one_notifier_event_a_day` and `usage_limit_exit_is_deferred_not_failure` in `crates/kronloop-run/tests/sleep.rs`; see "Known confusions" for the cause.
   - On `9e2c27b` (after the device-time merge), started 00:41 CET: **783 passed, 0 failed** (the 775 from before, 6 helper tests, 2 new sleep tests). Also rerun on the lane tip before the merge: `cargo fmt --all -- --check` clean, `cargo clippy --workspace --all-targets --offline -- -D warnings` clean, `./scripts/check-no-unknown-context.sh` OK, and `--test sleep` 26 of 26 under each of `TZ=UTC`, `Europe/Amsterdam`, `America/Los_Angeles`, `Asia/Kathmandu`.
-  - **Not rerun on 2026-11-27:** `pnpm typecheck` and `pnpm test` (no TypeScript file changed; last run 2026-11-24, 126 passed).
+  - **After the heatmap merge (`7458108`), rerun on the lane tip:** format and lint clean, `cargo test -p kronloop-core --offline --lib heatmap` 2 passed, `pnpm typecheck` clean, `pnpm test -- --run` 127 passed in 26 files. **The full Rust suite was not run again after the heatmap merge** (it changes one query in `db.rs` and one line in `Heatmap.tsx`).
 - **Checks rerun by the coordinator on the final code (2026-11-24, tips `aa9bcd3` and `9113965`):** `cargo fmt --all -- --check` clean · `cargo clippy --workspace --all-targets --offline -- -D warnings` clean · `./scripts/check-no-unknown-context.sh` OK · `pnpm typecheck` clean · `pnpm test -- --run` 126 passed in 25 files · the three golden tests pass by name · these Rust groups by filter, all passing: core `memory::sleep` 75, `memory::test` 57, `memory::health` 9, `memory::upgrade` 10, `memory::settings` 6, `kronbot::invocation` 29; runner `--test sleep` 24, `--test memory_layout2` 14, `--test long_run` 3; scheduler `detached` 3; `kronloopctl --test memory_sleep_cli` 17 (three runs in a row), `--test memory_cli` 23; desktop `commands::memory` 24 · `rg "\.local/share/kronloop" crates/*/tests src-tauri` is empty · no `kronloop-sleep` or `kronloop-due-check` unit file exists under `~/.config/systemd/user`.
 - **State on 2026-11-24, superseded by the bullet above:** the full workspace suite was last run on `7d9f338`, before Task 21 (710 passed, 0 failed), and not on the M2 code. Not covered by the groups above: the older runner tests for plain jobs and the bot lock (`crates/kronloop-run/tests/integration.rs`, with 3-second waits), `crates/kronloop-core/tests/read_path_bound.rs` (about 25 s), and the core modules M2 did not touch directly. Task 21 changed `kronloop-run`'s `main.rs` dispatch, which every job goes through; the plain-job integration tests are the first thing to run if Jace allows one longer run.
 - **Not verified by anyone:** the app has not been built or opened on the M2 code. The Sleep and Test parts were never rendered in the running app (type check and jsdom tests only). No sleep, due-check, priming check or test has run outside tests. No agent CLI was called by any of it, so every flag and text listed under "Unverified against a real CLI" below is an assumption. Nothing was tried on macOS or Windows. Which of the six M1 hand checks Jace did on 2026-11-22 is not recorded; the real-CLI check is open.
@@ -64,6 +64,7 @@ Written 2026-11-20 at the end of the M1 build session. Updated 2026-11-22 after 
 | Task 23 — Sleep and Test parts, health dot on cards, failing-questions read, `dialog:allow-open` | `aa9bcd3` |
 | Task 22 follow-up — CLI sleep tests run the sleep in-process | `9113965` |
 | Device time (2026-11-27, lane `km/device-time`, 5 commits) — helper `memory/localtime.rs`; local days and months in digests, sleep, commit, restore, upgrade, proposals, index, loader; usage-limit deferral until the next local midnight; health alert once per local day; `kronloopctl` text output in local time; sleep tests independent of hour and zone | `9e2c27b` |
+| Run heatmap in device time (2026-11-27, lane `km/heatmap-device-time`, 2 commits) — `Repo::heatmap` groups runs by local day through `localtime` over whole local days; History cells keyed by the local date (`localDayKey`) | `7458108` |
 
 ## Open for Jace: the M1 hand checks (about 20 minutes, preview data only)
 
@@ -197,7 +198,7 @@ Not checked: whether an owner-rank fact line can exist without an id. The owner-
 - **`SystemRun.run_id` is still not written to `audit_log.run_id`** (routed since M0).
 - **Windows:** clean-env mode, the memory guards and the new runner paths have never been compiled or run there.
 - **Added 2026-11-27:**
-  - **The run heatmap still counts UTC days,** in the shipped app as well: `crates/kronloop-core/src/db.rs:632` (`strftime` on `unixepoch`, UTC) and `src/components/Heatmap.tsx` (`toISOString().slice(0, 10)`). It is outside the memory code and was left out of the device-time lane. Under Jace's device-time rule it is wrong; a small lane, waiting for his go.
+  - **The run heatmap counted UTC days; fixed the same night on Jace's go** (`7458108`). The window is now whole local days (the old one was a rolling `days × 24 h`), and `days <= 0` gives today only. The released v0.7.1 still has the UTC heatmap. Not looked at in the running app.
   - **Clock-change days (23 and 25 hours) are not covered by any test.** The helper's code for them is only reachable through `chrono::Local` on a real zone; every test uses a fixed offset. No tz database is available offline (`chrono-tz` is not a dependency).
   - **Nobody watched the two new device-time tests fail on the old code;** the agent reasoned it (UTC days give a 90-minute retry instead of 30, and one day key for both alerts).
   - **`log_writer.rs` log lines are stamped in UTC.**
@@ -274,6 +275,7 @@ Not checked: whether an owner-rank fact line can exist without an id. The owner-
 - **Worktrees:** `~/dev/relay-km-a`, `-b`, `-c` are three build slots with warm `target/` dirs (12–18 GB each). `-c` has a real `node_modules` (`pnpm install --frozen-lockfile`; never a symlink). Per task: `git checkout -b km/t<N> feat/kronbot-memory` in a free slot. Sidecar binaries are already in each slot's `src-tauri/binaries/`.
 - **Brief:** self-contained; names the worktree and branch, the plan task (authoritative), the spec sections, the merged code to read, the decisions already made, the files the agent may touch, the checks, a time box, and the report format. It overrides the plan's "do not commit" rule: agents commit early on the lane branch.
 - **In every brief:** `export PATH="$HOME/.cargo/bin:$PATH"`; run cargo and pnpm **in the foreground only**; the three flaky tests above.
+- **2026-11-27, second lane:** `km/heatmap-device-time` in slot `relay-km-c` (the slot with a real `node_modules`), one `opus-implementer` agent at medium effort, 20-minute time box, done in under 3. Review: diff read, its five checks rerun, merged `--no-ff`.
 - **2026-11-27:** one lane, `km/device-time` in slot `relay-km-a`, one `opus-implementer` agent at medium effort, 45-minute time box, done in about 15. It reported once and nothing stalled. Review: diff read, format, lint and `--test sleep` in four zones rerun on the lane, merged `--no-ff`, then the full suite on the merged tip.
 - **Stall pattern:** sending a message to a running agent moves its current command to the background, and the agent may then wait for a notice that never comes. On any "waiting on its own background work" notification, check the worktree (`git log`, `ps` for cargo); if nothing is running, tell the agent to rerun in the foreground.
 - **An interrupt on the owner's side stops running agents and they cannot be resumed.** Commit their uncommitted work as a WIP commit on the lane branch and start a fresh agent from it.
@@ -307,7 +309,7 @@ Plan: `docs/superpowers/plans/2026-11-19-kronbot-memory-m0-m2.md`, "Phase M2: Sl
 
 ### Where the next session starts (after M2) (added 2026-11-24, second session)
 
-**Updated 2026-11-27: item 1 below is done** (full suite green on `9e2c27b`: 783 passed, 0 failed). Items 2 to 5 are open as written. New for Jace: calls 39–45 and the run heatmap's UTC days (known gaps).
+**Updated 2026-11-27: item 1 below is done** (full suite green on `9e2c27b`: 783 passed, 0 failed). Items 2 to 5 are open as written. New for Jace: calls 39–45, and a look at the History heatmap in the preview (it now counts local days). The branch is on origin; `main` is not touched.
 
 **No task is left to build in M2. Do not start M3.** The plan says to stop after M2 and evaluate (plan section "Stop after M2 and evaluate": one pilot bot on the real machine, 14 nights, then decide). What is open, in order:
 
