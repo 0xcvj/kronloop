@@ -265,6 +265,9 @@ export function useMemorySleepDiscard() {
 export function useMemorySetSleepTime(bot: string) {
   return useSleepMutation((time: string) => ipc.memorySetSleepTime(bot, time));
 }
+export function useMemorySleepInstall(bot: string) {
+  return useSleepMutation(() => ipc.memorySleepInstall(bot));
+}
 export function useMemoryTestSaveQuestion(bot: string) {
   return useSleepMutation((args: { question: TestQuestionInput; replace?: string | null }) =>
     ipc.memoryTestSaveQuestion(bot, args.question, args.replace));

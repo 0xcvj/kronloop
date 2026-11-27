@@ -8,7 +8,7 @@ import { MemoryDot } from "@/components/StatusBar";
 import { rowIn } from "@/lib/motion";
 import type { SleepRow, SleepState } from "@/lib/ipc";
 import {
-  useJobs, useMemoryHealth, useMemorySetSleepTime, useMemorySleep, useMemorySleepApply, useMemorySleepDiscard,
+  useJobs, useMemoryHealth, useMemorySetSleepTime, useMemorySleep, useMemorySleepApply, useMemorySleepDiscard, useMemorySleepInstall,
   useMemorySleepNow, useMemorySleepRevert, useMemorySleeps,
 } from "@/lib/queries";
 import type { HealthLevel, Kronbot } from "@/types/relay";
@@ -92,6 +92,7 @@ export function SleepPart({ bot }: { bot: Kronbot }) {
   const apply = useMemorySleepApply();
   const discard = useMemorySleepDiscard();
   const setSleepTime = useMemorySetSleepTime(bot.id);
+  const sleepInstall = useMemorySleepInstall(bot.id);
 
   // A started sleep is its own unit: refresh while one runs, or until the new row shows.
   const running = rows.some(row => row.state === "running");
@@ -137,6 +138,15 @@ export function SleepPart({ bot }: { bot: Kronbot }) {
         ? `Sleep time is now ${result.time}. The schedule was installed again.`
         : `Sleep time is now ${result.time}. This bot's sleep job is not installed, so nothing runs at that time yet.`;
     }, { failure: "Could not change the sleep time" });
+  }
+
+  function installSchedule() {
+    void action.run("install", async () => {
+      const result = await sleepInstall.mutateAsync(undefined);
+      return result.already_installed
+        ? "The sleep schedule was already installed. Nothing changed."
+        : `Sleep schedule installed. This bot now sleeps each night at ${result.time}.`;
+    }, { failure: "Could not install the sleep schedule" });
   }
 
   function revertSleep(row: SleepRow) {
@@ -189,7 +199,10 @@ export function SleepPart({ bot }: { bot: Kronbot }) {
           <Input id="sleep-time" type="time" className="w-32" value={time} onChange={event => setTime(event.target.value)} /></div>
         <Button variant="outline" disabled={busy || !time || time === stored} onClick={changeTime}>{spin("time")}Change time</Button>
       </div>
-      {!sleepJob && jobs.length > 0 && <p className="text-sm text-muted-foreground">This bot has no sleep job yet.</p>}
+      {mine?.sleep_schedule_missing && <div className="flex flex-wrap items-center gap-3">
+        <p className="text-sm">No sleep schedule: this bot never sleeps on its own until it is installed.</p>
+        <Button size="sm" variant="outline" disabled={busy} onClick={installSchedule}>{spin("install")}Install sleep schedule</Button>
+      </div>}
       <div className="flex flex-wrap gap-2">
         <Button disabled={busy} onClick={() => runNow(false)}>{spin("run")}Run now</Button>
         <Button variant="outline" disabled={busy} onClick={() => runNow(true)}>{spin("run-mechanical")}Run now without the model</Button>

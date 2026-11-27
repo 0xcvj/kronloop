@@ -9,7 +9,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 afterEach(() => { cleanup(); vi.restoreAllMocks(); invoke.mockReset(); });
 
 function health(over: Partial<BotMemoryHealth> = {}): BotMemoryHealth[] {
-  return [{ bot_id: "bot1", slug: "scout", level: "ok", lines: [], pending_notes: 0, over_limit_files: 0, review_items: 0, quarantined: false, legacy_block: true, ...over }];
+  return [{ bot_id: "bot1", slug: "scout", level: "ok", lines: [], pending_notes: 0, over_limit_files: 0, review_items: 0, quarantined: false, legacy_block: true, sleep_schedule_missing: false, ...over }];
 }
 function restoreResult(at: string, undo: string) {
   return { at, undo_at: undo, report: { at: 0, revisions: ["r1"], restored: ["facts/a.md", "skills/b.md"], archived: [], notes_after: [], undo_at: 0 } };
