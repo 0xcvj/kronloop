@@ -14,6 +14,20 @@ export type AuditEvent = {
   error: string | null;
 };
 
+/** Words for Kronbot actions; any other action shows its raw name. */
+const ACTION_LABELS: Record<string, string> = {
+  kronbot_create: "Kronbot created",
+  kronbot_update: "Kronbot settings changed",
+  kronbot_delete: "Kronbot deleted",
+  kronbot_identity_changed: "Kronbot identity changed",
+  kronbot_memory_set: "Kronbot memory replaced",
+  kronbot_memory_revert: "Kronbot memory restored",
+};
+
+export function actionLabel(action: string): string {
+  return ACTION_LABELS[action] ?? action;
+}
+
 export function AuditEventRow({ event }: { event: AuditEvent }) {
   const [expanded, setExpanded] = useState(false);
   const contextSummary =
@@ -46,7 +60,7 @@ export function AuditEventRow({ event }: { event: AuditEvent }) {
                 : "bg-amber-100 text-amber-800"
             }`}
           >
-            {event.action}
+            {actionLabel(event.action)}
           </span>
           <span className="font-mono">{event.key_name ?? "—"}</span>
           <span className="text-muted-foreground">{contextSummary}</span>

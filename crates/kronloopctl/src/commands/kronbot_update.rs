@@ -1,5 +1,6 @@
 use super::kronbot_settings::{clearable, list, memory_flag, read_text};
 use crate::{cli::KronbotUpdate, runtime::Runtime};
+use kronloop_core::audit::kronbot_events;
 use kronloop_core::kronbot::KronbotPatch;
 
 pub async fn run(rt: &Runtime, args: KronbotUpdate, json: bool) -> anyhow::Result<()> {
@@ -64,6 +65,7 @@ pub async fn run(rt: &Runtime, args: KronbotUpdate, json: bool) -> anyhow::Resul
         .repo
         .update_kronbot(&rt.dirs, &bot.id, patch, "cli")
         .await?;
+    kronbot_events::emit_kronbot_update(&*rt.audit_sink, &bot, &b, &rt.ctx);
     if json {
         println!("{}", serde_json::to_string(&b)?);
     } else {

@@ -1,5 +1,6 @@
 use super::kronbot_settings::{list, memory_flag, read_text};
 use crate::{cli::KronbotCreate, runtime::Runtime};
+use kronloop_core::audit::kronbot_events;
 use kronloop_core::kronbot::NewKronbot;
 
 pub async fn run(rt: &Runtime, args: KronbotCreate, json: bool) -> anyhow::Result<()> {
@@ -36,6 +37,7 @@ pub async fn run(rt: &Runtime, args: KronbotCreate, json: bool) -> anyhow::Resul
             },
         )
         .await?;
+    kronbot_events::emit_kronbot_create(&*rt.audit_sink, &b, &rt.ctx);
     if json {
         println!("{}", serde_json::to_string(&b)?);
     } else {
