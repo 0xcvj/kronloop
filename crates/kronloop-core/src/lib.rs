@@ -5,6 +5,7 @@ pub mod health;
 
 pub use errors::{CoreError, CoreResult};
 
+pub mod ask;
 pub mod audit;
 pub mod cron;
 pub mod db;
