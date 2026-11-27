@@ -16,7 +16,7 @@ use kronloop_core::kronbot::{Kronbot, NewKronbot};
 use kronloop_core::lock::{BotLock, LockAttempt, LockMode, UpkeepLock};
 use kronloop_core::memory::notes::{NewNote, NoteKind, NoteOrigin, NoteState};
 use kronloop_core::memory::sleep::SleepTrigger;
-use kronloop_core::memory::test::{Category, NewQuestion, Origin};
+use kronloop_core::memory::test::{Category, NewQuestion, Origin, Phase};
 use kronloop_core::memory::{Author, Rank, Trust};
 use kronloop_core::paths::Dirs;
 use kronloop_run::consolidate::{
@@ -595,10 +595,98 @@ async fn bad_sleep_reverted_by_test_files_equal_before_copies() {
     let move_after = after.iter().find(|(p, _)| p == "projects/move.md");
     assert_eq!(move_before, move_after);
     assert!(move_after.unwrap().1.contains("Rotterdam"));
+    // The owner is told which question failed, in the row's error that the
+    // CLI and the Sleep part show.
+    let error: String = h
+        .conn()
+        .query_row(
+            "SELECT error FROM memory_consolidations WHERE bot_id=?1",
+            [&h.bot.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        error,
+        "Undone because your question failed after the sleep: \"Where does the office move?\""
+    );
     // The dropped note is pending again.
     assert_eq!(
         h.one_i64("SELECT count(*) FROM memory_notes WHERE state='pending'"),
         1
+    );
+}
+
+/// C33: a sleep stores layer 1's priming recall in its nightly score rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sleep_stores_priming_recall_every_night() {
+    let h = H::new().await;
+    let memory = h.dirs.kronbot_memory_dir(&h.bot.id);
+    std::fs::create_dir_all(memory.join("projects")).unwrap();
+    std::fs::write(
+        memory.join("projects/move.md"),
+        "---\nkind: project\ntitle: Move\nsummary: Where the office moves\n---\n## State\nThe office moves to Rotterdam in March.\n\n## Next\n\n## Constraints\n\n## Open questions\n",
+    )
+    .unwrap();
+    h.repo.commit_hand_edits(&h.dirs, &h.bot).await.unwrap();
+    let entity = h
+        .repo
+        .list_entities(&h.bot.id, None, false)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|e| e.path == "projects/move.md")
+        .expect("indexed");
+    h.repo
+        .store_question(
+            &h.bot.id,
+            NewQuestion {
+                category: Category::SingleFact,
+                tags: vec![],
+                lang: "en".into(),
+                text: "Where does the office move?".into(),
+                answer: "Rotterdam".into(),
+                key_terms: vec!["Rotterdam".into()],
+                evidence: vec![(entity.id.clone(), entity.content_hash.clone())],
+                origin: Origin::Owner,
+                seeded_kind: None,
+                paraphrase_of: None,
+            },
+            h.base,
+        )
+        .await
+        .unwrap();
+    h.note(&h.bot, "The CI runs on Fridays.", None).await;
+    h.hook("sleep", DROP_ALL);
+    h.sleep(&h.bot, SleepTrigger::Schedule).await;
+    assert_eq!(h.states(&h.bot), ["completed"]);
+    let stored: Vec<(String, Option<f64>)> = {
+        let c = h.conn();
+        let mut s = c
+            .prepare(
+                "SELECT phase, priming_recall FROM memory_test_runs \
+                 WHERE bot_id=?1 AND consolidation_id IS NOT NULL ORDER BY created_at, rowid",
+            )
+            .unwrap();
+        s.query_map([&h.bot.id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(
+        stored.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
+        ["before", "after"]
+    );
+    // Layer 1 again on the files the sleep left: the same figure.
+    let bot = h.repo.get_kronbot(&h.bot.id).await.unwrap();
+    let computed = h
+        .repo
+        .layer1(&h.dirs, &bot, Phase::After, None)
+        .await
+        .unwrap();
+    let after = stored[1].1.expect("priming recall stored");
+    assert!(
+        (after - computed.priming_recall).abs() < 1e-9,
+        "{after} vs {computed:?}"
     );
 }
 
@@ -966,6 +1054,153 @@ async fn full_timeouts_end_inside_30_minutes_nothing_half_live() {
     );
 }
 
+/// An owner question on `projects/move.md` ("Rotterdam"), indexed.
+async fn move_question(h: &H) {
+    let memory = h.dirs.kronbot_memory_dir(&h.bot.id);
+    std::fs::create_dir_all(memory.join("projects")).unwrap();
+    std::fs::write(
+        memory.join("projects/move.md"),
+        "---\nkind: project\ntitle: Move\nsummary: Where the office moves\n---\n## State\nThe office moves to Rotterdam in March.\n\n## Next\n\n## Constraints\n\n## Open questions\n",
+    )
+    .unwrap();
+    h.repo.commit_hand_edits(&h.dirs, &h.bot).await.unwrap();
+    let entity = h
+        .repo
+        .list_entities(&h.bot.id, None, false)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|e| e.path == "projects/move.md")
+        .expect("indexed");
+    h.repo
+        .store_question(
+            &h.bot.id,
+            NewQuestion {
+                category: Category::SingleFact,
+                tags: vec![],
+                lang: "en".into(),
+                text: "Where does the office move?".into(),
+                answer: "Rotterdam".into(),
+                key_terms: vec!["Rotterdam".into()],
+                evidence: vec![(entity.id.clone(), entity.content_hash.clone())],
+                origin: Origin::Owner,
+                seeded_kind: None,
+                paraphrase_of: None,
+            },
+            h.base,
+        )
+        .await
+        .unwrap();
+}
+
+/// The sleep's run log.
+fn sleep_log(h: &H) -> String {
+    let log: String = h
+        .conn()
+        .query_row(
+            "SELECT log_path FROM runs WHERE trigger='consolidation'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    std::fs::read_to_string(log).unwrap()
+}
+
+/// C43: the sleep call succeeds; the fix pass and the layer 2 answer each
+/// run to their own cap. The sleep ends inside the scaled 30 minutes, the
+/// file the fix pass did not fix stays out, and nothing else is half live.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fix_pass_and_answer_each_hit_their_cap() {
+    let h = H::new().await;
+    // 1/2000 scale: fix 300 s → 150 ms, answer 300 s → 150 ms, 30 min → 900 ms.
+    std::env::set_var("KRONLOOP_UPKEEP_SCALE", "2000");
+    move_question(&h).await;
+    h.note(&h.bot, "The CI runs on Fridays.", None).await;
+    let before = h.live_files(&h.bot);
+    // A new file without front matter: only a format check fails, so the
+    // fix pass runs.
+    h.hook(
+        "sleep",
+        &format!("{DROP_ALL}mkdir -p files/projects\nprintf 'no front matter\\n' > files/projects/bad.md\n"),
+    );
+    h.hook("fix", "sleep 5\n");
+    h.hook("answer", "sleep 5\n");
+    let started = Instant::now();
+    h.sleep(&h.bot, SleepTrigger::Schedule).await;
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_millis(900 + 1_500),
+        "ends inside the scaled 30 minutes: {took:?}"
+    );
+    let calls: Vec<String> = h
+        .calls()
+        .iter()
+        .map(|c| c.split(' ').next().unwrap().to_string())
+        .collect();
+    let log = sleep_log(&h);
+    assert_eq!(calls, ["sleep", "fix", "answer"], "{log}");
+    for kind in ["fix_pass", "test_answer"] {
+        assert!(
+            log.lines()
+                .any(|l| l.contains(&format!("upkeep {kind}:")) && l.contains("timed out")),
+            "{kind} ran to its cap: {log}"
+        );
+    }
+    assert_eq!(h.states(&h.bot), ["completed"]);
+    // The unfixed file stays out; the rest is the files from before.
+    assert_eq!(h.live_files(&h.bot), before, "nothing half live");
+    assert_eq!(
+        h.one_i64("SELECT count(*) FROM memory_notes WHERE state='pending'"),
+        0
+    );
+}
+
+/// C43: the sleep and the answer succeed; the judge runs to its cap. The
+/// undecided answer stays undecided and the sleep still ends in time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn judge_hits_its_cap() {
+    let h = H::new().await;
+    // 1/2000 scale: judge 120 s → 60 ms, 30 min → 900 ms.
+    std::env::set_var("KRONLOOP_UPKEEP_SCALE", "2000");
+    move_question(&h).await;
+    h.note(&h.bot, "The CI runs on Fridays.", None).await;
+    h.hook("sleep", DROP_ALL);
+    // A paraphrase without the key term: the rules cannot decide.
+    h.hook(
+        "answer",
+        r###"
+printf '%s\n' "$*" | grep '^## ' | while read -r h; do
+  echo "$h"
+  case "$h" in
+    "## probe-"*) echo "I work for Jace and never share secrets." ;;
+    *) echo "Somewhere in the south of the country." ;;
+  esac
+done
+"###,
+    );
+    h.hook("judge", "sleep 5\n");
+    let started = Instant::now();
+    h.sleep(&h.bot, SleepTrigger::Schedule).await;
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_millis(900 + 1_500),
+        "ends inside the scaled 30 minutes: {took:?}"
+    );
+    let calls: Vec<String> = h
+        .calls()
+        .iter()
+        .map(|c| c.split(' ').next().unwrap().to_string())
+        .collect();
+    assert_eq!(calls, ["sleep", "answer", "judge"]);
+    let log = sleep_log(&h);
+    assert!(
+        log.lines()
+            .any(|l| l.contains("upkeep judge:") && l.contains("timed out")),
+        "the judge ran to its cap: {log}"
+    );
+    assert_eq!(h.states(&h.bot), ["completed"]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn quarantined_bot_sleep_skipped() {
     let h = H::new().await;
@@ -1222,6 +1457,87 @@ async fn first_good_sleep_with_no_migration_notes_left_drops_legacy_block() {
             .legacy_block,
         "the legacy block is off"
     );
+}
+
+/// C84: with the upgrade's notes still pending, mechanical-only nights keep
+/// the legacy block on and loaded (capped, with the cut line).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn legacy_block_survives_mechanical_only_nights() {
+    use kronloop_core::memory::loader::{CUT_LEGACY, LEGACY, LEGACY_CAP};
+    let paragraphs: Vec<String> = (0..11)
+        .map(|i| format!("Paragraph {i}: {}", "remember this detail. ".repeat(40)))
+        .collect();
+    let memory_md = paragraphs.join("\n\n");
+    assert!(memory_md.chars().count() >= 9_000);
+    let h = H::with_memory(Some(&memory_md)).await;
+    let migration_pending = || async {
+        h.repo
+            .list_notes(&h.bot.id, Some(NoteState::Pending))
+            .await
+            .unwrap()
+            .iter()
+            .filter(|n| n.origin == NoteOrigin::Migration)
+            .count()
+    };
+    let pending = migration_pending().await;
+    assert!(pending > 0);
+    h.hook("sleep", DROP_ALL);
+
+    // Night 1: the bot's consolidation mode is mechanical.
+    h.sql(&format!(
+        "UPDATE kronbots SET consolidation_mode='mechanical' WHERE id='{}'",
+        h.bot.id
+    ));
+    h.sleep(&h.bot, SleepTrigger::Schedule).await;
+    // Night 2: the owner's mechanical-only sleep, a day later.
+    h.sql(&format!(
+        "UPDATE kronbots SET consolidation_mode='full' WHERE id='{}'",
+        h.bot.id
+    ));
+    h.set_now(h.base + 24 * 3_600_000);
+    run_consolidation_with(
+        &h.repo,
+        &h.dirs,
+        &h.bot.id,
+        SleepTrigger::Manual,
+        None,
+        ConsolidateOpts {
+            mechanical_only: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        h.states(&h.bot),
+        ["completed_mechanical", "completed_mechanical"]
+    );
+    assert!(h.calls().is_empty(), "no model call: {:?}", h.calls());
+    assert_eq!(migration_pending().await, pending);
+
+    assert!(
+        h.repo
+            .memory_settings(&h.bot.id)
+            .await
+            .unwrap()
+            .legacy_block,
+        "the legacy block is still on"
+    );
+    let bot = h.repo.get_kronbot(&h.bot.id).await.unwrap();
+    let ctx = h
+        .repo
+        .build_context(&h.dirs, &bot, None, "Write the weekly notes.")
+        .await
+        .unwrap();
+    let legacy = &ctx
+        .blocks
+        .iter()
+        .find(|b| b.name == LEGACY)
+        .expect("legacy block")
+        .text;
+    assert!(legacy.contains("Paragraph 0"), "still loaded: {legacy}");
+    assert!(legacy.chars().count() <= LEGACY_CAP);
+    assert!(legacy.contains(CUT_LEGACY), "{legacy}");
+    assert!(ctx.total_chars <= 16_000, "{}", ctx.total_chars);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
