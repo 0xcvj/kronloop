@@ -192,10 +192,15 @@ impl Repo {
         detail: &serde_json::Value,
         ts: i64,
     ) -> CoreResult<()> {
-        sqlx::query("INSERT INTO audit_log (ts,action,principal,context_kind,detail,success) VALUES (?,?,'local',?,?,1)")
+        let run_id = match context {
+            AuditContext::SystemRun { run_id, .. } if !run_id.is_empty() => Some(run_id.as_str()),
+            _ => None,
+        };
+        sqlx::query("INSERT INTO audit_log (ts,action,principal,context_kind,run_id,detail,success) VALUES (?,?,'local',?,?,?,1)")
             .bind(ts)
             .bind(action)
             .bind(context.kind_str())
+            .bind(run_id)
             .bind(detail.to_string())
             .execute(&self.pool)
             .await?;

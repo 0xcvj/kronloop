@@ -301,6 +301,42 @@ impl Repo {
     }
 }
 
+/// A first-seen host: written by exposed or external content and not cleared
+/// by the owner yet. `file` is the file of its first revision, when that
+/// revision still exists.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SeenHost {
+    pub host: String,
+    pub file: Option<String>,
+    pub first_revision: Option<String>,
+    pub times_seen: i64,
+}
+
+impl Repo {
+    /// The bot's first-seen hosts (not known), by host name.
+    pub async fn memory_seen_hosts(&self, bot_id: &str) -> CoreResult<Vec<SeenHost>> {
+        let rows: Vec<(String, Option<String>, Option<String>, i64)> = sqlx::query_as(
+            "SELECT s.host, r.file, s.first_revision, s.times_seen FROM memory_seen_hosts s \
+             LEFT JOIN kronbot_memory_revisions r ON r.id = s.first_revision \
+             WHERE s.kronbot_id = ?1 AND NOT EXISTS \
+               (SELECT 1 FROM memory_known_hosts k WHERE k.kronbot_id = ?1 AND k.host = s.host) \
+             ORDER BY s.host",
+        )
+        .bind(bot_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(host, file, first_revision, times_seen)| SeenHost {
+                host,
+                file,
+                first_revision,
+                times_seen,
+            })
+            .collect())
+    }
+}
+
 /// One more hit of `rule` cleared as harmless by the owner (Appendix G, "measured").
 pub(crate) async fn bump_cleared(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
@@ -631,6 +667,42 @@ pub(crate) mod tests {
         );
         assert_eq!(TrustPolicy::parse("strict"), Some(TrustPolicy::Strict));
         assert_eq!(TrustPolicy::default().as_str(), "standard");
+    }
+
+    #[tokio::test]
+    async fn seen_hosts_lists_first_seen_until_cleared() {
+        let (_tmp, _dirs, repo, bot) = setup().await;
+        assert!(repo.memory_seen_hosts(&bot.id).await.unwrap().is_empty());
+        repo.note_hosts(
+            &bot.id,
+            &["evil.example.net".into(), "b.example".into()],
+            Trust::Exposed,
+            "rev-1",
+        )
+        .await
+        .unwrap();
+        repo.note_hosts(&bot.id, &["b.example".into()], Trust::External, "rev-2")
+            .await
+            .unwrap();
+        repo.note_hosts(&bot.id, &["docs.rs".into()], Trust::Clean, "rev-3")
+            .await
+            .unwrap();
+        let seen = repo.memory_seen_hosts(&bot.id).await.unwrap();
+        assert_eq!(
+            seen.iter()
+                .map(|h| (h.host.as_str(), h.times_seen))
+                .collect::<Vec<_>>(),
+            [("b.example", 2), ("evil.example.net", 1)]
+        );
+        // No such revision row: the file is unknown, the revision id stays.
+        assert_eq!(seen[0].file, None);
+        assert_eq!(seen[0].first_revision.as_deref(), Some("rev-1"));
+        repo.clear_host(&bot.id, "B.Example").await.unwrap();
+        let seen = repo.memory_seen_hosts(&bot.id).await.unwrap();
+        assert_eq!(
+            seen.iter().map(|h| h.host.as_str()).collect::<Vec<_>>(),
+            ["evil.example.net"]
+        );
     }
 
     #[tokio::test]

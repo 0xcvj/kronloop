@@ -201,7 +201,8 @@ pub(crate) async fn add_note(repo: &Repo, bot: &str, text: &str, in_run: bool) -
         .ok_or_else(|| memory_ops::invalid("note", "the note was not stored"))
 }
 
-/// A stale proposal comes back with state `superseded` (nothing written).
+/// A stale proposal is an error here (field `superseded`, nothing written),
+/// never a success: the same as the CLI and a stale held sleep.
 pub(crate) async fn approve_proposal(
     repo: &Repo,
     dirs: &Dirs,
@@ -209,7 +210,16 @@ pub(crate) async fn approve_proposal(
     in_run: bool,
 ) -> CoreResult<Proposal> {
     memory_ops::refuse_in_run(in_run, "approving a proposal")?;
-    repo.approve_proposal(dirs, id, "gui").await
+    let after = repo.approve_proposal(dirs, id, "gui").await?;
+    if after.state == ProposalState::Superseded {
+        return Err(memory_ops::invalid(
+            "superseded",
+            format!(
+                "proposal {id} is superseded: a file changed since it was held; nothing was written"
+            ),
+        ));
+    }
+    Ok(after)
 }
 
 pub(crate) async fn reject_proposal(repo: &Repo, id: &str, in_run: bool) -> CoreResult<Proposal> {
@@ -527,6 +537,48 @@ pub async fn memory_clear_host(
     host: String,
 ) -> Res<bool> {
     api(memory_ops::clear_host(&state.repo, &bot, &host, in_run()).await)
+}
+
+/// One more try to put back what a run's commit could not (the health
+/// line's Try again). A file that still fails is a refusal naming it.
+pub(crate) async fn recover(
+    repo: &Repo,
+    dirs: &Dirs,
+    bot: &str,
+    in_run: bool,
+) -> CoreResult<Vec<kronloop_core::memory::commit::PutBackRetry>> {
+    let out = memory_ops::recover(repo, dirs, bot, in_run).await?;
+    let failing: Vec<&str> = out
+        .iter()
+        .flat_map(|r| r.still_failing.iter().map(String::as_str))
+        .collect();
+    if !failing.is_empty() {
+        return Err(memory_ops::invalid(
+            "put_back",
+            format!(
+                "put-back failed again for {}; fix its permissions and try again",
+                failing.join(", ")
+            ),
+        ));
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn memory_recover(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+) -> Res<Vec<kronloop_core::memory::commit::PutBackRetry>> {
+    api(recover(&state.repo, &state.dirs, &bot, in_run()).await)
+}
+
+/// The bot's first-seen hosts (not cleared yet). Reads only.
+#[tauri::command]
+pub async fn memory_seen_hosts(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+) -> Res<Vec<kronloop_core::memory::trust::SeenHost>> {
+    api(memory_ops::seen_hosts(&state.repo, &bot).await)
 }
 
 #[tauri::command]
@@ -1973,6 +2025,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recover_puts_back_and_refuses_while_blocked() {
+        use kronloop_core::memory::manifest;
+        let f = fx(true).await;
+        let rel = "digests/day/2026-11-19.md";
+        let path = f.dirs.kronbot_memory_dir(&f.bot).join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "a digest\n").unwrap();
+        let m = manifest::open(&f.dirs, &f.bot, "run-x").unwrap();
+        let file = f.dirs.kronbot_dir(&f.bot).join("run/run-x/manifest.json");
+        let mut capped = m.clone();
+        capped.unresolved = vec![rel.to_string()];
+        capped.put_back_failures = manifest::MAX_PUT_BACK_FAILURES;
+        std::fs::write(&file, serde_json::to_string(&capped).unwrap()).unwrap();
+        // Forced failure: a folder where the file belongs.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(recover(&f.repo, &f.dirs, "bot", true).await.is_err());
+        let err = recover(&f.repo, &f.dirs, "bot", false).await.unwrap_err();
+        assert!(msg(err).contains("put-back failed again for digests/day/2026-11-19.md"));
+        std::fs::remove_dir(&path).unwrap();
+        let out = recover(&f.repo, &f.dirs, "bot", false).await.unwrap();
+        assert_eq!(out[0].put_back, vec![rel.to_string()]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a digest\n");
+        assert!(manifest::list_open(&f.dirs, &f.bot).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn seen_hosts_lists_first_seen_and_refuses_unknown_bot() {
+        let f = fx(true).await;
+        f.repo
+            .note_hosts(
+                &f.bot,
+                &["evil.example.net".into()],
+                Trust::Exposed,
+                "rev-1",
+            )
+            .await
+            .unwrap();
+        let hosts = memory_ops::seen_hosts(&f.repo, "bot").await.unwrap();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].host, "evil.example.net");
+        memory_ops::clear_host(&f.repo, "bot", "evil.example.net", false)
+            .await
+            .unwrap();
+        assert!(memory_ops::seen_hosts(&f.repo, "bot")
+            .await
+            .unwrap()
+            .is_empty());
+        let err = memory_ops::seen_hosts(&f.repo, "no-such-bot")
+            .await
+            .unwrap_err();
+        assert!(!msg(err).is_empty());
+    }
+
+    #[tokio::test]
     async fn add_note_stores_owner_note_and_refuses_over_500() {
         let f = fx(true).await;
         let n = add_note(&f.repo, "bot", "Posts go out at 9.\n", false)
@@ -2015,11 +2122,20 @@ mod tests {
             "mine",
         )
         .unwrap();
-        let out = approve_proposal(&f.repo, &f.dirs, &stale, false)
+        let err = approve_proposal(&f.repo, &f.dirs, &stale, false)
             .await
-            .unwrap();
-        assert_eq!(out.state, ProposalState::Superseded);
+            .unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if field == "superseded"),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("superseded"));
         assert_eq!(read(&f, "skills/late.md").as_deref(), Some("mine"));
+        let stored = f.repo.list_proposals(None, None).await.unwrap();
+        assert_eq!(
+            stored.iter().find(|p| p.id == stale).unwrap().state,
+            ProposalState::Superseded
+        );
     }
 
     #[tokio::test]

@@ -55,9 +55,14 @@ async function currentTexts(proposal: MemoryProposal): Promise<Current[]> {
   return Promise.all(paths.map(async path => ({ label: path, text: bot ? await ipc.memoryGetEntity(bot, path).then(file => file.text, () => null) : null })));
 }
 
+/** The backend's refusal of a stale approve: a validation error on field `superseded`. */
+function isSuperseded(error: unknown): boolean {
+  return !!error && typeof error === "object" && (error as { field?: unknown }).field === "superseded";
+}
+
 /**
  * Proposals held for the owner, with Approve and Reject. The row leaves on a
- * decision and the list closes the gap. A stale proposal comes back
+ * decision and the list closes the gap. A stale proposal is refused as
  * `superseded`: nothing was written, and the current text is shown with it.
  */
 export function ProposalList({ proposals, emptyText }: { proposals: MemoryProposal[]; emptyText: string }) {
@@ -74,11 +79,14 @@ export function ProposalList({ proposals, emptyText }: { proposals: MemoryPropos
 
   function approve(proposal: MemoryProposal, row: Element | null) {
     void action.run(`approve:${proposal.id}`, async () => {
-      const after = await ipc.memoryApproveProposal(proposal.id);
-      if (after.state === "superseded") {
-        const current = await currentTexts(after);
-        await refresh(after.kind);
-        setSettled(list => [{ proposal: after, current }, ...list.filter(item => item.proposal.id !== after.id)]);
+      let after: MemoryProposal;
+      try {
+        after = await ipc.memoryApproveProposal(proposal.id);
+      } catch (error: unknown) {
+        if (!isSuperseded(error)) throw error;
+        const current = await currentTexts(proposal);
+        await refresh(proposal.kind);
+        setSettled(list => [{ proposal, current }, ...list.filter(item => item.proposal.id !== proposal.id)]);
         return "";
       }
       await refresh(after.kind);

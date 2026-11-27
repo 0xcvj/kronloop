@@ -188,3 +188,33 @@ it("downgrade_failure_shows_reason_and_restores", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("Could not downgrade: the bot is busy: a run holds its lock");
   expect(screen.getByRole("button", { name: "Downgrade" })).toBeEnabled();
 });
+
+const PUT_BACK_LINE = "put-back failed 3 times for digests/day/2026-11-19.md; fix its permissions, then press Try again (or run `kronloopctl memory recover --bot scout`)";
+
+it("try_again_calls_recover_and_shows_backend_state", async () => {
+  let lines = [PUT_BACK_LINE];
+  routeInvoke(invoke, {
+    get_kronbot: () => fakeBot(),
+    memory_health: () => health({ level: lines.length ? "error" : "ok", lines }),
+    memory_recover: () => { lines = []; return [{ run_id: "run-x", put_back: ["digests/day/2026-11-19.md"], still_failing: [] }]; },
+  });
+  renderWithClient(<SafetyPart bot={fakeBot()} />);
+  expect(await screen.findByText(PUT_BACK_LINE)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("memory_recover", { bot: "bot1" }));
+  expect(await screen.findByRole("status")).toHaveTextContent("Put back: digests/day/2026-11-19.md.");
+  await waitFor(() => expect(screen.queryByText(PUT_BACK_LINE)).not.toBeInTheDocument());
+});
+
+it("try_again_failure_shows_reason_and_keeps_the_line", async () => {
+  routeInvoke(invoke, {
+    get_kronbot: () => fakeBot(),
+    memory_health: () => health({ level: "error", lines: [PUT_BACK_LINE] }),
+    memory_recover: () => { throw refused("put-back failed again for digests/day/2026-11-19.md; fix its permissions and try again"); },
+  });
+  renderWithClient(<SafetyPart bot={fakeBot()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not put back: put-back failed again for digests/day/2026-11-19.md");
+  expect(screen.getByText(PUT_BACK_LINE)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+});

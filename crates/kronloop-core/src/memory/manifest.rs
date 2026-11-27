@@ -35,6 +35,35 @@ pub struct RunManifest {
     /// listed the manifest stays open and `mark_committed` refuses.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unresolved: Vec<String>,
+    /// Failed put-back attempts so far. At [`MAX_PUT_BACK_FAILURES`] the
+    /// automatic retries stop; the owner's `memory recover` tries once more.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub put_back_failures: u32,
+}
+
+/// After this many failed put-backs of one manifest the retries stop.
+pub const MAX_PUT_BACK_FAILURES: u32 = 3;
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+impl RunManifest {
+    /// The automatic retries have stopped for this manifest.
+    pub fn put_back_capped(&self) -> bool {
+        self.put_back_failures >= MAX_PUT_BACK_FAILURES
+    }
+}
+
+/// The owner asks for one more try: a capped manifest gets one attempt
+/// left (a new failure caps it again).
+pub fn allow_one_more_put_back(dirs: &Dirs, bot_id: &str, run_id: &str) -> CoreResult<()> {
+    let mut manifest = read_manifest(dirs, bot_id, run_id)?;
+    if manifest.put_back_capped() {
+        manifest.put_back_failures = MAX_PUT_BACK_FAILURES - 1;
+        write_manifest(dirs, bot_id, &manifest)?;
+    }
+    Ok(())
 }
 
 /// Folders deeper than this are not walked (flagged instead).
@@ -350,6 +379,7 @@ pub(crate) fn open_at(
         files,
         committed: false,
         unresolved: vec![],
+        put_back_failures: 0,
     };
     write_manifest(dirs, bot_id, &manifest)?;
     Ok(manifest)
@@ -430,6 +460,7 @@ pub(crate) fn rebase_unresolved(
     }
     manifest.files = files;
     manifest.unresolved = keep.iter().cloned().collect();
+    manifest.put_back_failures += 1;
     manifest.committed = false;
     write_manifest(dirs, bot_id, &manifest)
 }

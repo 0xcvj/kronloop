@@ -566,6 +566,30 @@ pub async fn clear_host(
     Ok(known.iter().any(|h| *h == wanted))
 }
 
+/// `memory hosts` / `memory_seen_hosts`: the bot's first-seen hosts (not
+/// cleared yet), by host name. Reads only.
+pub async fn seen_hosts(
+    repo: &Repo,
+    bot_ident: &str,
+) -> CoreResult<Vec<kronloop_core::memory::trust::SeenHost>> {
+    let bot = bot(repo, bot_ident).await?;
+    repo.memory_seen_hosts(&bot.id).await
+}
+
+/// `memory recover` / `memory_recover`: one more try to put back what a
+/// run's commit could not (also after the retries stopped at three).
+pub async fn recover(
+    repo: &Repo,
+    dirs: &Dirs,
+    bot_ident: &str,
+    in_run: bool,
+) -> CoreResult<Vec<kronloop_core::memory::commit::PutBackRetry>> {
+    refuse_in_run(in_run, "retrying a put-back")?;
+    let bot = layout2_bot(repo, bot_ident).await?;
+    let _lock = exclusive(dirs, &bot.id, "retry the put-back")?;
+    repo.retry_put_back(dirs, &bot).await
+}
+
 /// One index entry as JSON (the core type has no serde); the CLI's `--json`
 /// and the desktop return the same shape.
 pub fn entity_json(e: &kronloop_core::memory::index::Entity) -> serde_json::Value {

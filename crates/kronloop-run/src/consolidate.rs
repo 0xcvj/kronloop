@@ -108,8 +108,13 @@ pub fn scaled(d: Duration) -> Duration {
     }
 }
 
+/// The 30-minute deadline: scaled, or set outright by the debug-only
+/// `KRONLOOP_SLEEP_DEADLINE_MS` (tests that cut one call at its cap and must
+/// not lose the later calls to a slow machine).
 pub fn sleep_deadline() -> Duration {
-    scaled(kronloop_core::memory::sleep::budget::SLEEP_CAP)
+    debug_env("KRONLOOP_SLEEP_DEADLINE_MS")
+        .map(Duration::from_millis)
+        .unwrap_or_else(|| scaled(kronloop_core::memory::sleep::budget::SLEEP_CAP))
 }
 
 /// A runtime's "usage limit reached" message, by string match. Not checked

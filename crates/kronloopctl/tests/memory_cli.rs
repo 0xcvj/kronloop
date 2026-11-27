@@ -306,25 +306,28 @@ fn revert_revision_restores() {
     let bot = layout2_bot(&td);
     edit(&td, "skills/hooks.md", &skill("hooks", "One.\n"));
     let first = read(&td, &bot, "skills/hooks.md").unwrap();
+    // Stamps are whole seconds: the next edit gets a later `updated_at`.
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
     let second = edit(&td, "skills/hooks.md", &skill("hooks", "Two.\n"));
     let rev = second["revision"]["id"].as_str().unwrap().to_string();
+    let stamp = |t: &str| {
+        t.lines()
+            .find(|l| l.starts_with("updated_at:"))
+            .map(str::to_string)
+    };
+    assert_ne!(
+        stamp(&read(&td, &bot, "skills/hooks.md").unwrap()),
+        stamp(&first)
+    );
 
     let r = ok(
         &td,
         &["memory", "revisions", "--bot", "bot", "revert", &rev],
     );
     assert_eq!(r["source"], "revert");
-    // The commit stamps `updated_at`; everything else is the old file.
-    let strip = |t: &str| {
-        t.lines()
-            .filter(|l| !l.starts_with("updated_at:"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    assert_eq!(
-        strip(&read(&td, &bot, "skills/hooks.md").unwrap()),
-        strip(&first)
-    );
+    // Byte for byte the old file, its `updated_at` included (as core's revert).
+    assert!(first.contains("updated_at:"), "{first}");
+    assert_eq!(read(&td, &bot, "skills/hooks.md").unwrap(), first);
 
     // Failure path: the file changed since that revision → conflict, nothing overwritten.
     edit(&td, "skills/hooks.md", &skill("hooks", "Three.\n"));
@@ -436,6 +439,94 @@ fn proposals_approve_stale_reports_superseded() {
     let err = refused(&td, &["memory", "proposals", "--approve", &p]);
     assert!(err.contains("superseded"), "{err}");
     assert_eq!(read(&td, &bot, "skills/hooks.md"), owner);
+}
+
+#[test]
+fn hosts_lists_first_seen_until_cleared() {
+    let td = tempfile::tempdir().unwrap();
+    let bot = layout2_bot(&td);
+    // A hand edit outside Kronloop (trust `exposed`) writes a new host into
+    // a project's state (not an instruction section, so nothing is held).
+    let path = mem_path(&td, &bot, "projects/move.md");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "---\nkind: project\ntitle: Move\nsummary: Where the office moves\n---\n## State\nSee https://Evil.Example.net/x\n\n## Next\n\n## Constraints\n\n## Open questions\n",
+    )
+    .unwrap();
+    let b = bot.clone();
+    core(&td, async move |repo, dirs| {
+        let k = repo.get_kronbot(&b).await.unwrap();
+        repo.commit_hand_edits(dirs, &k).await.unwrap();
+    });
+    let hosts = ok(&td, &["memory", "hosts", "--bot", "bot"]);
+    let list = hosts.as_array().unwrap();
+    assert_eq!(list.len(), 1, "{hosts}");
+    assert_eq!(list[0]["host"], "evil.example.net");
+    assert_eq!(list[0]["file"], "projects/move.md");
+
+    ok(
+        &td,
+        &[
+            "memory",
+            "review",
+            "--bot",
+            "bot",
+            "--clear-host",
+            "evil.example.net",
+        ],
+    );
+    let hosts = ok(&td, &["memory", "hosts", "--bot", "bot"]);
+    assert_eq!(hosts.as_array().unwrap().len(), 0, "{hosts}");
+
+    // Failure path: an unknown bot.
+    let err = refused(&td, &["memory", "hosts", "--bot", "no-such-bot"]);
+    assert!(!err.is_empty());
+}
+
+#[test]
+fn recover_retries_a_capped_put_back() {
+    let td = tempfile::tempdir().unwrap();
+    let bot = layout2_bot(&td);
+    let rel = "digests/day/2026-11-19.md";
+    let path = mem_path(&td, &bot, rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "a digest\n").unwrap();
+    // An open manifest whose put-back failed three times (retries stopped).
+    let manifest = dirs(&td).kronbot_dir(&bot).join("run/run-x/manifest.json");
+    let b = bot.clone();
+    core(&td, async move |_repo, dirs| {
+        kronloop_core::memory::manifest::open(dirs, &b, "run-x").unwrap();
+    });
+    let mut m: Value = serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
+    m["unresolved"] = json!([rel]);
+    m["put_back_failures"] = json!(3);
+    std::fs::write(&manifest, m.to_string()).unwrap();
+    // Forced failure: a folder where the file belongs.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let health = run(&td, &["memory", "health", "--bot", "bot"]);
+    let (out, _) = text(&health);
+    assert!(
+        out.contains("put-back failed 3 times for digests/day/2026-11-19.md")
+            && out.contains("kronloopctl memory recover --bot bot"),
+        "{out}"
+    );
+
+    // Still blocked: one more try, refused with the file named.
+    let err = refused(&td, &["memory", "recover", "--bot", "bot"]);
+    assert!(
+        err.contains("put-back failed again for digests/day/2026-11-19.md"),
+        "{err}"
+    );
+
+    // Fixed: put back, manifest closed, health no longer names it.
+    std::fs::remove_dir(&path).unwrap();
+    let out = ok(&td, &["memory", "recover", "--bot", "bot"]);
+    assert_eq!(out[0]["put_back"], json!([rel]), "{out}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "a digest\n");
+    let (out, _) = text(&run(&td, &["memory", "health", "--bot", "bot"]));
+    assert!(!out.contains("put-back failed"), "{out}");
 }
 
 #[test]
@@ -558,7 +649,7 @@ fn quarantine_then_release() {
     let err = refused(&td, &["memory", "quarantine", "--bot", "bot"]);
     assert!(err.contains("already quarantined"), "{err}");
     let health = run(&td, &["memory", "health", "--bot", "bot"]);
-    assert_eq!(health.status.code(), Some(2));
+    assert_eq!(health.status.code(), Some(3));
 
     let r = ok(&td, &["memory", "release", "--bot", "bot"]);
     assert!(r["quarantined_at"].is_null());
@@ -618,7 +709,20 @@ fn health_exit_code_reflects_level() {
     ok(&td, &["memory", "upgrade", "--bot", "bot"]);
     assert_eq!(run(&td, &["memory", "health"]).status.code(), Some(1));
     ok(&td, &["memory", "quarantine", "--bot", "bot"]);
+    assert_eq!(run(&td, &["memory", "health"]).status.code(), Some(3));
+    // The command itself failing is 2, apart from the Error level: the
+    // run folder is a file, so reading the manifests fails.
+    let run_dir = dirs(&td).kronbot_dir(&bot).join("run");
+    let _ = std::fs::remove_dir_all(&run_dir);
+    std::fs::write(&run_dir, "not a folder").unwrap();
     assert_eq!(run(&td, &["memory", "health"]).status.code(), Some(2));
+    // A wrong request stays a usage error (64), not 3.
+    assert_eq!(
+        run(&td, &["memory", "health", "--bot", "no-such-bot"])
+            .status
+            .code(),
+        Some(64)
+    );
 }
 
 #[test]

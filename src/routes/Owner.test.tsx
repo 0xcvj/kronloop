@@ -127,13 +127,14 @@ it("stale_owner_proposal_shows_superseded_with_current_profile", async () => {
     ...alertsOff,
     owner_profile_get: () => profile("Changed meanwhile"),
     memory_list_proposals: () => open,
-    memory_approve_proposal: () => { open = []; return proposal({ state: "superseded" }); },
+    memory_approve_proposal: () => { open = []; throw { kind: "validation", field: "superseded", message: "proposal op1 is superseded: a file changed since it was held; nothing was written" }; },
   });
   renderWithClient(<Owner />);
   fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
   const box = await screen.findByRole("region", { name: "Superseded proposal" });
   expect(within(box).getByText("Changed meanwhile")).toBeInTheDocument();
   expect(within(box).getByText(/Nothing was written/)).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
 it("set_notifier_calls_ipc_and_shows_backend_state", async () => {

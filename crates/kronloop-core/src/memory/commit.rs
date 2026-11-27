@@ -88,6 +88,16 @@ impl CommitReport {
     }
 }
 
+/// One open manifest after the owner's retry (`memory recover`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PutBackRetry {
+    pub run_id: String,
+    /// Paths that were waiting and are back now.
+    pub put_back: Vec<String>,
+    /// Paths that still could not be put back (the manifest stays open).
+    pub still_failing: Vec<String>,
+}
+
 /// `secret_and_first_seen_host`: a secret-shaped string and a first-seen host in one run.
 pub const STRIKE_SECRET_AND_NEW_HOST: &str = "secret_and_first_seen_host";
 /// `restore_failed`: a put-back was refused or failed; the manifest stays
@@ -620,6 +630,11 @@ impl Repo {
     ) -> CoreResult<Vec<CommitReport>> {
         let mut out = Vec::new();
         for m in manifest::list_open(dirs, &bot.id)? {
+            // Retries stop after three failed put-backs; health says so and
+            // the owner's `memory recover` tries once more.
+            if m.put_back_capped() {
+                continue;
+            }
             let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
                 "SELECT r.source_trust, j.memory_access FROM runs r LEFT JOIN jobs j ON j.id = r.job_id WHERE r.id = ?",
             )
@@ -653,6 +668,42 @@ impl Repo {
             out.push(report);
         }
         Ok(out)
+    }
+
+    /// The owner's `memory recover`: every open manifest gets one more
+    /// try (a capped one exactly one), then reports per manifest what was
+    /// put back and what still fails.
+    pub async fn retry_put_back(
+        &self,
+        dirs: &Dirs,
+        bot: &Kronbot,
+    ) -> CoreResult<Vec<PutBackRetry>> {
+        let before = manifest::list_open(dirs, &bot.id)?;
+        for m in &before {
+            manifest::allow_one_more_put_back(dirs, &bot.id, &m.run_id)?;
+        }
+        self.recover_open_manifests(dirs, bot).await?;
+        let after = manifest::list_open(dirs, &bot.id)?;
+        Ok(before
+            .into_iter()
+            .map(|m| {
+                let still: Vec<String> = after
+                    .iter()
+                    .find(|a| a.run_id == m.run_id)
+                    .map(|a| a.unresolved.clone())
+                    .unwrap_or_default();
+                PutBackRetry {
+                    put_back: m
+                        .unresolved
+                        .iter()
+                        .filter(|rel| !still.contains(rel))
+                        .cloned()
+                        .collect(),
+                    run_id: m.run_id,
+                    still_failing: still,
+                }
+            })
+            .collect())
     }
 
     /// A difference between the folder and `memory_entities.content_hash`
@@ -1189,7 +1240,12 @@ impl Repo {
                 conflict: bfm.conflict,
                 superseded_by: bfm.superseded_by.clone(),
                 recorded_at: bfm.recorded_at.or(Some(ctx.now)),
-                updated_at: Some(ctx.now),
+                // A revert puts the old version back as it was, its stamp included.
+                updated_at: if ctx.source == RevisionSource::Revert {
+                    afm.updated_at.or(Some(ctx.now))
+                } else {
+                    Some(ctx.now)
+                },
                 pinned: bfm.pinned,
                 ..Frontmatter::default()
             };
@@ -3164,6 +3220,77 @@ mod tests {
             "projects/p0.md",
             Some("x")
         ));
+    }
+
+    #[tokio::test]
+    async fn put_back_stops_after_three_failures_until_owner_retries() {
+        let f = Fixture::new().await;
+        seed(
+            &f,
+            &[("projects/a.md", &proj("prj-a-0001", "## State\nold\n"))],
+        )
+        .await;
+        w(&f, "digests/day/2026-11-19.md", "a digest\n");
+        let r = start(&f).await;
+        // Forced failure: the file is replaced by a folder, so it cannot be put back.
+        let digest = f.memory_dir().join("digests/day/2026-11-19.md");
+        std::fs::remove_file(&digest).unwrap();
+        std::fs::create_dir(&digest).unwrap();
+        end(&f, &r, Trust::Exposed).await; // failure 1
+        let failures =
+            |f: &Fixture| manifest::list_open(&f.dirs, &f.bot.id).unwrap()[0].put_back_failures;
+        assert_eq!(failures(&f), 1);
+        for want in [2, 3] {
+            f.repo
+                .recover_open_manifests(&f.dirs, &f.bot)
+                .await
+                .unwrap();
+            assert_eq!(failures(&f), want);
+        }
+        // Capped: no more automatic tries, the manifest stays, health is Error.
+        assert!(f
+            .repo
+            .recover_open_manifests(&f.dirs, &f.bot)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(failures(&f), 3);
+        let now = chrono::Utc::now().timestamp_millis();
+        let h = &f
+            .repo
+            .memory_health(&f.dirs, Some(&f.bot.id), now)
+            .await
+            .unwrap()[0];
+        assert_eq!(h.level, crate::health::Level::Error);
+        let line =
+            crate::memory::health::put_back_failed_line("digests/day/2026-11-19.md", &f.bot.slug);
+        assert!(
+            line.starts_with(
+                "put-back failed 3 times for digests/day/2026-11-19.md; fix its permissions"
+            ),
+            "{line}"
+        );
+        assert!(h.lines.contains(&line), "{:?}", h.lines);
+
+        // The owner's retry while it still fails: one try, capped again.
+        let out = f.repo.retry_put_back(&f.dirs, &f.bot).await.unwrap();
+        assert_eq!(
+            out[0].still_failing,
+            vec!["digests/day/2026-11-19.md".to_string()]
+        );
+        assert!(out[0].put_back.is_empty());
+        assert_eq!(failures(&f), 3);
+
+        // Fixed: the retry puts it back and closes the manifest.
+        std::fs::remove_dir(&digest).unwrap();
+        let out = f.repo.retry_put_back(&f.dirs, &f.bot).await.unwrap();
+        assert_eq!(
+            out[0].put_back,
+            vec!["digests/day/2026-11-19.md".to_string()]
+        );
+        assert!(out[0].still_failing.is_empty());
+        assert_eq!(rd(&f, "digests/day/2026-11-19.md"), "a digest\n");
+        assert!(manifest::list_open(&f.dirs, &f.bot.id).unwrap().is_empty());
     }
 
     #[tokio::test]

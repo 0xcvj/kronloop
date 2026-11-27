@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   Kronbot, NewKronbot, KronbotPatch, HealthReport, Job, NewJob, JobPatch, Run, RunFilters, HeatmapDay, InstalledEntry, Disposition,
-  MemoryContextPreview, MemoryEntity, MemoryEntityFile, MemorySaved, MemoryRelated, MemoryRevisionRow, MemoryNote, NoteState,
+  MemoryContextPreview, MemoryEntity, MemoryEntityFile, MemorySaved, MemoryRelated, MemoryRevisionRow, MemorySeenHost, PutBackRetry, MemoryNote, NoteState,
   MemoryReviewList, MemoryProposal, OwnerProfile, OwnerProfileRevision, MemoryUpgradeResult, MemoryDowngradeResult,
   LegacyBlockResult, MemoryRestoreResult, BotMemoryHealth, JobCollision,
 } from "@/types/relay";
@@ -218,6 +218,8 @@ export const ipc = {
     invoke<MemoryRevisionRow>("memory_trust_revision", { bot, revision }),
   /** Resolves to whether the host is now known for the bot. */
   memoryClearHost: (bot: string, host: string) => invoke<boolean>("memory_clear_host", { bot, host }),
+  memorySeenHosts: (bot: string) => invoke<MemorySeenHost[]>("memory_seen_hosts", { bot }),
+  memoryRecover: (bot: string) => invoke<PutBackRetry[]>("memory_recover", { bot }),
   memoryListNotes: (bot: string, noteState?: NoteState | null) =>
     invoke<MemoryNote[]>("memory_list_notes", { bot, noteState: noteState ?? null }),
   memoryAddNote: (bot: string, text: string) => invoke<MemoryNote>("memory_add_note", { bot, text }),

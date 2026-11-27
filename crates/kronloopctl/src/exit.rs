@@ -5,6 +5,7 @@
 //!   the request itself is wrong.
 //! - `EX_RUNTIME` (2): everything else — DB error, IO error, scheduler install
 //!   failure, job not found at runtime.
+//! - `EX_HEALTH_ERROR` (3): `memory health` only — a bot at level Error.
 //!
 //! Clap's own argparse errors already exit 64 by default; this module only
 //! handles errors that bubble up through `anyhow::Result`.
@@ -13,6 +14,9 @@ use kronloop_core::CoreError;
 
 pub const EX_USAGE: i32 = 64;
 pub const EX_RUNTIME: i32 = 2;
+/// `memory health` only: the worst bot is at level Error (or quarantined).
+/// Not 2, so a failed `memory health` (2) stays apart from an Error level.
+pub const EX_HEALTH_ERROR: i32 = 3;
 
 /// Inspect the error chain for the first concrete kind we recognize and
 /// return its exit code. Defaults to `EX_RUNTIME`.

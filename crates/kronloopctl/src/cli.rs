@@ -328,6 +328,10 @@ pub enum MemoryCmd {
     Revisions(MemRevisions),
     /// The review list (labelled revisions and open proposals), or trust / revert / clear a host.
     Review(MemReview),
+    /// List the bot's first-seen hosts (not cleared yet); clear one with `review --clear-host`.
+    Hosts(MemBot),
+    /// Try once more to put back files a run's commit could not (also after three failed tries).
+    Recover(MemBot),
     /// List open proposals, or approve / reject one.
     Proposals(MemProposals),
     /// The owner profile every bot loads: show it, or replace it.
@@ -345,7 +349,7 @@ pub enum MemoryCmd {
     Release(MemBot),
     /// Bring every knowledge file back to how it was at a time (prints the time that undoes it).
     Restore(MemRestore),
-    /// Memory health per bot. Exit code: 0 ok, 1 needs a look, 2 error or quarantined.
+    /// Memory health per bot. Exit code: 0 ok, 1 needs a look, 3 error or quarantined; 2 means the command failed.
     Health(MemHealth),
     /// Rebuild the index of a bot's memory from its files.
     Index {

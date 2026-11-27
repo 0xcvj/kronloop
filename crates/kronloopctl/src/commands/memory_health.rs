@@ -1,4 +1,5 @@
-//! `memory health`: exit code 0 ok, 1 needs a look, 2 error / quarantined.
+//! `memory health`: exit code 0 ok, 1 needs a look, 3 error / quarantined;
+//! 2 (as every command) means the command itself failed.
 use super::memory_common::print_json;
 use crate::cli::MemHealth;
 use crate::memory_ops;
@@ -9,7 +10,7 @@ pub fn exit_code(level: &Level) -> i32 {
     match level {
         Level::Ok => 0,
         Level::Warn => 1,
-        Level::Error => 2,
+        Level::Error => crate::exit::EX_HEALTH_ERROR,
     }
 }
 

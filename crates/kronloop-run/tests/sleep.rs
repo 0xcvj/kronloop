@@ -157,6 +157,7 @@ fn reset_env() {
         "KRONLOOP_UPKEEP_WAIT_MS",
         "KRONLOOP_SLEEP_BOT_RETRY_MS",
         "KRONLOOP_UPKEEP_SCALE",
+        "KRONLOOP_SLEEP_DEADLINE_MS",
         "KRONLOOP_UPKEEP_POLL_MS",
         "KRONLOOP_BOT_LOCK_WAIT_MS",
         "KRONLOOP_RUN_ID",
@@ -1162,8 +1163,11 @@ fn sleep_log(h: &H) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fix_pass_and_answer_each_hit_their_cap() {
     let h = H::new().await;
-    // 1/2000 scale: fix 300 s → 150 ms, answer 300 s → 150 ms, 30 min → 900 ms.
-    std::env::set_var("KRONLOOP_UPKEEP_SCALE", "2000");
+    // 1/400 scale: fix 300 s → 750 ms, answer 300 s → 750 ms. The deadline
+    // is set apart (60 s), so a slow machine cannot skip a later call; the
+    // 30-minute deadline has its own test.
+    std::env::set_var("KRONLOOP_UPKEEP_SCALE", "400");
+    std::env::set_var("KRONLOOP_SLEEP_DEADLINE_MS", "60000");
     move_question(&h).await;
     h.note(&h.bot, "The CI runs on Fridays.", None).await;
     let before = h.live_files(&h.bot);
@@ -1173,14 +1177,15 @@ async fn fix_pass_and_answer_each_hit_their_cap() {
         "sleep",
         &format!("{DROP_ALL}mkdir -p files/projects\nprintf 'no front matter\\n' > files/projects/bad.md\n"),
     );
-    h.hook("fix", "sleep 5\n");
-    h.hook("answer", "sleep 5\n");
+    h.hook("fix", "sleep 30\n");
+    h.hook("answer", "sleep 30\n");
     let started = Instant::now();
     h.sleep(&h.bot, SleepTrigger::Schedule).await;
     let took = started.elapsed();
     assert!(
-        took < Duration::from_millis(900 + 1_500),
-        "ends inside the scaled 30 minutes: {took:?}"
+        took < Duration::from_secs(20),
+        "the cap cut the 30-second call: {took:?}\n{}",
+        sleep_log(&h)
     );
     let calls: Vec<String> = h
         .calls()
@@ -1210,8 +1215,11 @@ async fn fix_pass_and_answer_each_hit_their_cap() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn judge_hits_its_cap() {
     let h = H::new().await;
-    // 1/2000 scale: judge 120 s → 60 ms, 30 min → 900 ms.
-    std::env::set_var("KRONLOOP_UPKEEP_SCALE", "2000");
+    // 1/400 scale: judge 120 s → 300 ms. The deadline is set apart (60 s),
+    // so a slow machine cannot skip the judge; the 30-minute deadline has
+    // its own test.
+    std::env::set_var("KRONLOOP_UPKEEP_SCALE", "400");
+    std::env::set_var("KRONLOOP_SLEEP_DEADLINE_MS", "60000");
     move_question(&h).await;
     h.note(&h.bot, "The CI runs on Fridays.", None).await;
     h.hook("sleep", DROP_ALL);
@@ -1228,21 +1236,22 @@ printf '%s\n' "$*" | grep '^## ' | while read -r h; do
 done
 "###,
     );
-    h.hook("judge", "sleep 5\n");
+    h.hook("judge", "sleep 30\n");
     let started = Instant::now();
     h.sleep(&h.bot, SleepTrigger::Schedule).await;
     let took = started.elapsed();
     assert!(
-        took < Duration::from_millis(900 + 1_500),
-        "ends inside the scaled 30 minutes: {took:?}"
+        took < Duration::from_secs(20),
+        "the cap cut the 30-second call: {took:?}\n{}",
+        sleep_log(&h)
     );
     let calls: Vec<String> = h
         .calls()
         .iter()
         .map(|c| c.split(' ').next().unwrap().to_string())
         .collect();
-    assert_eq!(calls, ["sleep", "answer", "judge"]);
     let log = sleep_log(&h);
+    assert_eq!(calls, ["sleep", "answer", "judge"], "{log}");
     assert!(
         log.lines()
             .any(|l| l.contains("upkeep judge:") && l.contains("timed out")),
