@@ -224,6 +224,9 @@ export interface MemoryRelated { id: string; items: MemoryRelatedItem[]; danglin
 
 export type MemoryRevisionSource =
   | "run" | "manual" | "revert" | "consolidation" | "migration" | "manual_external" | "chat" | "task" | "test_revert";
+/** One open run manifest after the owner's retry (`memory_recover`). */
+export interface PutBackRetry { run_id: string; put_back: string[]; still_failing: string[] }
+
 /** A first-seen host: written by exposed or external content, not cleared yet. */
 export interface MemorySeenHost {
   host: string;

@@ -485,6 +485,51 @@ fn hosts_lists_first_seen_until_cleared() {
 }
 
 #[test]
+fn recover_retries_a_capped_put_back() {
+    let td = tempfile::tempdir().unwrap();
+    let bot = layout2_bot(&td);
+    let rel = "digests/day/2026-11-19.md";
+    let path = mem_path(&td, &bot, rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "a digest\n").unwrap();
+    // An open manifest whose put-back failed three times (retries stopped).
+    let manifest = dirs(&td).kronbot_dir(&bot).join("run/run-x/manifest.json");
+    let b = bot.clone();
+    core(&td, async move |_repo, dirs| {
+        kronloop_core::memory::manifest::open(dirs, &b, "run-x").unwrap();
+    });
+    let mut m: Value = serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
+    m["unresolved"] = json!([rel]);
+    m["put_back_failures"] = json!(3);
+    std::fs::write(&manifest, m.to_string()).unwrap();
+    // Forced failure: a folder where the file belongs.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let health = run(&td, &["memory", "health", "--bot", "bot"]);
+    let (out, _) = text(&health);
+    assert!(
+        out.contains("put-back failed 3 times for digests/day/2026-11-19.md")
+            && out.contains("kronloopctl memory recover --bot bot"),
+        "{out}"
+    );
+
+    // Still blocked: one more try, refused with the file named.
+    let err = refused(&td, &["memory", "recover", "--bot", "bot"]);
+    assert!(
+        err.contains("put-back failed again for digests/day/2026-11-19.md"),
+        "{err}"
+    );
+
+    // Fixed: put back, manifest closed, health no longer names it.
+    std::fs::remove_dir(&path).unwrap();
+    let out = ok(&td, &["memory", "recover", "--bot", "bot"]);
+    assert_eq!(out[0]["put_back"], json!([rel]), "{out}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "a digest\n");
+    let (out, _) = text(&run(&td, &["memory", "health", "--bot", "bot"]));
+    assert!(!out.contains("put-back failed"), "{out}");
+}
+
+#[test]
 fn review_trust_clears_label() {
     let td = tempfile::tempdir().unwrap();
     let bot = layout2_bot(&td);

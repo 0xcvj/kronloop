@@ -30,6 +30,17 @@ pub const PENDING_NOTES_WARN: i64 = 40;
 pub const REVIEW_ITEM_WARN_MS: i64 = 7 * DAY_MS;
 /// A run manifest open longer than this is a warning.
 pub const OPEN_MANIFEST_WARN_MS: i64 = DAY_MS;
+
+/// The health line of a put-back whose retries stopped. The desktop shows a
+/// Try again button next to a line with this start.
+pub const PUT_BACK_FAILED_PREFIX: &str = "put-back failed";
+
+pub fn put_back_failed_line(file: &str, slug: &str) -> String {
+    format!(
+        "{PUT_BACK_FAILED_PREFIX} {} times for {file}; fix its permissions, then press Try again (or run `kronloopctl memory recover --bot {slug}`)",
+        manifest::MAX_PUT_BACK_FAILURES
+    )
+}
 /// The health line of a layout 2 bot without its sleep schedule.
 pub const SLEEP_SCHEDULE_MISSING: &str = "no sleep schedule — install it";
 /// How far ahead `job_collisions` looks.
@@ -470,7 +481,14 @@ impl Repo {
         if legacy_block {
             warns.push("the legacy MEMORY.md block is still loaded".into());
         }
-        let stale = manifest::list_open(dirs, &bot.id)?
+        let open = manifest::list_open(dirs, &bot.id)?;
+        // Retries stopped after three failed put-backs: one line per file.
+        for m in open.iter().filter(|m| m.put_back_capped()) {
+            for file in &m.unresolved {
+                errors.push(put_back_failed_line(file, &bot.slug));
+            }
+        }
+        let stale = open
             .iter()
             .filter(|m| m.runner_started_at < now - OPEN_MANIFEST_WARN_MS)
             .count();

@@ -330,6 +330,8 @@ pub enum MemoryCmd {
     Review(MemReview),
     /// List the bot's first-seen hosts (not cleared yet); clear one with `review --clear-host`.
     Hosts(MemBot),
+    /// Try once more to put back files a run's commit could not (also after three failed tries).
+    Recover(MemBot),
     /// List open proposals, or approve / reject one.
     Proposals(MemProposals),
     /// The owner profile every bot loads: show it, or replace it.

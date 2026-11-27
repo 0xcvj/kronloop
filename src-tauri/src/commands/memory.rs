@@ -539,6 +539,39 @@ pub async fn memory_clear_host(
     api(memory_ops::clear_host(&state.repo, &bot, &host, in_run()).await)
 }
 
+/// One more try to put back what a run's commit could not (the health
+/// line's Try again). A file that still fails is a refusal naming it.
+pub(crate) async fn recover(
+    repo: &Repo,
+    dirs: &Dirs,
+    bot: &str,
+    in_run: bool,
+) -> CoreResult<Vec<kronloop_core::memory::commit::PutBackRetry>> {
+    let out = memory_ops::recover(repo, dirs, bot, in_run).await?;
+    let failing: Vec<&str> = out
+        .iter()
+        .flat_map(|r| r.still_failing.iter().map(String::as_str))
+        .collect();
+    if !failing.is_empty() {
+        return Err(memory_ops::invalid(
+            "put_back",
+            format!(
+                "put-back failed again for {}; fix its permissions and try again",
+                failing.join(", ")
+            ),
+        ));
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn memory_recover(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+) -> Res<Vec<kronloop_core::memory::commit::PutBackRetry>> {
+    api(recover(&state.repo, &state.dirs, &bot, in_run()).await)
+}
+
 /// The bot's first-seen hosts (not cleared yet). Reads only.
 #[tauri::command]
 pub async fn memory_seen_hosts(
@@ -1913,6 +1946,33 @@ mod tests {
         assert!(memory_ops::clear_host(&f.repo, "bot", "  ", false)
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn recover_puts_back_and_refuses_while_blocked() {
+        use kronloop_core::memory::manifest;
+        let f = fx(true).await;
+        let rel = "digests/day/2026-11-19.md";
+        let path = f.dirs.kronbot_memory_dir(&f.bot).join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "a digest\n").unwrap();
+        let m = manifest::open(&f.dirs, &f.bot, "run-x").unwrap();
+        let file = f.dirs.kronbot_dir(&f.bot).join("run/run-x/manifest.json");
+        let mut capped = m.clone();
+        capped.unresolved = vec![rel.to_string()];
+        capped.put_back_failures = manifest::MAX_PUT_BACK_FAILURES;
+        std::fs::write(&file, serde_json::to_string(&capped).unwrap()).unwrap();
+        // Forced failure: a folder where the file belongs.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(recover(&f.repo, &f.dirs, "bot", true).await.is_err());
+        let err = recover(&f.repo, &f.dirs, "bot", false).await.unwrap_err();
+        assert!(msg(err).contains("put-back failed again for digests/day/2026-11-19.md"));
+        std::fs::remove_dir(&path).unwrap();
+        let out = recover(&f.repo, &f.dirs, "bot", false).await.unwrap();
+        assert_eq!(out[0].put_back, vec![rel.to_string()]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a digest\n");
+        assert!(manifest::list_open(&f.dirs, &f.bot).unwrap().is_empty());
     }
 
     #[tokio::test]

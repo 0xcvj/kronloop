@@ -10,7 +10,10 @@ import { useKronbot, useMemoryHealth } from "@/lib/queries";
 import type { Kronbot, MemoryRestoreResult } from "@/types/relay";
 import { MessageLine, SectionHead, dateTime, errorText, useMemoryAction } from "./shared";
 
-/** Quarantine and release, restore to a time (with undo), the legacy block, downgrade. */
+/** Start of the health line of a put-back whose retries stopped (core `PUT_BACK_FAILED_PREFIX`). */
+const PUT_BACK_FAILED = "put-back failed";
+
+/** Put-backs that stopped retrying, quarantine and release, restore to a time (with undo), the legacy block, downgrade. */
 export function SafetyPart({ bot: initial, onNotice }: { bot: Kronbot; onNotice?: (text: string) => void }) {
   const qc = useQueryClient();
   const scope = useRef<HTMLDivElement>(null);
@@ -77,10 +80,27 @@ export function SafetyPart({ bot: initial, onNotice }: { bot: Kronbot; onNotice?
     }, { failure: "Could not downgrade" });
   }
 
+  // Put-backs whose retries stopped (health lines from the backend).
+  const putBackLines = (mine?.lines ?? []).filter(line => line.startsWith(PUT_BACK_FAILED));
+
+  function tryPutBackAgain() {
+    void action.run("recover", async () => {
+      const out = await ipc.memoryRecover(bot.id);
+      await refresh();
+      const files = out.flatMap(row => row.put_back);
+      return files.length ? `Put back: ${files.join(", ")}.` : "Nothing was waiting to be put back.";
+    }, { failure: "Could not put back" });
+  }
+
   const busy = action.pending !== null;
   const spin = (key: string) => action.pending === key && <Loader2Icon className="size-4 motion-safe:animate-spin" />;
   return <div ref={scope} className="space-y-8 max-w-2xl">
     <MessageLine message={action.message} reduced={action.reduced} />
+    {putBackLines.length > 0 && <section className="space-y-3">
+      <SectionHead>Put back</SectionHead>
+      {putBackLines.map(line => <p key={line} className="text-sm text-destructive">{line}</p>)}
+      <Button variant="outline" disabled={busy} onClick={tryPutBackAgain}>{spin("recover")}Try again</Button>
+    </section>}
     <section className="space-y-3">
       <SectionHead>Quarantine</SectionHead>
       {bot.quarantined_at != null ? <>

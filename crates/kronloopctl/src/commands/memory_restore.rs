@@ -67,3 +67,31 @@ pub async fn run(rt: &Runtime, args: MemRestore, json: bool) -> anyhow::Result<(
     }
     Ok(())
 }
+
+/// `memory recover --bot B`: one more try to put back what a run's commit
+/// could not. Fails (exit 2) when a file still cannot be put back.
+pub async fn recover(rt: &Runtime, args: crate::cli::MemBot, json: bool) -> anyhow::Result<()> {
+    owner_only("retrying a put-back")?;
+    let out = memory_ops::recover(&rt.repo, &rt.dirs, &args.bot, false).await?;
+    let failing: Vec<&String> = out.iter().flat_map(|r| r.still_failing.iter()).collect();
+    if json {
+        print_json(&serde_json::to_value(&out)?)?;
+    } else {
+        for r in &out {
+            for file in &r.put_back {
+                println!("put back {file} (run {})", r.run_id);
+            }
+        }
+        if out.is_empty() {
+            println!("nothing waits to be put back");
+        }
+    }
+    if !failing.is_empty() {
+        let names: Vec<&str> = failing.iter().map(|s| s.as_str()).collect();
+        anyhow::bail!(
+            "put-back failed again for {}; fix its permissions and try again",
+            names.join(", ")
+        );
+    }
+    Ok(())
+}

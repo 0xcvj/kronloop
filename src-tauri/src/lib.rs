@@ -115,6 +115,7 @@ pub fn run() {
             commands::memory::memory_trust_revision,
             commands::memory::memory_clear_host,
             commands::memory::memory_seen_hosts,
+            commands::memory::memory_recover,
             commands::memory::memory_list_notes,
             commands::memory::memory_add_note,
             commands::memory::memory_review_list,
