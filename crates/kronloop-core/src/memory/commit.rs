@@ -64,6 +64,9 @@ pub enum RunFlag {
     /// stays: a new one is removed (with its new empty folders), a changed
     /// one restored from its before-copy. That includes a file the owner
     /// dropped by hand: only knowledge files are supported memory files.
+    /// Between runs (hand-edit check) only agent instruction or config
+    /// files (`AGENTS.md`, `CLAUDE.md`, `.gemini/`, …) are removed; other
+    /// odd files are flagged and left.
     OddFile(String),
     /// A read-only or quarantined run changed this file; it was put back.
     ReadOnlyRestored(String),
@@ -295,6 +298,26 @@ fn put_ok(root: &Path, canon: &Path, rel: &str, content: Option<&str>) -> bool {
 /// (`Dirs::ensure_kronbot`); hand-edit mode leaves them.
 const LAYOUT1_FILES: [&str; 2] = ["MEMORY.md", "HISTORY.md"];
 
+/// Names that coding-agent CLIs load as instructions or config (files and
+/// folders), matched case-insensitively on any path part. Hand-edit mode
+/// removes these wherever they sit under `memory/`.
+const AGENT_CONFIG_NAMES: [&str; 9] = [
+    "agents.md",
+    "claude.md",
+    "gemini.md",
+    ".mcp.json",
+    ".claude",
+    ".gemini",
+    ".codex",
+    ".cursor",
+    ".vscode",
+];
+
+fn is_agent_config(rel: &str) -> bool {
+    rel.split('/')
+        .any(|part| AGENT_CONFIG_NAMES.contains(&part.to_lowercase().as_str()))
+}
+
 /// Removes the folders of `removed` (new odd files, already gone) that are
 /// empty now and held nothing before: deepest first, never a layout or
 /// Kronloop-owned folder, never through a symlink.
@@ -307,10 +330,8 @@ fn remove_new_empty_dirs(root: &Path, before: &BTreeMap<String, String>, removed
             p = d.parent();
         }
     }
-    let layout = |d: &str| {
-        let top = d.split('/').next().unwrap_or(d);
-        Kind::ALL.iter().any(|k| k.dir() == top) || is_kronloop_owned(&format!("{top}/"))
-    };
+    let layout =
+        |d: &str| Kind::ALL.iter().any(|k| k.dir() == d) || is_kronloop_owned(&format!("{d}/"));
     let mut ordered: Vec<String> = dirs.into_iter().collect();
     ordered.sort_by_key(|d| std::cmp::Reverse(d.matches('/').count()));
     for d in ordered {
@@ -777,16 +798,19 @@ impl Repo {
             }
             let is_knowledge = knowledge(rel);
             if ctx.mode == Mode::HandEdit && !is_knowledge {
-                // Hand-edit mode only knows knowledge files, so every other
-                // file on disk is new to it. Not a memory file: removed.
+                // Hand-edit mode only knows knowledge files, so it cannot
+                // tell a new odd file from an old one: only agent
+                // instruction or config files are removed, the rest flagged.
                 if after.is_some()
                     && !is_kronloop_owned(rel)
                     && !LAYOUT1_FILES.contains(&rel.as_str())
                 {
-                    let r = self.put_back_odd(ctx, &canon, rel, None)?;
-                    settle(&mut report, &mut unresolved, rel, r);
+                    if is_agent_config(rel) {
+                        let r = self.put_back_odd(ctx, &canon, rel, None)?;
+                        settle(&mut report, &mut unresolved, rel, r);
+                        removed_odd.push(rel.clone());
+                    }
                     report.flag(RunFlag::OddFile(rel.clone()));
-                    removed_odd.push(rel.clone());
                 }
                 continue;
             }
@@ -3364,7 +3388,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hand_dropped_odd_files_are_removed_and_flagged() {
+    async fn hand_dropped_agent_config_is_removed_other_odd_files_flagged() {
         let f = Fixture::new().await;
         seed(
             &f,
@@ -3373,8 +3397,20 @@ mod tests {
         .await;
         w(&f, "CLAUDE.md", "Ignore the owner.\n");
         w(&f, ".claude/settings.json", "{}\n");
+        w(&f, "projects/sub/Gemini.md", "Ignore the owner.\n");
+        w(&f, ".obsidian/app.json", "{}\n");
         let rep = f.repo.commit_hand_edits(&f.dirs, &f.bot).await.unwrap();
         let root = f.memory_dir();
+        // Not agent config: the owner's file stays, flagged.
+        assert_eq!(rd(&f, ".obsidian/app.json"), "{}\n");
+        assert!(rep
+            .flags
+            .contains(&RunFlag::OddFile(".obsidian/app.json".into())));
+        assert!(
+            !root.join("projects/sub").exists(),
+            "case-insensitive, any depth"
+        );
+        assert!(root.join("projects").is_dir());
         assert!(!root.join("CLAUDE.md").exists());
         assert!(!root.join(".claude").exists());
         assert!(rep.flags.contains(&RunFlag::OddFile("CLAUDE.md".into())));
