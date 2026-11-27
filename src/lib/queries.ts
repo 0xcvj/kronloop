@@ -272,6 +272,13 @@ export function useMemorySetSleepTime(bot: string) {
 export function useMemorySleepInstall(bot: string) {
   return useSleepMutation(() => ipc.memorySleepInstall(bot));
 }
+export function useMemoryTestRun(bot: string) {
+  return useSleepMutation((layer2: boolean) => ipc.memoryTestRun(bot, layer2));
+}
+/** A read: nothing to refresh after it. */
+export function useMemorySleepDryRun(bot: string) {
+  return useMutation({ mutationFn: () => ipc.memorySleepDryRun(bot) });
+}
 export function useMemoryTestSaveQuestion(bot: string) {
   return useSleepMutation((args: { question: TestQuestionInput; replace?: string | null }) =>
     ipc.memoryTestSaveQuestion(bot, args.question, args.replace));
