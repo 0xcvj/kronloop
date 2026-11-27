@@ -365,6 +365,40 @@ impl Repo {
         Ok(rows.len() as u64)
     }
 
+    /// "Run again, allow this once" (spec §4.6): the run may allow, once, the
+    /// call of `ask_id`. Only a `denied` or `timed_out` request of the same
+    /// job qualifies.
+    pub async fn set_run_preallowed(&self, run_id: &str, ask_id: &str) -> CoreResult<()> {
+        let found: Option<(AskState, Option<String>)> = sqlx::query_as(
+            "SELECT a.state, r.job_id FROM ask_requests a LEFT JOIN runs r ON r.id = a.run_id \
+             WHERE a.id = ?",
+        )
+        .bind(ask_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((state, job_id)) = found else {
+            return Err(invalid("preallow", "no such request"));
+        };
+        if !matches!(state, AskState::Denied | AskState::TimedOut) {
+            return Err(invalid(
+                "preallow",
+                "only a refused or unanswered request can be allowed once",
+            ));
+        }
+        let done = sqlx::query(
+            "UPDATE runs SET preallowed_ask_id = ? WHERE id = ? AND job_id IS ?",
+        )
+        .bind(ask_id)
+        .bind(run_id)
+        .bind(job_id)
+        .execute(&self.pool)
+        .await?;
+        if done.rows_affected() == 0 {
+            return Err(invalid("preallow", "the request belongs to another job"));
+        }
+        Ok(())
+    }
+
     /// "Run again, allow this once": true when this run was started with a
     /// pre-allowed request whose input hash matches, and clears it so the
     /// allowance is used once.

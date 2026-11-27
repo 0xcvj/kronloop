@@ -62,6 +62,10 @@ pub struct ProbeInputs {
     pub memory: Segment,
     pub next_fire_ms: Option<i64>,
     pub version: String,
+    /// `claude --version`, first word (`2.1.332`); `None` when unknown.
+    pub claude_version: Option<String>,
+    /// An enabled job runs with "Full access, ask first".
+    pub ask_first_jobs: bool,
 }
 fn segment(level: Level, label: impl Into<String>, detail: Option<String>) -> Segment {
     Segment {
@@ -172,6 +176,26 @@ pub fn summarize(i: ProbeInputs) -> HealthReport {
                     Level::Warn,
                     "Ollama not running",
                     Some("run `ollama serve`".into()),
+                ),
+            });
+        }
+    }
+    if i.ask_first_jobs && i.claude_path.is_some() {
+        let checked = i
+            .claude_version
+            .as_deref()
+            .is_some_and(|v| crate::ask::ASK_FIRST_CHECKED_CLAUDE.contains(&v));
+        if !checked {
+            let version = i.claude_version.as_deref().unwrap_or("(version unknown)");
+            runtimes.push(RuntimeHealth {
+                kind: RuntimeKind::Claude,
+                segment: segment(
+                    Level::Warn,
+                    format!("Claude Code {version} not checked with Ask me first"),
+                    Some(format!(
+                        "Checked versions: {}",
+                        crate::ask::ASK_FIRST_CHECKED_CLAUDE.join(", ")
+                    )),
                 ),
             });
         }
@@ -418,8 +442,23 @@ pub async fn run_probes(
             });
         ProbeResult::Ok(if selected { Some(true) } else { None })
     });
-    let (codex_auth, ollama_up, gemini_auth) =
-        tokio::join!(codex_probe, ollama_probe, gemini_probe);
+    let ask_first_jobs = match &jobs {
+        Ok(Ok(jobs)) => jobs
+            .iter()
+            .any(|j| j.enabled && j.deleted_at.is_none() && j.ask_first),
+        _ => false,
+    };
+    let version_probe = async {
+        match claude_path.as_ref().filter(|_| ask_first_jobs) {
+            Some(path) => match command(path, &["--version"]).await {
+                ProbeResult::Ok(text) => parse_claude_version(&text),
+                _ => None,
+            },
+            None => None,
+        }
+    };
+    let (codex_auth, ollama_up, gemini_auth, claude_version) =
+        tokio::join!(codex_probe, ollama_probe, gemini_probe, version_probe);
     let now = chrono::Utc::now();
     let (enabled_jobs, next_fire_ms) = match jobs {
         Ok(Ok(jobs)) => {
@@ -481,7 +520,17 @@ pub async fn run_probes(
         memory,
         next_fire_ms,
         version: version.into(),
+        claude_version,
+        ask_first_jobs,
     })
+}
+
+/// `2.1.332 (Claude Code)` → `2.1.332`.
+fn parse_claude_version(text: &str) -> Option<String> {
+    text.split_whitespace()
+        .next()
+        .filter(|v| v.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        .map(str::to_string)
 }
 
 #[cfg(test)]
@@ -505,7 +554,38 @@ mod tests {
             memory: segment(Level::Ok, "Memory", None),
             next_fire_ms: Some(123),
             version: "0.5.1".into(),
+            claude_version: Some("2.1.332".into()),
+            ask_first_jobs: false,
         }
+    }
+    #[test]
+    fn health_warns_on_unchecked_claude_version() {
+        // No ask-first job: no warning, whatever the version.
+        let mut i = inputs();
+        i.claude_version = Some("9.9.9".into());
+        assert!(summarize(i).runtimes.is_empty());
+        // A checked version: no warning.
+        let mut i = inputs();
+        i.ask_first_jobs = true;
+        assert!(summarize(i).runtimes.is_empty());
+        // An unchecked one warns; Claude itself stays ok (runs go on).
+        let mut i = inputs();
+        i.ask_first_jobs = true;
+        i.claude_version = Some("2.2.0".into());
+        let r = summarize(i);
+        assert_eq!(r.claude.level, Level::Ok);
+        assert_eq!(r.runtimes.len(), 1);
+        assert_eq!(r.runtimes[0].kind, RuntimeKind::Claude);
+        assert_eq!(r.runtimes[0].segment.level, Level::Warn);
+        assert_eq!(
+            r.runtimes[0].segment.label,
+            "Claude Code 2.2.0 not checked with Ask me first"
+        );
+        assert_eq!(
+            parse_claude_version("2.1.332 (Claude Code)\n").as_deref(),
+            Some("2.1.332")
+        );
+        assert_eq!(parse_claude_version("oops"), None);
     }
     #[test]
     fn memory_segment_reaches_the_report() {

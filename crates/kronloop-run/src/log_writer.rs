@@ -77,6 +77,19 @@ impl TimestampingWriter {
     }
 }
 
+/// `text` with every secret value of at least [`MIN_MASK_LEN`] characters
+/// replaced by `***`, the way the run log masks them.
+pub fn mask_text(text: &str, values: &[String]) -> String {
+    let mut masks: Vec<Vec<u8>> = values
+        .iter()
+        .filter(|value| value.chars().count() >= MIN_MASK_LEN)
+        .map(|value| value.as_bytes().to_vec())
+        .collect();
+    masks.sort_by_key(|mask| std::cmp::Reverse(mask.len()));
+    masks.dedup();
+    String::from_utf8_lossy(&mask_line(text.as_bytes(), &masks)).into_owned()
+}
+
 /// Replace every exact occurrence of each mask (longest first) with `***`.
 fn mask_line(line: &[u8], masks: &[Vec<u8>]) -> Vec<u8> {
     let mut out = line.to_vec();

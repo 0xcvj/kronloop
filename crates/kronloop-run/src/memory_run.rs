@@ -15,7 +15,7 @@ use crate::log_writer::{Stream, TimestampingWriter};
 use kronloop_core::db::Repo;
 use kronloop_core::job::{Job, MemoryAccess};
 use kronloop_core::kronbot::invocation::{
-    build_invocation, build_invocation_layout2, effective_runtime, layout2_tools, Invocation,
+    build_invocation_layout2, build_invocation_with_hook, effective_runtime, layout2_tools, Invocation,
     Layout2Input,
 };
 use kronloop_core::kronbot::memory::RevisionSource;
@@ -225,6 +225,7 @@ pub async fn before_spawn(
         && pins.error.is_none()
         && pins.failed.is_empty()
         && qualifies_for_pin(&caps, &bot_dir);
+    let ask_hook = crate::ask_hook::job_hook();
     let invocation = build_invocation_layout2(Layout2Input {
         job,
         task: task.to_string(),
@@ -234,6 +235,7 @@ pub async fn before_spawn(
         context_text: &block.text,
         pin_settings: pin,
         claude_block_via_file: block_via_file,
+        ask_hook: ask_hook.as_ref(),
     });
     caps.pinned_settings = invocation.pinned_settings;
     let trust = classify(&caps, &bot_dir, policy);
@@ -358,7 +360,13 @@ async fn fallback(
         lines.push(format!("memory: saving the trust label failed: {error}"));
     }
     // Identity only: no memory folder, no contract, no memory block.
-    let invocation = build_invocation(job, task.to_string(), Some(bot), None);
+    let invocation = build_invocation_with_hook(
+        job,
+        task.to_string(),
+        Some(bot),
+        None,
+        crate::ask_hook::job_hook().as_ref(),
+    );
     // Leave nothing behind from a half-built block.
     let _ = std::fs::remove_file(dirs.kronbot_run_dir(&bot.id, run_id).join("context.md"));
     Prepared {

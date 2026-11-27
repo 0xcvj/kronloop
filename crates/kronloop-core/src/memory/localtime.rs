@@ -177,6 +177,19 @@ pub fn log_stamp(ms: i64) -> Option<String> {
     in_zone!(log_stamp_in(ms))
 }
 
+/// Wall-clock hours and minutes in local time (`14:05`), for "answer by".
+pub fn clock_hm(ms: i64) -> Option<String> {
+    in_zone!(clock_hm_in(ms))
+}
+
+pub fn clock_hm_in<Tz: TimeZone>(tz: &Tz, ms: i64) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let t: DateTime<Tz> = tz.timestamp_millis_opt(ms).single()?;
+    Some(t.format("%H:%M").to_string())
+}
+
 pub fn log_stamp_in<Tz: TimeZone>(tz: &Tz, ms: i64) -> Option<String>
 where
     Tz::Offset: std::fmt::Display,
@@ -341,6 +354,16 @@ mod tests {
         let got = log_stamp(t);
         set_test_offset_min(Some(0));
         assert_eq!(got.as_deref(), Some("2026-11-27 04:58:02.500 +05:45"));
+    }
+
+    #[test]
+    fn clock_hm_is_local_wall_time() {
+        let t = utc("2026-11-26T23:13:02.500Z");
+        assert_eq!(clock_hm_in(&tz(60), t).as_deref(), Some("00:13"));
+        set_test_offset_min(Some(-480));
+        let got = clock_hm(t);
+        set_test_offset_min(Some(0));
+        assert_eq!(got.as_deref(), Some("15:13"));
     }
 
     #[test]
