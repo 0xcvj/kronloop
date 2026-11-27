@@ -101,6 +101,16 @@ impl Repo {
     pub async fn create_job(&self, dirs: &Dirs, mut new: NewJob) -> CoreResult<Job> {
         crate::schema::validate_new(&new)?;
         new.cron = crate::cron::normalize_expression(&new.cron)?;
+        let runtime_kind = self
+            .job_runtime_kind(new.runtime.as_ref(), new.kronbot_id.as_deref())
+            .await?;
+        // A new Kronbot job on Claude asks first unless the owner chose otherwise.
+        let ask_first = new.ask_first.unwrap_or(
+            new.kronbot_id.is_some()
+                && runtime_kind == crate::runtime::RuntimeKind::Claude
+                && !new.dangerously_skip_permissions,
+        );
+        crate::schema::check_ask_first(ask_first, new.dangerously_skip_permissions, runtime_kind)?;
         let id = uuid::Uuid::now_v7().to_string();
         let now = chrono::Utc::now().timestamp_millis();
         let prompt_path = dirs.prompt_path(&id);
@@ -113,8 +123,9 @@ impl Repo {
         sqlx::query(
             "INSERT INTO jobs (id, name, cron, prompt_path, enabled, model, cwd, \
              allowed_tools, mcp, env, timeout_sec, dangerously_skip_permissions, \
-             post_run_hook, secret_keys, run_once, created_at, updated_at, env_mode) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+             post_run_hook, secret_keys, run_once, created_at, updated_at, env_mode, \
+             kronbot_id, runtime, ask_first) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
         )
         .bind(&id)
         .bind(&new.name)
@@ -138,6 +149,13 @@ impl Repo {
         .bind(now)
         .bind(now)
         .bind(new.env_mode.unwrap_or(EnvMode::Clean))
+        .bind(new.kronbot_id.as_deref())
+        .bind(
+            new.runtime
+                .as_ref()
+                .map(|v| serde_json::to_string(v).unwrap()),
+        )
+        .bind(ask_first as i64)
         .execute(&mut *tx)
         .await?;
 
@@ -156,6 +174,7 @@ impl Repo {
              CAST(dangerously_skip_permissions AS BOOLEAN) AS dangerously_skip_permissions, \
              post_run_hook, secret_keys, \
              CAST(run_once AS BOOLEAN) AS run_once, \
+             CAST(ask_first AS BOOLEAN) AS ask_first, \
              runtime, kronbot_id, kind, memory_access, env_mode, deleted_at, created_at, updated_at FROM jobs WHERE id = ?1 AND deleted_at IS NULL",
         )
         .bind(id)
@@ -175,6 +194,7 @@ impl Repo {
              CAST(dangerously_skip_permissions AS BOOLEAN) AS dangerously_skip_permissions, \
              post_run_hook, secret_keys, \
              CAST(run_once AS BOOLEAN) AS run_once, \
+             CAST(ask_first AS BOOLEAN) AS ask_first, \
              runtime, kronbot_id, kind, memory_access, env_mode, deleted_at, created_at, updated_at \
              FROM jobs WHERE name = ?1 AND deleted_at IS NULL",
         )
@@ -191,6 +211,7 @@ impl Repo {
              CAST(dangerously_skip_permissions AS BOOLEAN) AS dangerously_skip_permissions, \
              post_run_hook, secret_keys, \
              CAST(run_once AS BOOLEAN) AS run_once, \
+             CAST(ask_first AS BOOLEAN) AS ask_first, \
              runtime, kronbot_id, kind, memory_access, env_mode, deleted_at, created_at, updated_at FROM jobs ORDER BY created_at DESC"
         } else {
             "SELECT id, name, cron, prompt_path, CAST(enabled AS BOOLEAN) AS enabled, \
@@ -198,6 +219,7 @@ impl Repo {
              CAST(dangerously_skip_permissions AS BOOLEAN) AS dangerously_skip_permissions, \
              post_run_hook, secret_keys, \
              CAST(run_once AS BOOLEAN) AS run_once, \
+             CAST(ask_first AS BOOLEAN) AS ask_first, \
              runtime, kronbot_id, kind, memory_access, env_mode, deleted_at, created_at, updated_at FROM jobs WHERE deleted_at IS NULL ORDER BY created_at DESC"
         };
         let rows: Vec<Job> = sqlx::query_as::<_, Job>(sql).fetch_all(&self.pool).await?;
@@ -229,6 +251,13 @@ impl Repo {
         let secret_keys = patch.secret_keys.unwrap_or(current.secret_keys.clone());
         let run_once = patch.run_once.unwrap_or(current.run_once);
         let kronbot_id = patch.kronbot_id.unwrap_or(current.kronbot_id.clone());
+        let ask_first = patch.ask_first.unwrap_or(current.ask_first);
+        if ask_first {
+            let runtime_kind = self
+                .job_runtime_kind(runtime.as_ref(), kronbot_id.as_deref())
+                .await?;
+            crate::schema::check_ask_first(true, dangerously_skip_permissions, runtime_kind)?;
+        }
 
         if name != current.name && self.get_job_by_name(&name).await?.is_some() {
             return Err(CoreError::DuplicateName(name));
@@ -239,7 +268,8 @@ impl Repo {
             "UPDATE jobs SET name=?1, cron=?2, enabled=?3, model=?4, cwd=?5, \
              allowed_tools=?6, mcp=?7, env=?8, timeout_sec=?9, \
              dangerously_skip_permissions=?10, post_run_hook=?11, secret_keys=?12, \
-             run_once=?13, updated_at=?14, kronbot_id=?16, runtime=?17, memory_access=?18, env_mode=?19 WHERE id=?15",
+             run_once=?13, updated_at=?14, kronbot_id=?16, runtime=?17, memory_access=?18, env_mode=?19, \
+             ask_first=?20 WHERE id=?15",
         )
         .bind(&name)
         .bind(&cron)
@@ -264,6 +294,7 @@ impl Repo {
         .bind(runtime.as_ref().map(|v| serde_json::to_string(v).unwrap()))
         .bind(patch.memory_access.unwrap_or(current.memory_access))
         .bind(patch.env_mode.unwrap_or(current.env_mode))
+        .bind(ask_first as i64)
         .execute(&mut *tx)
         .await?;
         if let Some(body) = patch.prompt_body {
@@ -271,6 +302,25 @@ impl Repo {
         }
         tx.commit().await?;
         self.get_job(id).await
+    }
+
+    /// The runtime a job with these settings runs on: its own, else its
+    /// bot's, else Claude (`kronbot::invocation::effective_runtime`).
+    async fn job_runtime_kind(
+        &self,
+        runtime: Option<&crate::runtime::RuntimeSpec>,
+        kronbot_id: Option<&str>,
+    ) -> CoreResult<crate::runtime::RuntimeKind> {
+        let bot: Option<crate::kronbot::Kronbot> = match kronbot_id {
+            Some(id) => {
+                sqlx::query_as("SELECT * FROM kronbots WHERE id = ?")
+                    .bind(id)
+                    .fetch_optional(&self.pool)
+                    .await?
+            }
+            None => None,
+        };
+        Ok(crate::kronbot::invocation::effective_runtime_of(runtime, bot.as_ref()).kind)
     }
 
     /// Hard-delete a job row (no soft-delete column toggle). Used by the
@@ -1307,7 +1357,7 @@ mod tests {
         }
         assert_eq!(
             r.settings_get("schema_version").await.unwrap().as_deref(),
-            Some("14")
+            Some("15")
         );
     }
     #[tokio::test]
@@ -1442,6 +1492,9 @@ mod tests {
                 post_run_hook: None,
                 secret_keys: vec![],
                 run_once: false,
+                kronbot_id: None,
+                runtime: None,
+                ask_first: None,
             },
         )
         .await
@@ -1727,5 +1780,221 @@ mod tests {
         let after = chrono::Utc::now().timestamp_millis();
         assert!(run.started_at >= before && run.started_at <= after);
         assert_eq!(run.exit_code, Some(-1));
+    }
+
+    fn spec(kind: crate::runtime::RuntimeKind) -> crate::runtime::RuntimeSpec {
+        crate::runtime::RuntimeSpec {
+            kind,
+            codex_profile: None,
+            local_provider: None,
+        }
+    }
+
+    async fn ask_bot(repo: &Repo, dirs: &Dirs, name: &str, runtime: Option<&str>) -> String {
+        let input = serde_json::from_value(serde_json::json!({
+            "name": name, "role": "", "instructions": "", "working_style": "",
+            "default_runtime": runtime.map(|k| serde_json::json!({"kind": k})),
+        }))
+        .unwrap();
+        repo.create_kronbot(dirs, input).await.unwrap().id
+    }
+
+    fn ask_job(name: &str) -> NewJob {
+        serde_json::from_value(serde_json::json!({
+            "name": name, "cron": "* * * * *", "prompt_body": "x", "enabled": false
+        }))
+        .unwrap()
+    }
+
+    fn ask_first_refusal(res: CoreResult<Job>) -> String {
+        match res {
+            Err(CoreError::Validation { field, message }) if field == "ask_first" => message,
+            other => panic!("expected an ask_first refusal, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn new_kronbot_job_defaults_to_ask_first() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = test_dirs(&tmp);
+        let bot = ask_bot(&r, &d, "Asker", None).await;
+        for (name, runtime) in [
+            ("bot-default", None),
+            (
+                "bot-claude",
+                Some(spec(crate::runtime::RuntimeKind::Claude)),
+            ),
+        ] {
+            let mut new = ask_job(name);
+            new.kronbot_id = Some(bot.clone());
+            new.runtime = runtime.clone();
+            assert_eq!(new.ask_first, None);
+            let j = r.create_job(&d, new).await.unwrap();
+            assert!(j.ask_first, "{name}");
+            assert_eq!(j.kronbot_id.as_deref(), Some(bot.as_str()));
+            assert_eq!(j.runtime, runtime);
+            assert_eq!(r.get_job(&j.id).await.unwrap(), j);
+        }
+        // The owner can still choose otherwise when creating.
+        let mut new = ask_job("bot-tools");
+        new.kronbot_id = Some(bot.clone());
+        new.ask_first = Some(false);
+        assert!(!r.create_job(&d, new).await.unwrap().ask_first);
+    }
+
+    #[tokio::test]
+    async fn plain_job_defaults_to_no_ask_first() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = test_dirs(&tmp);
+        let plain = r.create_job(&d, ask_job("plain")).await.unwrap();
+        assert!(!plain.ask_first);
+        assert_eq!(plain.kronbot_id, None);
+        assert_eq!(plain.runtime, None);
+        // Attaching a bot later never switches an existing job.
+        let bot = ask_bot(&r, &d, "Later", None).await;
+        let attached = r
+            .update_job(
+                &d,
+                &plain.id,
+                JobPatch {
+                    kronbot_id: Some(Some(bot.clone())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!attached.ask_first);
+        // A bot job on another runtime keeps the tool list.
+        let codex_bot = ask_bot(&r, &d, "Codexer", Some("codex")).await;
+        let mut new = ask_job("codex-bot-job");
+        new.kronbot_id = Some(codex_bot);
+        assert!(!r.create_job(&d, new).await.unwrap().ask_first);
+        // The owner switches by hand, and back.
+        let on = r
+            .update_job(
+                &d,
+                &plain.id,
+                JobPatch {
+                    ask_first: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(on.ask_first);
+        let kept = r
+            .update_job(
+                &d,
+                &plain.id,
+                JobPatch {
+                    name: Some("renamed".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(kept.ask_first);
+        let off = r
+            .update_job(
+                &d,
+                &plain.id,
+                JobPatch {
+                    ask_first: Some(false),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!off.ask_first);
+    }
+
+    #[tokio::test]
+    async fn ask_first_with_skip_permissions_is_refused() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = test_dirs(&tmp);
+        const MSG: &str = "Full access, ask first can't be combined with Skip all checks.";
+        let mut new = ask_job("both");
+        new.ask_first = Some(true);
+        new.dangerously_skip_permissions = true;
+        assert_eq!(ask_first_refusal(r.create_job(&d, new).await), MSG);
+        // A bot job that skips checks is not defaulted into a refusal.
+        let bot = ask_bot(&r, &d, "Skipper", None).await;
+        let mut new = ask_job("bot-skip");
+        new.kronbot_id = Some(bot);
+        new.dangerously_skip_permissions = true;
+        let skip = r.create_job(&d, new).await.unwrap();
+        assert!(!skip.ask_first);
+        assert_eq!(
+            ask_first_refusal(
+                r.update_job(
+                    &d,
+                    &skip.id,
+                    JobPatch {
+                        ask_first: Some(true),
+                        ..Default::default()
+                    },
+                )
+                .await
+            ),
+            MSG
+        );
+        let mut new = ask_job("asker");
+        new.ask_first = Some(true);
+        let asker = r.create_job(&d, new).await.unwrap();
+        assert_eq!(
+            ask_first_refusal(
+                r.update_job(
+                    &d,
+                    &asker.id,
+                    JobPatch {
+                        dangerously_skip_permissions: Some(true),
+                        ..Default::default()
+                    },
+                )
+                .await
+            ),
+            MSG
+        );
+        assert!(r.get_job(&asker.id).await.unwrap().ask_first);
+    }
+
+    #[tokio::test]
+    async fn ask_first_on_codex_is_refused() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = test_dirs(&tmp);
+        const MSG: &str = "Full access, ask first needs Claude Code.";
+        let mut new = ask_job("codex");
+        new.runtime = Some(spec(crate::runtime::RuntimeKind::Codex));
+        new.ask_first = Some(true);
+        assert_eq!(ask_first_refusal(r.create_job(&d, new).await), MSG);
+        // The bot's runtime counts when the job has none of its own.
+        let codex_bot = ask_bot(&r, &d, "Codex bot", Some("codex")).await;
+        let mut new = ask_job("codex-bot");
+        new.kronbot_id = Some(codex_bot.clone());
+        new.ask_first = Some(true);
+        assert_eq!(ask_first_refusal(r.create_job(&d, new).await), MSG);
+        // The job's own Claude runtime wins over the bot's.
+        let mut new = ask_job("claude-on-codex-bot");
+        new.kronbot_id = Some(codex_bot.clone());
+        new.runtime = Some(spec(crate::runtime::RuntimeKind::Claude));
+        let j = r.create_job(&d, new).await.unwrap();
+        assert!(j.ask_first);
+        for patch in [
+            JobPatch {
+                runtime: Some(Some(spec(crate::runtime::RuntimeKind::Codex))),
+                ..Default::default()
+            },
+            JobPatch {
+                runtime: Some(None),
+                ..Default::default()
+            },
+        ] {
+            assert_eq!(ask_first_refusal(r.update_job(&d, &j.id, patch).await), MSG);
+        }
+        assert!(r.get_job(&j.id).await.unwrap().ask_first);
     }
 }

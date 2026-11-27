@@ -29,6 +29,9 @@ pub async fn run(rt: &Runtime, args: JobAdd, json: bool) -> anyhow::Result<()> {
         dangerously_skip_permissions: false,
         post_run_hook: None,
         secret_keys: vec![],
+        kronbot_id: None,
+        runtime: None,
+        ask_first: None,
     };
 
     let installer = SchedulerInstaller(rt.scheduler.as_ref());

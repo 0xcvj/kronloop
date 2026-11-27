@@ -52,6 +52,7 @@ mod tests {
             deleted_at: None,
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_000_000,
+            ask_first: false,
         };
         let s = serde_json::to_string(&j).unwrap();
         let j2: job::Job = serde_json::from_str(&s).unwrap();
@@ -84,7 +85,7 @@ mod tests {
     async fn repo_opens_and_migrates_in_memory() {
         let repo = db::Repo::open_in_memory().await.unwrap();
         let v = repo.settings_get("schema_version").await.unwrap();
-        assert_eq!(v.as_deref(), Some("14"));
+        assert_eq!(v.as_deref(), Some("15"));
     }
 
     #[test]
@@ -117,6 +118,9 @@ mod tests {
             post_run_hook: None,
             secret_keys: vec![],
             run_once: false,
+            kronbot_id: None,
+            runtime: None,
+            ask_first: None,
         };
         let tmp = tempfile::tempdir().unwrap();
         std::env::set_var("KRONLOOP_DATA_DIR", tmp.path());
@@ -163,6 +167,9 @@ mod tests {
                     post_run_hook: None,
                     secret_keys: vec![],
                     run_once: false,
+                    kronbot_id: None,
+                    runtime: None,
+                    ask_first: None,
                 },
             )
             .await
@@ -228,6 +235,9 @@ mod tests {
                     post_run_hook: Some("/usr/local/bin/notify".into()),
                     secret_keys: vec![],
                     run_once: false,
+                    kronbot_id: None,
+                    runtime: None,
+                    ask_first: None,
                 },
             )
             .await
@@ -306,6 +316,9 @@ mod tests {
             post_run_hook: None,
             secret_keys: vec![],
             run_once: false,
+            kronbot_id: None,
+            runtime: None,
+            ask_first: None,
         };
         repo.create_job(&dirs, make("dup")).await.unwrap();
         let err = repo.create_job(&dirs, make("dup")).await.unwrap_err();
@@ -340,6 +353,9 @@ mod tests {
             post_run_hook: None,
             secret_keys: vec![],
             run_once: false,
+            kronbot_id: None,
+            runtime: None,
+            ask_first: None,
         };
         let first = repo.create_job(&dirs, make("recyclable")).await.unwrap();
         repo.soft_delete_job(&dirs, &first.id).await.unwrap();
@@ -376,6 +392,9 @@ mod tests {
                     post_run_hook: None,
                     secret_keys: vec![],
                     run_once: false,
+                    kronbot_id: None,
+                    runtime: None,
+                    ask_first: None,
                 },
             )
             .await
@@ -424,6 +443,9 @@ mod tests {
             post_run_hook: None,
             secret_keys: vec![],
             run_once: false,
+            kronbot_id: None,
+            runtime: None,
+            ask_first: None,
         };
         schema::validate_new(&nj).unwrap();
     }
@@ -446,6 +468,9 @@ mod tests {
             post_run_hook: None,
             secret_keys: vec![],
             run_once: false,
+            kronbot_id: None,
+            runtime: None,
+            ask_first: None,
         };
         let err = schema::validate_new(&nj).unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "name"));
@@ -469,6 +494,9 @@ mod tests {
             post_run_hook: None,
             secret_keys: vec![],
             run_once: false,
+            kronbot_id: None,
+            runtime: None,
+            ask_first: None,
         };
         let err = schema::validate_new(&nj).unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "cron"));
@@ -492,6 +520,9 @@ mod tests {
             post_run_hook: None,
             secret_keys: vec![],
             run_once: false,
+            kronbot_id: None,
+            runtime: None,
+            ask_first: None,
         };
         let err = schema::validate_new(&nj).unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "prompt_body"));
@@ -524,6 +555,9 @@ mod tests {
                     post_run_hook: None,
                     secret_keys: vec![],
                     run_once: false,
+                    kronbot_id: None,
+                    runtime: None,
+                    ask_first: None,
                 },
             )
             .await
@@ -565,6 +599,9 @@ mod tests {
                     post_run_hook: None,
                     secret_keys: vec![],
                     run_once: false,
+                    kronbot_id: None,
+                    runtime: None,
+                    ask_first: None,
                 },
             )
             .await
@@ -612,6 +649,9 @@ mod tests {
                     post_run_hook: None,
                     secret_keys: vec![],
                     run_once: false,
+                    kronbot_id: None,
+                    runtime: None,
+                    ask_first: None,
                 },
             )
             .await
@@ -659,6 +699,9 @@ mod tests {
                     post_run_hook: None,
                     secret_keys: vec![],
                     run_once: false,
+                    kronbot_id: None,
+                    runtime: None,
+                    ask_first: None,
                 },
             )
             .await
@@ -703,6 +746,9 @@ mod tests {
             post_run_hook: None,
             secret_keys: vec!["GITHUB_TOKEN".into(), "NTFY_TOPIC".into()],
             run_once: false,
+            kronbot_id: None,
+            runtime: None,
+            ask_first: None,
         };
         let job = repo.create_job(&dirs, new).await.unwrap();
         assert_eq!(job.secret_keys, vec!["GITHUB_TOKEN", "NTFY_TOPIC"]);

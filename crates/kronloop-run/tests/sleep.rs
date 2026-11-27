@@ -1061,6 +1061,9 @@ async fn job_during_sleep_waits_then_defers() {
                 post_run_hook: None,
                 secret_keys: vec![],
                 run_once: false,
+                kronbot_id: None,
+                runtime: None,
+                ask_first: None,
             },
         )
         .await

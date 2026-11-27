@@ -45,6 +45,9 @@ async fn hook_script_quotes_paths_with_spaces() {
         dangerously_skip_permissions: false,
         post_run_hook: None,
         secret_keys: vec![],
+        kronbot_id: None,
+        runtime: None,
+        ask_first: None,
     };
     let job = repo.create_job(&dirs, new).await.unwrap();
 

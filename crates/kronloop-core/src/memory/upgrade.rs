@@ -873,6 +873,10 @@ impl Repo {
                         post_run_hook: None,
                         secret_keys: vec![],
                         run_once: false,
+                        kronbot_id: None,
+                        runtime: None,
+                        // Maintenance runs never get the ask-first hook.
+                        ask_first: Some(false),
                     },
                     installer,
                     runner_path,

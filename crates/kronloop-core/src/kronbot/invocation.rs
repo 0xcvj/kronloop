@@ -33,8 +33,17 @@ pub fn memory_contract(memory_dir: &Path, char_limit: i64) -> String {
 
 /// Job overrides the bot; absent runtime settings retain Claude behavior.
 pub fn effective_runtime(job: &Job, kronbot: Option<&Kronbot>) -> RuntimeSpec {
-    job.runtime
-        .clone()
+    effective_runtime_of(job.runtime.as_ref(), kronbot)
+}
+
+/// [`effective_runtime`] from a job's runtime setting alone (used before the
+/// job row exists).
+pub fn effective_runtime_of(
+    runtime: Option<&RuntimeSpec>,
+    kronbot: Option<&Kronbot>,
+) -> RuntimeSpec {
+    runtime
+        .cloned()
         .or_else(|| kronbot.and_then(|b| b.default_runtime.clone()))
         .unwrap_or(RuntimeSpec {
             kind: RuntimeKind::Claude,

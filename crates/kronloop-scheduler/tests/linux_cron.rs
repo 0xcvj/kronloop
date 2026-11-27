@@ -31,6 +31,7 @@ fn sample(id: &str, name: &str) -> Job {
         deleted_at: None,
         created_at: 0,
         updated_at: 0,
+        ask_first: false,
     }
 }
 
