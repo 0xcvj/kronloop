@@ -125,8 +125,8 @@ impl Repo {
     /// is refused (`Cron`); an unknown bot is a `Validation` error. Nothing
     /// is installed: reinstalling the scheduler unit is the caller's.
     pub async fn set_consolidation_cron(&self, bot_id: &str, cron: &str) -> CoreResult<()> {
-        crate::cron::validate_expression(cron)?;
-        let cron = cron.trim();
+        let cron = crate::cron::normalize_expression(cron)?;
+        let cron = cron.as_str();
         let mut tx = self.pool.begin().await?;
         let done = sqlx::query(
             "UPDATE kronbots SET consolidation_cron = ?2 WHERE id = ?1 AND deleted_at IS NULL",
