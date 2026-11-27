@@ -1,4 +1,4 @@
-use super::kronbot_settings::{list, memory_flag, read_text};
+use super::kronbot_settings::{list, memory_flag, read_text, trust_policy};
 use crate::{cli::KronbotCreate, runtime::Runtime};
 use kronloop_core::audit::kronbot_events;
 use kronloop_core::kronbot::NewKronbot;
@@ -12,6 +12,7 @@ pub async fn run(rt: &Runtime, args: KronbotCreate, json: bool) -> anyhow::Resul
         .transpose()?
         .unwrap_or_default();
     let st = &args.settings;
+    let policy = trust_policy(st)?;
     let working_style = st
         .working_style_file
         .as_deref()
@@ -38,6 +39,10 @@ pub async fn run(rt: &Runtime, args: KronbotCreate, json: bool) -> anyhow::Resul
             },
         )
         .await?;
+    // New bots start on standard; `--trust-policy strict` is part of the create.
+    if let Some(policy) = policy {
+        rt.repo.set_trust_policy(&b.id, policy).await?;
+    }
     kronbot_events::emit_kronbot_create(&*rt.audit_sink, &b, &rt.ctx);
     if json {
         println!("{}", serde_json::to_string(&b)?);

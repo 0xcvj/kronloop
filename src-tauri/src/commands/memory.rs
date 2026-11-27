@@ -17,6 +17,7 @@ use kronloop_core::memory::health::{BotMemoryHealth, Collision};
 use kronloop_core::memory::notes::{NewNote, Note, NoteKind, NoteOrigin, NoteState};
 use kronloop_core::memory::owner::OwnerProfileRevision;
 use kronloop_core::memory::proposals::{Proposal, ProposalState};
+use kronloop_core::memory::trust::TrustPolicy;
 use kronloop_core::memory::{limits, Author, Rank, Trust};
 use kronloop_core::paths::Dirs;
 use kronloop_core::{CoreError, CoreResult};
@@ -275,6 +276,36 @@ pub(crate) async fn downgrade(
         .await?;
     let after = repo.get_kronbot(&bot.id).await?;
     Ok(json!({ "memory_layout": after.memory_layout }))
+}
+
+/// "Edits by this bot": `standard` or `strict` (A11). A change writes one
+/// `kronbot_update` row naming `memory_trust_policy`, like `kronloopctl
+/// kronbot update --trust-policy`.
+pub(crate) async fn set_trust_policy(
+    repo: &Repo,
+    bot: &str,
+    policy: &str,
+    in_run: bool,
+    sink: &dyn kronloop_core::audit::AuditSink,
+    ctx: &kronloop_core::audit::AuditContext,
+) -> CoreResult<Value> {
+    memory_ops::refuse_in_run(in_run, "changing the trust policy")?;
+    let policy = TrustPolicy::parse(policy).ok_or_else(|| CoreError::Validation {
+        field: "trust_policy".into(),
+        message: format!("must be standard or strict; got {policy:?}"),
+    })?;
+    let bot = repo.get_kronbot(bot).await?;
+    let before = repo.memory_settings(&bot.id).await?.trust_policy;
+    repo.set_trust_policy(&bot.id, policy).await?;
+    if policy != before {
+        kronloop_core::audit::kronbot_events::emit_kronbot_fields(
+            sink,
+            &bot.id,
+            &["memory_trust_policy"],
+            ctx,
+        );
+    }
+    Ok(json!({ "trust_policy": policy.as_str() }))
 }
 
 pub(crate) async fn dismiss_legacy(repo: &Repo, bot: &str, in_run: bool) -> CoreResult<Value> {
@@ -659,6 +690,26 @@ pub async fn memory_upgrade(state: tauri::State<'_, AppState>, bot: String) -> R
 pub async fn memory_downgrade(state: tauri::State<'_, AppState>, bot: String) -> Res<Value> {
     let installer = SchedulerInstaller(state.scheduler.as_ref());
     api(downgrade(&state.repo, &state.dirs, &bot, &installer, in_run()).await)
+}
+
+#[tauri::command]
+pub async fn memory_set_trust_policy(
+    state: tauri::State<'_, AppState>,
+    bot_id: String,
+    policy: String,
+) -> Res<Value> {
+    let ctx = kronloop_core::audit::AuditContext::UiEdit {
+        session_id: state.session_id,
+    };
+    api(set_trust_policy(
+        &state.repo,
+        &bot_id,
+        &policy,
+        in_run(),
+        &*state.audit_sink,
+        &ctx,
+    )
+    .await)
 }
 
 #[tauri::command]
@@ -2194,6 +2245,52 @@ mod tests {
         assert!(downgrade(&f.repo, &f.dirs, "bot", &NoInstaller, false)
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn set_trust_policy_saves_audits_and_refuses() {
+        use kronloop_core::memory::trust::TrustPolicy;
+        let f = fx(false).await;
+        let ui = Ui::new();
+        let policy = |f: &Fx| {
+            let repo = f.repo.clone();
+            let bot = f.bot.clone();
+            async move { repo.memory_settings(&bot).await.unwrap().trust_policy }
+        };
+        assert_eq!(policy(&f).await, TrustPolicy::Standard);
+        // Inside a run and with a bad value: refused, nothing written.
+        assert!(
+            set_trust_policy(&f.repo, &f.bot, "strict", true, &ui.sink, &ui.ctx)
+                .await
+                .is_err()
+        );
+        assert!(
+            set_trust_policy(&f.repo, &f.bot, "loose", false, &ui.sink, &ui.ctx)
+                .await
+                .is_err()
+        );
+        assert!(
+            set_trust_policy(&f.repo, "nope", "strict", false, &ui.sink, &ui.ctx)
+                .await
+                .is_err()
+        );
+        assert_eq!(policy(&f).await, TrustPolicy::Standard);
+        assert!(ui.rows().is_empty());
+        let v = set_trust_policy(&f.repo, &f.bot, "strict", false, &ui.sink, &ui.ctx)
+            .await
+            .unwrap();
+        assert_eq!(v["trust_policy"], "strict");
+        assert_eq!(policy(&f).await, TrustPolicy::Strict);
+        assert_eq!(ui.rows(), vec![("kronbot_update".to_string(), true)]);
+        let detail = ui.sink.events()[0].detail.clone().unwrap();
+        assert_eq!(detail["extra"]["fields"], json!(["memory_trust_policy"]));
+        // Same value: no second row. The health read shows the policy.
+        set_trust_policy(&f.repo, &f.bot, "strict", false, &ui.sink, &ui.ctx)
+            .await
+            .unwrap();
+        assert_eq!(ui.rows().len(), 1);
+        let h = health(&f.repo, &f.dirs, Some(&f.bot)).await.unwrap();
+        assert_eq!(h[0].trust_policy, "strict");
     }
 
     #[tokio::test]

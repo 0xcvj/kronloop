@@ -59,6 +59,8 @@ pub struct BotMemoryHealth {
     pub review_items: i64,
     pub quarantined: bool,
     pub legacy_block: bool,
+    /// `standard` or `strict` ("Edits by this bot" on the Memory tab).
+    pub trust_policy: String,
     /// A layout 2 bot with memory on has no sleep job (or the host no
     /// due-check job): it never sleeps on its own until it is installed.
     pub sleep_schedule_missing: bool,
@@ -477,7 +479,8 @@ impl Repo {
         if old > 0 {
             warns.push(format!("{old} review items older than 7 days"));
         }
-        let legacy_block = self.memory_settings(&bot.id).await?.legacy_block;
+        let settings = self.memory_settings(&bot.id).await?;
+        let legacy_block = settings.legacy_block;
         if legacy_block {
             warns.push("the legacy MEMORY.md block is still loaded".into());
         }
@@ -527,6 +530,7 @@ impl Repo {
             review_items,
             quarantined,
             legacy_block,
+            trust_policy: settings.trust_policy.as_str().into(),
             sleep_schedule_missing,
         })
     }
@@ -608,6 +612,7 @@ mod tests {
             review_items: 0,
             quarantined,
             legacy_block: false,
+            trust_policy: "standard".into(),
             sleep_schedule_missing: false,
         }
     }

@@ -31,7 +31,7 @@ async fn migration_0011_tables_exist() {
             .await
             .unwrap()
             .as_deref(),
-        Some("13")
+        Some("14")
     );
     for table in [
         "memory_entities",
