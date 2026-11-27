@@ -8,6 +8,16 @@ use std::io::Read;
 pub async fn run(rt: &Runtime, args: JobAdd, json: bool) -> anyhow::Result<()> {
     crate::memory_ops::refuse_here("adding a job")?;
     let runtime = super::kronbot_settings::runtime_patch(&args.runtime, None)?;
+    let ask_first = args.ask_first.as_deref().map(|v| v == "on");
+    if ask_first == Some(true) {
+        // The runtime is set after the job is saved (below), so check the
+        // pair first: a refused job must not be created at all.
+        let kind = match &runtime {
+            Some(Some(spec)) => spec.kind,
+            _ => kronloop_core::runtime::RuntimeKind::Claude,
+        };
+        kronloop_core::schema::check_ask_first(true, false, kind)?;
+    }
     let prompt_body = read_prompt(&args.prompt_file)?;
     let new = NewJob {
         env_mode: None,
@@ -31,7 +41,7 @@ pub async fn run(rt: &Runtime, args: JobAdd, json: bool) -> anyhow::Result<()> {
         secret_keys: vec![],
         kronbot_id: None,
         runtime: None,
-        ask_first: None,
+        ask_first,
     };
 
     let installer = SchedulerInstaller(rt.scheduler.as_ref());

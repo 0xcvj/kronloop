@@ -33,6 +33,19 @@ pub(crate) fn apply_env_access(
     }
 }
 
+/// Fold `--ask-first on|off` into a patch. The store refuses it with the
+/// reason (Claude Code only; not with Skip all checks).
+pub(crate) fn apply_ask_first(
+    ask_first: Option<&str>,
+    patch: &mut JobPatch,
+    changed: &mut BTreeSet<&'static str>,
+) {
+    if let Some(v) = ask_first {
+        patch.ask_first = Some(v == "on");
+        changed.insert("ask_first");
+    }
+}
+
 pub async fn run(rt: &Runtime, args: JobUpdate, json: bool) -> anyhow::Result<()> {
     crate::memory_ops::refuse_here("changing a job")?;
     let j = job_by_ident(&rt.repo, &args.ident).await?;
@@ -105,6 +118,7 @@ pub async fn run(rt: &Runtime, args: JobUpdate, json: bool) -> anyhow::Result<()
         &mut patch,
         &mut changed,
     );
+    apply_ask_first(args.ask_first.as_deref(), &mut patch, &mut changed);
 
     if changed.is_empty() {
         return Err(anyhow::Error::new(UsageError::new("no fields to update")));

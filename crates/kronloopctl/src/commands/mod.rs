@@ -1,3 +1,4 @@
+pub mod ask;
 pub mod job_add;
 pub mod job_delete;
 pub mod job_get;
@@ -94,5 +95,6 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
             MemoryCmd::Test { cmd } => memory_test::run(&rt, cmd, json).await,
         },
         Cmd::Reconcile => reconcile::run(&rt, json).await,
+        Cmd::Ask { cmd } => ask::run(&rt, cmd, json).await,
     }
 }

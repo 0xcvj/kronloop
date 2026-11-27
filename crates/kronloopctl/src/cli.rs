@@ -74,6 +74,62 @@ kronloopctl memory health"
     /// Repair drifted scheduler units (re-render with the current runner path)
     /// and backfill run rows for exec-layer failures the runner never recorded.
     Reconcile,
+    /// "Full access, ask first": answer held actions and manage the rules.
+    #[command(
+        long_about = "Full access, ask first.\n\n\
+A job with ask first on runs Claude Code with full access; actions that match \
+a rule (delete folders, push to git, …) wait here until you allow or deny them. \
+Allowing, denying, running again and rule changes don't work from inside a run.",
+        after_help = "Examples:\n  \
+kronloopctl ask list\n  \
+kronloopctl ask allow <ID>\n  \
+kronloopctl ask rules --add-pattern \"terraform apply\"\n  \
+kronloopctl ask again <ID>"
+    )]
+    Ask {
+        #[command(subcommand)]
+        cmd: AskCmd,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AskCmd {
+    /// Requests waiting for an answer, newest first (times in device time).
+    List,
+    /// Allow a waiting request once.
+    Allow {
+        /// Request id (from `ask list`).
+        id: String,
+    },
+    /// Deny a waiting request.
+    Deny {
+        /// Request id (from `ask list`).
+        id: String,
+    },
+    /// List the rules; with a flag, change them first.
+    Rules(AskRules),
+    /// Run the request's job again now and allow that exact action once
+    /// (only for a request that was refused or timed out).
+    Again {
+        /// Request id (from the run's log or `--json` output).
+        id: String,
+    },
+}
+
+#[derive(Debug, clap::Args)]
+pub struct AskRules {
+    /// Turn a rule on (key from `ask rules`).
+    #[arg(long, value_name = "KEY")]
+    pub enable: Option<String>,
+    /// Turn a rule off (key from `ask rules`).
+    #[arg(long, value_name = "KEY")]
+    pub disable: Option<String>,
+    /// Add an own rule: a command prefix such as `terraform apply`.
+    #[arg(long, value_name = "TEXT")]
+    pub add_pattern: Option<String>,
+    /// Remove an own rule (`custom:…`); built-in rules can only be turned off.
+    #[arg(long, value_name = "KEY")]
+    pub remove: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -126,6 +182,9 @@ pub struct JobAdd {
     pub allowed_tool: Vec<String>,
     #[arg(long)]
     pub timeout_sec: Option<i64>,
+    /// "Full access, ask first" (Claude Code only): risky actions wait for your answer.
+    #[arg(long, value_parser = ["on", "off"])]
+    pub ask_first: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -169,6 +228,9 @@ pub struct JobUpdate {
     /// Memory access for a Kronbot job: `write` (default) or `read` (read-only; takes a shared lock).
     #[arg(long, value_parser = ["write", "read"])]
     pub memory_access: Option<String>,
+    /// "Full access, ask first" (Claude Code only): risky actions wait for your answer.
+    #[arg(long, value_parser = ["on", "off"])]
+    pub ask_first: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]
