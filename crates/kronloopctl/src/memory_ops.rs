@@ -1325,7 +1325,17 @@ pub async fn set_notifier(repo: &Repo, value: &str, in_run: bool) -> CoreResult<
 /// Sends one test alert through the configured channel. Refused while the
 /// channel is `none`; a delivery failure comes back as the error.
 pub async fn notify_test(repo: &Repo) -> CoreResult<String> {
-    use kronloop_core::memory::notifier::{notifier_from_settings, NotifyEvent, NotifyKind};
+    use kronloop_core::memory::notifier::notifier_from_settings;
+    notify_test_via(repo, |channel| notifier_from_settings(Some(channel))).await
+}
+
+/// [`notify_test`] with the channel built by `make` (tests pass a desktop
+/// notifier that looks its tool up in a temp dir).
+pub async fn notify_test_via(
+    repo: &Repo,
+    make: impl Fn(&str) -> Box<dyn kronloop_core::memory::notifier::Notifier>,
+) -> CoreResult<String> {
+    use kronloop_core::memory::notifier::{NotifyEvent, NotifyKind};
     let channel = notifier_setting(repo).await?;
     if channel == "none" {
         return Err(invalid(
@@ -1340,6 +1350,6 @@ pub async fn notify_test(repo: &Repo) -> CoreResult<String> {
         text: "This is a test alert from Kronloop.".into(),
         dedupe_id: format!("notify-test-{}", chrono::Utc::now().timestamp_millis()),
     };
-    notifier_from_settings(Some(&channel)).notify(&event)?;
+    make(&channel).notify(&event)?;
     Ok(channel)
 }

@@ -144,6 +144,9 @@ pub fn run() {
             commands::memory::memory_test_retire_question,
             commands::memory::memory_test_import,
             commands::memory::memory_test_export,
+            commands::memory_notifier::memory_get_notifier,
+            commands::memory_notifier::memory_set_notifier,
+            commands::memory_notifier::memory_notify_test,
         ])
         .run(tauri::generate_context!())
         .expect("tauri run");
