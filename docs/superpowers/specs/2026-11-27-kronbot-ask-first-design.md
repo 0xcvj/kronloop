@@ -12,7 +12,7 @@
 A Kronbot works like your own Claude Code: your files, your shell, your tools, no tool list to maintain. It stops only before a short list of "ultra risky" actions and waits for your OK. In chat you answer a card in the conversation. For jobs and night runs you get a notification and a card on Home; no answer in time means the action is refused and the run goes on without it.
 
 **Goals**
-- Full access by default for jobs and chat of a Kronbot, on all three runtimes (Claude Code, Codex CLI, Gemini CLI).
+- Full access by default for jobs and chat of a Kronbot, on both runtimes (Claude Code, Codex CLI). Gemini support is removed (A8).
 - One rule list ("Ask me first"), one checker, the same card everywhere.
 - Every ask, answer and time-out is recorded (run log, audit log, History).
 - Every control works end to end: UI → backend → effect → confirmation, plus a failure path (Jace's rule).
@@ -39,13 +39,15 @@ A Kronbot works like your own Claude Code: your files, your shell, your tools, n
 | A4 | Starting rule list = the six on screen 05; each can be switched off | Claude's call (Jace gave no list yet) |
 | A5 | Allow once only; no "always allow" | Claude's call |
 | A6 | Wait: in chat until you answer; jobs 15 minutes, then refused | Claude's call |
+| A8 | **Gemini support is removed from Kronloop**: it is only usable with an API key, which does not fit "runs on your own subscription". Removal is its own change (§12) | Jace, 2026-11-27 |
+| A9 | A "Contained" permission choice built on the CLIs' own sandboxes comes **after** this design, as its own small design (§12) | Jace ("the middle ground is fine") |
 | A7 | A timed-out action is redone by "Run again, allow this once" (a new run with that one action pre-allowed), never executed by Kronloop on its own | Claude's call |
 
 ---
 
 ## 3. Approaches considered
 
-1. **Checker in the hook, ask and wait (chosen).** Each CLI calls a Kronloop command before every tool use. Feels like Claude Code with you nearby; one rule list for three CLIs. Cost: a waiting run holds its bot lock and its job's clock.
+1. **Checker in the hook, ask and wait (chosen).** Each CLI calls a Kronloop command before every tool use. Feels like Claude Code with you nearby; one rule list for both CLIs. Cost: a waiting run holds its bot lock and its job's clock.
 2. **Refuse and propose, never wait.** Risky actions are refused at once; the bot leaves a proposal. Simpler and fits night runs, but the bot stops mid-task. Kept as the time-out path of 1.
 3. **Claude's built-in `auto` permission mode.** Claude's own classifier decides. Claude only, and the line is Claude's, not yours. Rejected.
 4. **Nod's model** (the agent loop owns every tool, so a server can stop any call; approvals are typed rows with single use, first answer wins, `uncertain` after a crash). Kronloop does not run its own agent loop, so the dispatch part does not fit. The approval record does, and is copied in §5.
@@ -88,7 +90,6 @@ Rules live in the database (`ask_rules`), global for all bots. Defaults are writ
 |---|---|---|---|
 | Claude Code 2.1.332 | `--permission-mode bypassPermissions` | `--settings <json>` with a `PreToolUse` hook, matcher `*`, command `kronloop-run --ask-first …`, `timeout` set above the wait limit. `--settings` still applies when user settings are ignored (`--setting-sources ""`), seen in `--help` | That `PreToolUse` hooks run in bypass mode and that their "deny" is obeyed; the exact JSON answer; the longest hook `timeout` accepted |
 | Codex CLI 0.171.0 | `--dangerously-bypass-approvals-and-sandbox` | Hooks are a stable feature (`codex features list`); config through `-c` or a per-run `CODEX_HOME` overlay; `--dangerously-bypass-hook-trust` because Kronloop vets its own hook | Event name and input format for shell and patch calls; how a hook refuses; timeout |
-| Gemini CLI 0.68.0 | `--approval-mode yolo` | Hooks (`gemini hooks migrate` imports Claude Code hooks, so the format is close); per-run settings file | Event name, refuse format, where a per-run settings file can be pointed at |
 
 If a runtime fails step 0, that runtime **cannot** run in full-access mode: the job editor shows "Full access needs a hook this version of <CLI> doesn't offer" and keeps the tool list. Kronloop never runs full access without the checker. *[Claude's call.]*
 
@@ -198,17 +199,24 @@ A full-access run uses a shell, so it is never `clean`. With the **strict** defa
 
 ## 10. Build order
 
-0. **Step 0, hook check (needs Jace's go: a few real model calls).** For each CLI: does the before-tool hook run with full access, can it wait 2 minutes, is its deny obeyed, what JSON goes in and out. Results written into §4.3. A runtime that fails is not offered full access.
+0. **Step 0, hook check (needs Jace's go: a few real model calls).** For Claude Code and Codex: does the before-tool hook run with full access, can it wait 2 minutes, is its deny obeyed, what JSON goes in and out. Results written into §4.3. A runtime that fails is not offered full access.
 1. Trust-policy setter (CLI + app), from the handoff's open point (§7).
 2. Core: migration, rules, matcher (table-driven tests per rule, including the escape cases in §8 written down as known passes), `ask_requests` service with compare-and-swap decisions and clean-up.
 3. Runner: `--ask-first` hook mode; per-runtime arguments for "Full access, ask first"; the deadline cap; `preallowed_ask_id`; notification; log lines.
 4. Desktop + CLI: Home block, status segment, run page, Settings page, job editor Permissions field, `kronloopctl ask`.
 5. Chat card: built with chat (P3), on the same service.
 
-Tests follow the session rules: quick, by filter, no model call (the hook is tested by feeding it JSON on stdin; fake CLIs from `fake-codex`/`fake-gemini` fixtures call it like the real ones).
+Tests follow the session rules: quick, by filter, no model call (the hook is tested by feeding it JSON on stdin; the `fake-codex` fixture and a fake Claude call it like the real ones).
 
 ---
 
 ## 11. Left to the builder
 
 Exact JSON per CLI (from step 0); normalisation for `input_hash`; how far the shell splitter goes (heredocs, subshells: best effort, documented); poll interval of the waiting hook (≤ 1 s, or SQLite update hook); wording of refusal messages to the bot; where in the Settings sidebar the page sits.
+
+---
+
+## 12. Next, after this design
+
+1. **Remove Gemini support** (A8). Its own change: runtime choice, invocation, health segment, editor, CLI flags, `fake-gemini` fixture, docs. Open for Jace: what happens to an existing job or bot set to Gemini (proposal: it stops running, health shows "Gemini is no longer supported — pick Claude Code or Codex", nothing is switched silently). The chat spec drops its Gemini column.
+2. **"Contained"** (A9): a fourth Permissions choice that switches on the CLI's own sandbox (Claude Code: `bwrap` on Linux, Seatbelt on macOS, shell commands only; Codex: `--sandbox workspace-write`). Escape requests (Claude's retry outside the sandbox, Codex escalation) go through the ask-first checker. Starts with a check on Jace's laptop that `bwrap` works under Pop!_OS's AppArmor rules, and one sandboxed run per CLI. Linux and macOS only.
