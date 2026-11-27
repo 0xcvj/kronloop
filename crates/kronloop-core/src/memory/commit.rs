@@ -1177,7 +1177,12 @@ impl Repo {
                 conflict: bfm.conflict,
                 superseded_by: bfm.superseded_by.clone(),
                 recorded_at: bfm.recorded_at.or(Some(ctx.now)),
-                updated_at: Some(ctx.now),
+                // A revert puts the old version back as it was, its stamp included.
+                updated_at: if ctx.source == RevisionSource::Revert {
+                    afm.updated_at.or(Some(ctx.now))
+                } else {
+                    Some(ctx.now)
+                },
                 pinned: bfm.pinned,
                 ..Frontmatter::default()
             };

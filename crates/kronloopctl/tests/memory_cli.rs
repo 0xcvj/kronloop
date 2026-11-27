@@ -306,25 +306,28 @@ fn revert_revision_restores() {
     let bot = layout2_bot(&td);
     edit(&td, "skills/hooks.md", &skill("hooks", "One.\n"));
     let first = read(&td, &bot, "skills/hooks.md").unwrap();
+    // Stamps are whole seconds: the next edit gets a later `updated_at`.
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
     let second = edit(&td, "skills/hooks.md", &skill("hooks", "Two.\n"));
     let rev = second["revision"]["id"].as_str().unwrap().to_string();
+    let stamp = |t: &str| {
+        t.lines()
+            .find(|l| l.starts_with("updated_at:"))
+            .map(str::to_string)
+    };
+    assert_ne!(
+        stamp(&read(&td, &bot, "skills/hooks.md").unwrap()),
+        stamp(&first)
+    );
 
     let r = ok(
         &td,
         &["memory", "revisions", "--bot", "bot", "revert", &rev],
     );
     assert_eq!(r["source"], "revert");
-    // The commit stamps `updated_at`; everything else is the old file.
-    let strip = |t: &str| {
-        t.lines()
-            .filter(|l| !l.starts_with("updated_at:"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    assert_eq!(
-        strip(&read(&td, &bot, "skills/hooks.md").unwrap()),
-        strip(&first)
-    );
+    // Byte for byte the old file, its `updated_at` included (as core's revert).
+    assert!(first.contains("updated_at:"), "{first}");
+    assert_eq!(read(&td, &bot, "skills/hooks.md").unwrap(), first);
 
     // Failure path: the file changed since that revision → conflict, nothing overwritten.
     edit(&td, "skills/hooks.md", &skill("hooks", "Three.\n"));
