@@ -894,6 +894,82 @@ pub async fn memory_test_export(
     .await)
 }
 
+// ---- run the memory test now; preview tonight's sleep ----
+
+/// `memory_test_run`: layer 1 now, in this process (as `kronloopctl memory
+/// test run --layer 1`), its result returned; with `layer2` the model test
+/// is started as its own unit and this returns at once with `started`. Its
+/// result lands as a test run row later.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn test_run<R: kronloop_scheduler::CommandRunner>(
+    repo: &Repo,
+    dirs: &Dirs,
+    bot: &str,
+    layer2: bool,
+    runner: &R,
+    kind: kronloop_scheduler::DriverKind,
+    runner_path: &Path,
+    in_run: bool,
+    audit: &memory_ops::Audit<'_>,
+) -> CoreResult<Value> {
+    if layer2 {
+        let unit = memory_ops::test_run_layer2(repo, bot, runner, kind, runner_path, in_run, audit)
+            .await?;
+        return Ok(json!({ "layer": 2, "started": true, "unit": unit }));
+    }
+    let r = memory_ops::test_run_layer1(repo, dirs, bot, in_run, audit).await?;
+    // The summary only: no answers or evidence go to the page.
+    Ok(json!({
+        "layer": 1, "started": false, "run_id": r.run_id,
+        "weighted_score": r.weighted_score, "revert_score": r.revert_score,
+        "per_category": r.per_category,
+        "owner_evidence_lost": r.owner_evidence_lost.len(),
+    }))
+}
+
+/// `memory_sleep_dry_run`: the work a sleep would do now (as `kronloopctl
+/// memory sleep --dry-run`); changes and starts nothing. Refused inside a
+/// run like the other sleep commands.
+pub(crate) async fn sleep_dry_run(
+    repo: &Repo,
+    dirs: &Dirs,
+    bot: &str,
+    in_run: bool,
+) -> CoreResult<Value> {
+    memory_ops::refuse_in_run(in_run, "previewing a sleep")?;
+    memory_ops::sleep_dry_run(repo, dirs, bot).await
+}
+
+#[tauri::command]
+pub async fn memory_test_run(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+    layer2: Option<bool>,
+) -> Res<Value> {
+    let ctx = ui_ctx(&state);
+    let audit = memory_ops::Audit {
+        sink: &*state.audit_sink,
+        ctx: &ctx,
+    };
+    api(test_run(
+        &state.repo,
+        &state.dirs,
+        &bot,
+        layer2.unwrap_or(false),
+        &kronloop_scheduler::RealCommandRunner,
+        kronloop_scheduler::DriverKind::current(),
+        &state.runner_path,
+        in_run(),
+        &audit,
+    )
+    .await)
+}
+
+#[tauri::command]
+pub async fn memory_sleep_dry_run(state: tauri::State<'_, AppState>, bot: String) -> Res<Value> {
+    api(sleep_dry_run(&state.repo, &state.dirs, &bot, in_run()).await)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2162,5 +2238,140 @@ mod tests {
             .unwrap()
             .quarantined_at
             .is_none());
+    }
+
+    // ---- run the memory test now; preview tonight's sleep ----
+
+    async fn owner_question(f: &Fx) {
+        use kronloop_core::memory::test::{Category, NewQuestion, Origin};
+        f.repo
+            .store_question(
+                &f.bot,
+                NewQuestion {
+                    category: Category::Abstention,
+                    tags: vec![],
+                    lang: "en".into(),
+                    text: "What is the name of the owner's cat?".into(),
+                    answer: "I don't know.".into(),
+                    key_terms: vec![],
+                    evidence: vec![],
+                    origin: Origin::Owner,
+                    seeded_kind: None,
+                    paraphrase_of: None,
+                },
+                kronloop_core::memory::sleep::now_ms(),
+            )
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_run_layer1_now_layer2_started_and_refusals() {
+        let f = fx(true).await;
+        owner_question(&f).await;
+        let ui = Ui::new();
+        let runner = FakeRunner::default();
+        let kind = kronloop_scheduler::DriverKind::Systemd;
+        let audit = ui.audit();
+        let run = |layer2: bool, in_run: bool| {
+            test_run(
+                &f.repo,
+                &f.dirs,
+                "bot",
+                layer2,
+                &runner,
+                kind,
+                rp(),
+                in_run,
+                &audit,
+            )
+        };
+        // Layer 1: the result now, in this process; nothing started.
+        let v = run(false, false).await.unwrap();
+        assert_eq!(v["layer"], 1);
+        assert_eq!(v["started"], false);
+        assert!(v["run_id"].as_str().is_some(), "{v}");
+        assert!(runner.calls.lock().unwrap().is_empty());
+        // Layer 2: its own unit, back at once.
+        let v = run(true, false).await.unwrap();
+        assert_eq!(v["started"], true);
+        assert!(v["unit"]
+            .as_str()
+            .unwrap()
+            .starts_with("kronloop-test-bot-"));
+        {
+            let calls = runner.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert!(calls[0].ends_with(&["--memory-test".to_string(), f.bot.clone()]));
+        }
+        // Inside a run: refused, both layers.
+        for layer2 in [false, true] {
+            let err = run(layer2, true).await.unwrap_err();
+            assert!(msg(err).contains("refused inside a run"));
+        }
+        // The upkeep budget used up: layer 2 refused with the reason.
+        let now = kronloop_core::memory::sleep::now_ms();
+        for i in 1..=4 {
+            sqlx::query(
+                "INSERT INTO memory_upkeep_invocations(bot_id,kind,reserved_seconds,started_at) \
+                 VALUES(?1,'judge',1,?2)",
+            )
+            .bind(&f.bot)
+            .bind(now - i * 60_000)
+            .execute(&f.repo.pool)
+            .await
+            .unwrap();
+        }
+        let err = run(true, false).await.unwrap_err();
+        assert!(msg(err).contains("are used up"));
+        assert_eq!(
+            runner.calls.lock().unwrap().len(),
+            1,
+            "nothing more started"
+        );
+        // Layout 1: refused, nothing started.
+        let f1 = fx(false).await;
+        for layer2 in [false, true] {
+            let err = test_run(
+                &f1.repo,
+                &f1.dirs,
+                "bot",
+                layer2,
+                &runner,
+                kind,
+                rp(),
+                false,
+                &ui.audit(),
+            )
+            .await
+            .unwrap_err();
+            assert!(msg(err).contains("upgrade it first"));
+        }
+        assert_eq!(runner.calls.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn sleep_dry_run_lists_work_starts_nothing_and_refusals() {
+        let f = fx(true).await;
+        add_note(&f.repo, "bot", "The CI runs on Fridays.", false)
+            .await
+            .unwrap();
+        let v = sleep_dry_run(&f.repo, &f.dirs, "bot", false).await.unwrap();
+        assert_eq!(v["needs_model"], true);
+        assert_eq!(v["pending_notes"][0]["text"], "The CI runs on Fridays.");
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM memory_consolidations")
+            .fetch_one(&f.repo.pool)
+            .await
+            .unwrap();
+        assert_eq!(n, 0, "no sleep row");
+        let err = sleep_dry_run(&f.repo, &f.dirs, "bot", true)
+            .await
+            .unwrap_err();
+        assert!(msg(err).contains("refused inside a run"));
+        let f1 = fx(false).await;
+        let err = sleep_dry_run(&f1.repo, &f1.dirs, "bot", false)
+            .await
+            .unwrap_err();
+        assert!(msg(err).contains("upgrade it first"));
     }
 }
