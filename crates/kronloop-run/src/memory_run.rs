@@ -151,15 +151,7 @@ pub async fn before_spawn(
         lines.push(format!("memory: recording hand edits failed: {error}"));
     }
 
-    let policy = match repo.memory_settings(&bot.id).await {
-        Ok(settings) => settings.trust_policy,
-        Err(error) => {
-            lines.push(format!(
-                "memory: settings unreadable, using defaults: {error}"
-            ));
-            TrustPolicy::default()
-        }
-    };
+    let policy = policy_or_strict(repo.memory_settings(&bot.id).await, &mut lines);
     let memory_dir = dirs.kronbot_memory_dir(&bot.id);
     let bot_dir = dirs.kronbot_dir(&bot.id);
     let mut caps = RunCapabilities {
@@ -270,6 +262,21 @@ pub async fn before_spawn(
 
 /// Step 4: build the block, point its rules at the real notes file, create
 /// `run/<id>/notes.md`, write `context.md` (0600) and record the ledger.
+/// The bot's trust policy, or `Strict` when its settings cannot be read:
+/// an error never loosens the gate (the default policy is `Standard`).
+fn policy_or_strict(
+    settings: kronloop_core::CoreResult<kronloop_core::memory::settings::MemorySettings>,
+    lines: &mut Vec<String>,
+) -> TrustPolicy {
+    match settings {
+        Ok(settings) => settings.trust_policy,
+        Err(error) => {
+            lines.push(format!("memory: settings unreadable, using strict: {error}"));
+            TrustPolicy::Strict
+        }
+    }
+}
+
 async fn write_block(
     repo: &Repo,
     dirs: &Dirs,
@@ -640,5 +647,34 @@ pub async fn write_lines(log_path: &Path, lines: &[String]) {
         for line in lines {
             let _ = writer.write_line(line.as_bytes(), Stream::Stderr).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unreadable_settings_fall_back_to_strict() {
+        let mut lines = Vec::new();
+        let err = CoreError::Validation {
+            field: "kronbot".into(),
+            message: "database is locked".into(),
+        };
+        assert_eq!(policy_or_strict(Err(err), &mut lines), TrustPolicy::Strict);
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].starts_with("memory: settings unreadable, using strict: "),
+            "{lines:?}"
+        );
+        // A readable setting is used as it is.
+        let mut lines = Vec::new();
+        let ok = kronloop_core::memory::settings::MemorySettings {
+            budget_chars: 16_000,
+            trust_policy: TrustPolicy::Standard,
+            legacy_block: false,
+        };
+        assert_eq!(policy_or_strict(Ok(ok), &mut lines), TrustPolicy::Standard);
+        assert!(lines.is_empty());
     }
 }
