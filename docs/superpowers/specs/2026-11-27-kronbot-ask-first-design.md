@@ -12,7 +12,7 @@
 A Kronbot works like your own Claude Code: your files, your shell, your tools, no tool list to maintain. It stops only before a short list of "ultra risky" actions and waits for your OK. In chat you answer a card in the conversation. For jobs and night runs you get a notification and a card on Home; no answer in time means the action is refused and the run goes on without it.
 
 **Goals**
-- Full access by default for jobs and chat of a Kronbot, on both runtimes (Claude Code, Codex CLI). Gemini support is removed (A8).
+- Full access by default for jobs and chat of a Kronbot. Kronloop offers **Claude Code** on your own subscription, or Claude Code on a **local model** through Ollama (A10). Gemini and Codex support are removed (A8, A10), so there is one CLI and one hook.
 - One rule list ("Ask me first"), one checker, the same card everywhere.
 - Every ask, answer and time-out is recorded (run log, audit log, History).
 - Every control works end to end: UI → backend → effect → confirmation, plus a failure path (Jace's rule).
@@ -42,12 +42,16 @@ A Kronbot works like your own Claude Code: your files, your shell, your tools, n
 | A8 | **Gemini support is removed from Kronloop**: it is only usable with an API key, which does not fit "runs on your own subscription". Removal is its own change (§12) | Jace, 2026-11-27 |
 | A9 | A "Contained" permission choice built on the CLIs' own sandboxes comes **after** this design, as its own small design (§12) | Jace ("the middle ground is fine") |
 | A7 | A timed-out action is redone by "Run again, allow this once" (a new run with that one action pre-allowed), never executed by Kronloop on its own | Claude's call |
+| A10 | **Codex support is removed too.** Kronloop offers Claude Code (your subscription) or a local model. The local model runs through Claude Code pointed at Ollama (Ollama 0.40 has `ollama launch claude --model <model>`), so local runs use the same hook. Removal is its own change (§12) | Jace, 2026-11-28 ("we offer either claude or local llm"); the Ollama route is Claude's proposal |
+| A11 | **Trust policy back to `standard`:** bots edit their own skills and playbook freely; edits are still held when the instruction check fires or the run read external material (web). `strict` stays available per bot through the new setter | Jace, 2026-11-28 ("standard for bots editing their own skills") |
+| A12 | **Real buttons on the notification** (Deny / Allow once) | Jace, 2026-11-28 ("real buttons") |
+| A13 | A job or bot set to Gemini or Codex stops running; health says the runtime is no longer supported; nothing is switched silently | Claude's proposal, not contradicted |
 
 ---
 
 ## 3. Approaches considered
 
-1. **Checker in the hook, ask and wait (chosen).** Each CLI calls a Kronloop command before every tool use. Feels like Claude Code with you nearby; one rule list for both CLIs. Cost: a waiting run holds its bot lock and its job's clock.
+1. **Checker in the hook, ask and wait (chosen).** Each CLI calls a Kronloop command before every tool use. Feels like Claude Code with you nearby; one rule list, one CLI. Cost: a waiting run holds its bot lock and its job's clock.
 2. **Refuse and propose, never wait.** Risky actions are refused at once; the bot leaves a proposal. Simpler and fits night runs, but the bot stops mid-task. Kept as the time-out path of 1.
 3. **Claude's built-in `auto` permission mode.** Claude's own classifier decides. Claude only, and the line is Claude's, not yours. Rejected.
 4. **Nod's model** (the agent loop owns every tool, so a server can stop any call; approvals are typed rows with single use, first answer wins, `uncertain` after a crash). Kronloop does not run its own agent loop, so the dispatch part does not fit. The approval record does, and is copied in §5.
@@ -73,7 +77,7 @@ Built-in rules, each with an on/off switch in Settings → "Ask me first" (scree
 
 | Rule | Matches (shell commands are split on `;` `&&` `\|\|` `\|` and newlines; `bash -c '<literal>'` and `sh -c` are read inside; `env`, `nice`, `nohup`, `time`, `command`, `xargs` prefixes are skipped) |
 |---|---|
-| Delete folders | `rm` with `-r`/`-R`/`--recursive`; `rmdir`; `find … -delete`; `find … -exec rm`; `git clean` with `-d` or `-x`; Codex patch that deletes more than 5 files |
+| Delete folders | `rm` with `-r`/`-R`/`--recursive`; `rmdir`; `find … -delete`; `find … -exec rm`; `git clean` with `-d` or `-x` |
 | Push to git | `git push` (any form, including `--delete`, `--force`); `gh repo delete`; `gh release create` |
 | Send messages or mail | `mail`, `sendmail`, `mutt`; MCP tools whose name holds `send`, `post`, `reply`, `publish` or `create_message` (for example a Gmail, Slack or Telegram server) |
 | Spend money | MCP tools of known payment servers (Stripe, RevenueCat write calls) with `create`, `charge`, `refund`, `pay`, `purchase` in the name |
@@ -84,14 +88,24 @@ Plus **your own patterns** (Settings, a short list): a command prefix such as `t
 
 Rules live in the database (`ask_rules`), global for all bots. Defaults are written by the migration with every built-in rule on.
 
-### 4.3 Per runtime
+### 4.3 How the runner starts Claude Code
 
-| Runtime | Full access | Hook | To verify in step 0 |
-|---|---|---|---|
-| Claude Code 2.1.332 | `--permission-mode bypassPermissions` | `--settings <json>` with a `PreToolUse` hook, matcher `*`, command `kronloop-run --ask-first …`, `timeout` set above the wait limit. `--settings` still applies when user settings are ignored (`--setting-sources ""`), seen in `--help` | That `PreToolUse` hooks run in bypass mode and that their "deny" is obeyed; the exact JSON answer; the longest hook `timeout` accepted |
-| Codex CLI 0.171.0 | `--dangerously-bypass-approvals-and-sandbox` | Hooks are a stable feature (`codex features list`); config through `-c` or a per-run `CODEX_HOME` overlay; `--dangerously-bypass-hook-trust` because Kronloop vets its own hook | Event name and input format for shell and patch calls; how a hook refuses; timeout |
+| | |
+|---|---|
+| Full access | `--permission-mode bypassPermissions` |
+| Hook | `--settings <json>` with a `PreToolUse` hook, matcher `*`, command `kronloop-run --ask-first …`, `timeout` set above the wait limit |
+| Local model | The same command with `ANTHROPIC_BASE_URL` (and the auth variable Ollama expects) pointing at the local Ollama, and `--model <local model>`; these go on the clean allowlist for that run only. **Unverified:** a run with Ollama serving a model (Ollama was not running on 2026-11-28); tool use quality of small local models |
 
-If a runtime fails step 0, that runtime **cannot** run in full-access mode: the job editor shows "Full access needs a hook this version of <CLI> doesn't offer" and keeps the tool list. Kronloop never runs full access without the checker. *[Claude's call.]*
+**Step 0 result (2026-11-28 00:00 CET, Claude Code 2.1.332, model haiku, cost $0.003):** run with `-p --permission-mode bypassPermissions --setting-sources "" --settings <hook json> --output-format json`.
+- The hook ran before **both** Bash calls in bypass mode, and `--settings` applied with user settings switched off.
+- The hook received JSON on stdin with `session_id`, `transcript_path`, `cwd`, `prompt_id`, the event, tool name and input.
+- Exit 0 with no output = allowed: `touch allowed.txt` ran.
+- The second call was held **2 minutes** (23:58:10 → 00:00:10) with `timeout: 300`; the CLI waited without error.
+- The answer `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"…"}}` was obeyed: `DENYME.txt` was not created, and the bot quoted the reason back.
+- Not yet tried: waits longer than 5 minutes (the job wait is 15), the largest `timeout` accepted, MCP tool names in the hook input.
+- Side effect to handle: the CLI writes its session file under `~/.claude/projects/`, as every run does today.
+
+If a future CLI version stops honouring the hook, full access is refused for that version (§8), never run without the checker. *[Claude's call.]*
 
 ### 4.4 Where the setting lives
 
@@ -169,16 +183,19 @@ CREATE INDEX idx_ask_pending ON ask_requests(state, created_at);
 | Status bar | Segment "N waiting for you" (amber), click opens Home |
 | Run page | Status "Finished, N actions refused", amber log lines, "Run again, allow this once" and "Dismiss" (04) |
 | Settings → Ask me first | Built-in rules with switches, own patterns, the wait times (05) |
-| Notification | Jobs only. Title "<bot> wants to <rule verb>", body the command and the deadline. **Clicking opens Kronloop on Home.** Buttons on the notification itself are not in v1: `osascript` notifications have none, and `notify-send` actions keep a process waiting. Screen 03 drew them; v1 leaves them out. Sent by the hook itself, so it works when the app is closed. Uses the existing desktop notifier (`memory/notifier.rs`); if the notifier is `none`, asks still show in the app and the status bar, and the job editor shows "You won't be told when a job asks — turn on desktop alerts" |
+| Notification | Jobs only. Title "<bot> wants to <rule verb>", body the command and the deadline, **buttons Deny and Allow once** (A12). Sent and held by the waiting hook itself, so it works when the app is closed. **Linux:** `notify-send --action=deny=Deny --action=allow=Allow\ once` (libnotify 0.8.3 on Jace's laptop; the chosen action is printed on stdout); the hook writes the decision through the same compare-and-swap; clicking the body opens Home; a decision made elsewhere closes it. **macOS:** banner notifications from `osascript` cannot carry buttons, so the hook shows a small dialog with the two buttons and a give-up time (`display dialog … buttons {"Deny","Allow once"} giving up after <seconds>`) *[Claude's call; a signed helper with real notification actions is the later upgrade]*. **Windows:** not supported (as the notifier today). If the notifier is `none`, asks still show in the app and the status bar, and the job editor says "You won't be told when a job asks — turn on desktop alerts" |
 | CLI | `kronloopctl ask list`, `ask allow <id>`, `ask deny <id>`, `ask rules [--enable/--disable <key>] [--add-pattern <p>] [--remove <key>]`. Text output in device time |
 
 UI rules as in `design/runtimes/UX-RULES.md`: orange only on the card (the one place to act), selected = ink, one primary button.
 
 ---
 
-## 7. Memory and trust (no change in rules, a consequence to know)
+## 7. Memory and trust
 
-A full-access run uses a shell, so it is never `clean`. With the **strict** default (merged today, `4b9431d`) its skill, playbook and instruction-section edits are labelled `external` and wait in Review; knowledge edits go live as before. Bots that should edit their own skills freely need the trust policy set to standard, which today has no setter (open point from the handoff: `kronloopctl memory config --trust-policy` plus an app setting). This design does not change it; the plan should build that setter first, because full access makes it matter.
+A full-access run uses a shell, so it is never `clean`. Under `strict` its skill, playbook and instruction edits would all wait in Review. Jace chose **`standard`** (A11): knowledge, skill and playbook edits go live with revision and revert; they are held only when the instruction check fires; an `external` run (one that was served web or outside material) is still held for skills and instructions. This reverses the strict default merged on 2026-11-27 (`4b9431d`, migration 0013):
+- new bots get `standard`;
+- a migration puts back `standard` on bots that 0013 turned to `strict` (none had been chosen by the owner);
+- the setter (`kronloopctl memory config --trust-policy`, plus a setting on the bot's Memory tab) lets the owner put one bot on `strict`.
 
 ---
 
@@ -199,14 +216,14 @@ A full-access run uses a shell, so it is never `clean`. With the **strict** defa
 
 ## 10. Build order
 
-0. **Step 0, hook check (needs Jace's go: a few real model calls).** For Claude Code and Codex: does the before-tool hook run with full access, can it wait 2 minutes, is its deny obeyed, what JSON goes in and out. Results written into §4.3. A runtime that fails is not offered full access.
-1. Trust-policy setter (CLI + app), from the handoff's open point (§7).
+0. **Step 0, hook check (needs Jace's go: a few real model calls).** Done for Claude Code on 2026-11-28 (§4.3). Left: a wait over 5 minutes, the largest `timeout`, MCP tool input, and one local-model run through Ollama. Does the before-tool hook run with full access, can it wait 2 minutes, is its deny obeyed, what JSON goes in and out. Results written into §4.3. A runtime that fails is not offered full access.
+1. Trust policy back to `standard` plus the setter (CLI + app) (§7).
 2. Core: migration, rules, matcher (table-driven tests per rule, including the escape cases in §8 written down as known passes), `ask_requests` service with compare-and-swap decisions and clean-up.
 3. Runner: `--ask-first` hook mode; per-runtime arguments for "Full access, ask first"; the deadline cap; `preallowed_ask_id`; notification; log lines.
 4. Desktop + CLI: Home block, status segment, run page, Settings page, job editor Permissions field, `kronloopctl ask`.
 5. Chat card: built with chat (P3), on the same service.
 
-Tests follow the session rules: quick, by filter, no model call (the hook is tested by feeding it JSON on stdin; the `fake-codex` fixture and a fake Claude call it like the real ones).
+Tests follow the session rules: quick, by filter, no model call (the hook is tested by feeding it JSON on stdin; a fake Claude fixture calls it like the real CLI).
 
 ---
 
@@ -218,5 +235,5 @@ Exact JSON per CLI (from step 0); normalisation for `input_hash`; how far the sh
 
 ## 12. Next, after this design
 
-1. **Remove Gemini support** (A8). Its own change: runtime choice, invocation, health segment, editor, CLI flags, `fake-gemini` fixture, docs. Open for Jace: what happens to an existing job or bot set to Gemini (proposal: it stops running, health shows "Gemini is no longer supported — pick Claude Code or Codex", nothing is switched silently). The chat spec drops its Gemini column.
-2. **"Contained"** (A9): a fourth Permissions choice that switches on the CLI's own sandbox (Claude Code: `bwrap` on Linux, Seatbelt on macOS, shell commands only; Codex: `--sandbox workspace-write`). Escape requests (Claude's retry outside the sandbox, Codex escalation) go through the ask-first checker. Starts with a check on Jace's laptop that `bwrap` works under Pop!_OS's AppArmor rules, and one sandboxed run per CLI. Linux and macOS only.
+1. **Remove Gemini and Codex support** (A8, A10, A13). One change: runtime choice, invocation, health segments, editor, CLI flags, `fake-codex` / `fake-gemini` fixtures, docs, the chat spec's runtime columns. Codex's local-model path (`--oss`, Ollama, LM Studio) is replaced by Claude Code on Ollama (A10).
+2. **"Contained"** (A9): a fourth Permissions choice that switches on Claude Code's own sandbox (`bwrap` on Linux, Seatbelt on macOS; shell commands only, file tools stay under permission rules). Claude's request to retry a command outside the sandbox goes through the ask-first checker. Starts with a check on Jace's laptop that `bwrap` works under Pop!_OS's AppArmor rules. Linux and macOS only.
