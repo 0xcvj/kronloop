@@ -233,23 +233,24 @@ fn summary(call: &ToolCall) -> String {
 }
 
 /// The summary of a Bash call: the simple commands that matched, words
-/// single-spaced and joined by `; `, so the risky part is never cut off.
-/// When the full command is longer than that, it ends with
+/// single-spaced (and quoted where a shell reader needs it), joined by
+/// `; `, so the risky part is never cut off. When something was left out
+/// (other simple commands, or the cut at 500 characters), it ends with
 /// ` … (full command: <N> characters)`. At most 500 characters.
-fn bash_summary(command: &str, hits: &[&Cmd]) -> String {
+fn bash_summary(command: &str, hits: &[&Cmd], total: usize) -> String {
     let shown = hits
         .iter()
-        .map(|c| c.raw.join(" "))
+        .map(|c| {
+            c.raw
+                .iter()
+                .map(|w| quote_word(w))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
         .collect::<Vec<_>>()
         .join("; ");
-    let shown_len = shown.chars().count();
-    let collapsed_len = command
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .count();
-    if collapsed_len <= shown_len && shown_len <= SUMMARY_MAX_CHARS {
+    let fits = shown.chars().count() <= SUMMARY_MAX_CHARS;
+    if fits && hits.len() == total {
         return shown;
     }
     let marker = format!(" … (full command: {} characters)", command.chars().count());
@@ -257,6 +258,36 @@ fn bash_summary(command: &str, hits: &[&Cmd]) -> String {
     let mut out: String = shown.chars().take(room).collect();
     out.push_str(&marker);
     out
+}
+
+/// A word as a shell reader would type it: wrapped in single quotes when
+/// it is empty or holds whitespace, quotes or shell syntax, with `'`
+/// written as `'\''`.
+fn quote_word(word: &str) -> String {
+    let needs = word.is_empty()
+        || word.chars().any(|c| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '\'' | '"'
+                        | '`'
+                        | '$'
+                        | ';'
+                        | '&'
+                        | '|'
+                        | '<'
+                        | '>'
+                        | '('
+                        | ')'
+                        | '*'
+                        | '?'
+                        | '\\'
+                )
+        });
+    if !needs {
+        return word.to_string();
+    }
+    format!("'{}'", word.replace('\'', "'\\''"))
 }
 
 fn first_string(v: &serde_json::Value) -> Option<&str> {
@@ -383,7 +414,7 @@ impl Kind {
     fn matching(&self, rule: &Rule, call: &ToolCall) -> Option<String> {
         if let Kind::Bash { command, cmds } = self {
             let hits: Vec<&Cmd> = cmds.iter().filter(|c| bash_matches(rule, c)).collect();
-            return (!hits.is_empty()).then(|| bash_summary(command, &hits));
+            return (!hits.is_empty()).then(|| bash_summary(command, &hits, cmds.len()));
         }
         self.matches(rule).then(|| summary(call))
     }
@@ -950,9 +981,27 @@ mod tests {
         let m = check(&bash(&long), &builtin()).unwrap();
         assert_eq!(m.summary.chars().count(), 500);
         assert!(m.summary.ends_with(" … (full command: 807 characters)"));
-        // Only the matching command, single-spaced; nothing hidden, no marker.
-        let m = check(&bash("rm  -rf x"), &builtin()).unwrap();
-        assert_eq!(m.summary, "rm -rf x");
+        // Only the matching command, single-spaced and re-quoted; nothing
+        // left out, so no marker.
+        let rows = [
+            ("rm  -rf x", "rm -rf x"),
+            (r#"rm -r "my folder""#, "rm -r 'my folder'"),
+            ("bash -c 'git push'", "git push"),
+            (r#"rm -r "it's" '' a\$b"#, r#"rm -r 'it'\''s' '' 'a$b'"#),
+            (r"find . -exec rm {} \;", "find . -exec rm {} ';'"),
+            (
+                "cd a && git push",
+                "git push … (full command: 16 characters)",
+            ),
+            (
+                "bash -c 'cd a; git push'",
+                "git push … (full command: 24 characters)",
+            ),
+        ];
+        for (cmd, want) in rows {
+            let m = check(&bash(cmd), &builtin()).unwrap();
+            assert_eq!(m.summary, want, "command: {cmd}");
+        }
         let m = check(&bash("ls && sudo  rm -rf x; rmdir y"), &builtin()).unwrap();
         assert_eq!(
             m.summary,
@@ -983,6 +1032,11 @@ mod tests {
                 "echo 'abc; rm -rf x",
                 "env -S 'rm -rf x'",
                 "$'rm' -rf x",
+                r"$'\u72m' -rf x",
+                // An unterminated heredoc fails closed.
+                "cat <<EOF\nrm -rf x",
+                // `<<` in arithmetic is a shift, not a heredoc.
+                "(( x = 1<<2 ))\nrm -rf x",
             ],
             Some(RuleKey::DeleteFolders),
         );
@@ -991,11 +1045,16 @@ mod tests {
                 "bash -O extglob -c 'git push'",
                 "bash --rcfile x -c 'git push'",
                 "builtin exec git push",
+                "echo $((1<<3)); git push",
             ],
             Some(RuleKey::PushGit),
         );
         // A quoted heredoc body is data, not commands.
-        assert_bash(&["cat <<'EOF'\nrm -rf x\nEOF"], None);
+        // `E"O"F` is the quoted delimiter `EOF`, so that body is data too.
+        assert_bash(
+            &["cat <<'EOF'\nrm -rf x\nEOF", "cat <<E\"O\"F\nrm -rf x\nEOF"],
+            None,
+        );
     }
 
     #[test]
