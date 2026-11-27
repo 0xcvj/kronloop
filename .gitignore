@@ -34,6 +34,15 @@ Thumbs.db
 # Env
 .env
 .env.local
+.env.*
+!.env.example
+
+# Keys and signing material
+*.pem
+*.key
+*.p12
+*.pfx
+*.mobileprovision
 .claude
 
 # Worktrees
