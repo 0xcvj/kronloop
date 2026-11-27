@@ -153,13 +153,12 @@ pub fn check(call: &ToolCall, rules: &[Rule]) -> Option<Match> {
         return None;
     }
     let kind = Kind::of(call);
-    enabled
-        .into_iter()
-        .find(|r| kind.matches(r))
-        .map(|r| Match {
+    enabled.into_iter().find_map(|r| {
+        kind.matching(r, call).map(|summary| Match {
             rule: r.key.clone(),
-            summary: summary(call),
+            summary,
         })
+    })
 }
 
 /// Hex SHA-256 of `tool`, a newline, and the canonical JSON of the input
@@ -219,17 +218,45 @@ fn canonical(v: &serde_json::Value, out: &mut String) {
     }
 }
 
+/// The summary of a non-Bash call: the file path, or the MCP tool name and
+/// its first string argument.
 fn summary(call: &ToolCall) -> String {
     let full = match ToolKind::of(call) {
-        ToolKind::Bash => str_field(call, "command").unwrap_or_default().to_string(),
         ToolKind::File => file_path_field(call).unwrap_or_default().to_string(),
         ToolKind::Mcp => match first_string(&call.input) {
             Some(arg) => format!("{} {arg}", call.tool),
             None => call.tool.clone(),
         },
-        ToolKind::Other => call.tool.clone(),
+        ToolKind::Bash | ToolKind::Other => call.tool.clone(),
     };
     full.chars().take(SUMMARY_MAX_CHARS).collect()
+}
+
+/// The summary of a Bash call: the simple commands that matched, words
+/// single-spaced and joined by `; `, so the risky part is never cut off.
+/// When the full command is longer than that, it ends with
+/// ` … (full command: <N> characters)`. At most 500 characters.
+fn bash_summary(command: &str, hits: &[&Cmd]) -> String {
+    let shown = hits
+        .iter()
+        .map(|c| c.raw.join(" "))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let shown_len = shown.chars().count();
+    let collapsed_len = command
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .count();
+    if collapsed_len <= shown_len && shown_len <= SUMMARY_MAX_CHARS {
+        return shown;
+    }
+    let marker = format!(" … (full command: {} characters)", command.chars().count());
+    let room = SUMMARY_MAX_CHARS.saturating_sub(marker.chars().count());
+    let mut out: String = shown.chars().take(room).collect();
+    out.push_str(&marker);
+    out
 }
 
 fn first_string(v: &serde_json::Value) -> Option<&str> {
@@ -267,8 +294,10 @@ impl ToolKind {
 /// A simple command with its prefixes (`sudo`, `env A=1`, …) skipped and
 /// its command word reduced to the last path part.
 struct Cmd {
+    /// All words as the splitter gave them, prefixes included (summary).
+    raw: Vec<String>,
     words: Vec<String>,
-    /// A `sudo` or `doas` prefix was skipped.
+    /// A `sudo`, `doas` or `pkexec` prefix was skipped.
     admin: bool,
 }
 
@@ -304,7 +333,7 @@ impl Cmd {
 
 /// What kind of call this is, parsed once for all rules.
 enum Kind {
-    Bash(Vec<Cmd>),
+    Bash { command: String, cmds: Vec<Cmd> },
     File(Option<PathBuf>),
     Mcp { server: String, name: String },
     Other,
@@ -317,16 +346,23 @@ impl Kind {
                 let command = str_field(call, "command").unwrap_or_default();
                 let cmds = shell::simple_commands(command)
                     .into_iter()
-                    .map(|words| {
-                        let (at, admin) = shell::command_start(&words);
-                        let mut words = words[at..].to_vec();
+                    .map(|raw| {
+                        let start = shell::command_start(&raw);
+                        let mut words = raw[start.at..].to_vec();
                         if let Some(first) = words.first_mut() {
                             *first = shell::basename(first).to_string();
                         }
-                        Cmd { words, admin }
+                        Cmd {
+                            raw,
+                            words,
+                            admin: start.admin,
+                        }
                     })
                     .collect();
-                Kind::Bash(cmds)
+                Kind::Bash {
+                    command: command.to_string(),
+                    cmds,
+                }
             }
             ToolKind::File => Kind::File(
                 file_path_field(call).and_then(|p| resolve(Path::new(p), call.cwd.as_deref())),
@@ -343,9 +379,18 @@ impl Kind {
         }
     }
 
+    /// The summary when `rule` matches this call.
+    fn matching(&self, rule: &Rule, call: &ToolCall) -> Option<String> {
+        if let Kind::Bash { command, cmds } = self {
+            let hits: Vec<&Cmd> = cmds.iter().filter(|c| bash_matches(rule, c)).collect();
+            return (!hits.is_empty()).then(|| bash_summary(command, &hits));
+        }
+        self.matches(rule).then(|| summary(call))
+    }
+
     fn matches(&self, rule: &Rule) -> bool {
         match self {
-            Kind::Bash(cmds) => cmds.iter().any(|c| bash_matches(rule, c)),
+            Kind::Bash { cmds, .. } => cmds.iter().any(|c| bash_matches(rule, c)),
             Kind::File(Some(path)) => rule.key == RuleKey::RunAsAdmin && is_system_path(path),
             Kind::File(None) | Kind::Other => false,
             Kind::Mcp { server, name } => match rule.key {
@@ -904,6 +949,53 @@ mod tests {
         let long = format!("rm -rf {}", "x".repeat(800));
         let m = check(&bash(&long), &builtin()).unwrap();
         assert_eq!(m.summary.chars().count(), 500);
+        assert!(m.summary.ends_with(" … (full command: 807 characters)"));
+        // Only the matching command, single-spaced; nothing hidden, no marker.
+        let m = check(&bash("rm  -rf x"), &builtin()).unwrap();
+        assert_eq!(m.summary, "rm -rf x");
+        let m = check(&bash("ls && sudo  rm -rf x; rmdir y"), &builtin()).unwrap();
+        assert_eq!(
+            m.summary,
+            "sudo rm -rf x; rmdir y … (full command: 29 characters)"
+        );
+    }
+
+    #[test]
+    fn summary_leads_with_the_matched_command() {
+        let cmd = format!("echo {}; git push", "a".repeat(885));
+        assert_eq!(cmd.chars().count(), 900);
+        let m = check(&bash(&cmd), &builtin()).unwrap();
+        assert_eq!(m.rule, RuleKey::PushGit);
+        assert!(m.summary.starts_with("git push"), "{}", m.summary);
+        assert!(
+            m.summary.ends_with(" … (full command: 900 characters)"),
+            "{}",
+            m.summary
+        );
+        assert!(m.summary.chars().count() <= 500);
+    }
+
+    #[test]
+    fn review_bypasses_are_closed() {
+        assert_bash(
+            &[
+                "cat <<EOF\ndon't\nEOF\nrm -rf x",
+                "echo 'abc; rm -rf x",
+                "env -S 'rm -rf x'",
+                "$'rm' -rf x",
+            ],
+            Some(RuleKey::DeleteFolders),
+        );
+        assert_bash(
+            &[
+                "bash -O extglob -c 'git push'",
+                "bash --rcfile x -c 'git push'",
+                "builtin exec git push",
+            ],
+            Some(RuleKey::PushGit),
+        );
+        // A quoted heredoc body is data, not commands.
+        assert_bash(&["cat <<'EOF'\nrm -rf x\nEOF"], None);
     }
 
     #[test]

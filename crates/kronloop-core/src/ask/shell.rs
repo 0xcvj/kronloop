@@ -1,43 +1,66 @@
 //! A small shell splitter for the ask-first matcher (spec §4.2).
 //!
-//! Best effort, by design (spec §11): single and double quotes, backslash
-//! escapes, the separators `;` `&&` `||` `|` `&` newline and `(` `)`,
-//! `$(…)` and backticks read as their own commands, `#` comments, and
-//! `bash|sh|zsh -c '<literal>'` read one level deep. Not handled: heredoc
-//! bodies (their lines are read as commands, which asks more, never less),
-//! variables, aliases, functions, `eval` and scripts (spec §8).
+//! Best effort, by design (spec §11): single and double quotes, `$'…'`,
+//! backslash escapes, the separators `;` `&&` `||` `|` `&` newline and
+//! `(` `)`, `$(…)` and backticks read as their own commands, `#` comments,
+//! `bash|sh|zsh -c '<literal>'` and `env -S '<line>'` read one level deep.
+//!
+//! Heredoc bodies (`<<WORD`, `<<-WORD`, `<<'WORD'`, `<<"WORD"`) are data:
+//! their lines are skipped up to the terminator line, so `rm -rf x` inside
+//! one does not ask. When the delimiter is not quoted, the `$(…)` and
+//! backtick commands in the body are still read, as the shell runs them.
+//!
+//! Fails closed on broken input: a quote that is never closed is ignored
+//! and the rest is read as unquoted text, so it cannot hide the commands
+//! after it. Not handled: variables, aliases, functions, `eval` and
+//! scripts (spec §8).
 
 /// Words of each simple command in `cmd`, in order. Commands found inside
 /// `$(…)` or backticks follow the command that holds them; a
 /// `bash|sh|zsh -c '<literal>'` command is replaced by the commands of the
-/// literal, each keeping the words in front of the shell (`sudo`, `env A=1`).
+/// literal, each keeping the words in front of the shell (`sudo`, `env A=1`),
+/// and `env -S '<line>'` is replaced by the commands of the line.
 pub fn simple_commands(cmd: &str) -> Vec<Vec<String>> {
     let chars: Vec<char> = cmd.chars().collect();
     let mut out = Vec::new();
     for words in split(&chars) {
-        match shell_literal(&words) {
-            Some((shell_at, literal)) => {
-                let inner: Vec<char> = literal.chars().collect();
-                for inner_words in split(&inner) {
-                    let mut w = words[..shell_at].to_vec();
-                    w.extend(inner_words);
-                    out.push(w);
+        for words in expand_split_string(words) {
+            match shell_literal(&words) {
+                Some((shell_at, literal)) => {
+                    let inner: Vec<char> = literal.chars().collect();
+                    for inner_words in split(&inner) {
+                        let mut w = words[..shell_at].to_vec();
+                        w.extend(inner_words);
+                        out.push(w);
+                    }
                 }
+                None => out.push(words),
             }
-            None => out.push(words),
         }
     }
     out
 }
 
+/// Where a simple command's command word is (see [`command_start`]).
+pub(crate) struct Start {
+    /// Index of the command word (`words.len()` when there is none).
+    pub at: usize,
+    /// A `sudo`, `doas` or `pkexec` prefix was skipped.
+    pub admin: bool,
+    /// An `env -S <line>` option: the index of the option word, the index
+    /// of the word holding the line (the same word for `-S<line>` and
+    /// `--split-string=<line>`), and the line.
+    split_string: Option<(usize, usize, String)>,
+}
+
 /// Where the command word of a simple command is, past leading
 /// `VAR=value` words, shell grammar words (`if`, `then`, `!`, `{`, …) and
-/// the prefixes `env nice nohup time command xargs sudo doas pkexec timeout
-/// exec stdbuf ionice setsid chrt` with their options and values. The flag
-/// is true when a `sudo`, `doas` or `pkexec` prefix was skipped.
-pub(crate) fn command_start(words: &[String]) -> (usize, bool) {
+/// the prefixes `env nice nohup time command builtin xargs sudo doas pkexec
+/// timeout exec stdbuf ionice setsid chrt` with their options and values.
+pub(crate) fn command_start(words: &[String]) -> Start {
     let mut i = 0;
     let mut admin = false;
+    let mut split_string = None;
     while i < words.len() {
         let w = words[i].as_str();
         if is_assignment(w) || GRAMMAR.contains(&w) {
@@ -59,6 +82,18 @@ pub(crate) fn command_start(words: &[String]) -> (usize, bool) {
             if !o.starts_with('-') {
                 break;
             }
+            if name == "env" && split_string.is_none() {
+                if o == "-S" || o == "--split-string" {
+                    if let Some(line) = words.get(i + 1) {
+                        split_string = Some((i, i + 1, line.clone()));
+                    }
+                } else if let Some(line) = o
+                    .strip_prefix("--split-string=")
+                    .or_else(|| o.strip_prefix("-S"))
+                {
+                    split_string = Some((i, i, line.to_string()));
+                }
+            }
             i += 1;
             if arg_opts.contains(&o) {
                 i += 1;
@@ -67,7 +102,11 @@ pub(crate) fn command_start(words: &[String]) -> (usize, bool) {
         // `timeout 10 …`, `chrt 50 …`: the prefix's own value words.
         i += positionals;
     }
-    (i.min(words.len()), admin)
+    Start {
+        at: i.min(words.len()),
+        admin,
+        split_string,
+    }
 }
 
 /// The last path part of a command word: `/usr/bin/rm` reads as `rm`.
@@ -84,9 +123,9 @@ const GRAMMAR: &[&str] = &[
 /// (`timeout <duration>`, `chrt <priority>`).
 fn prefix_arg_options(name: &str) -> Option<(&'static [&'static str], usize)> {
     let opts: &'static [&'static str] = match name {
-        "env" => &["-u", "-C", "-S"],
+        "env" => &["-u", "-C", "-S", "--unset", "--chdir", "--split-string"],
         "nice" => &["-n"],
-        "nohup" | "command" | "setsid" => &[],
+        "nohup" | "command" | "builtin" | "setsid" => &[],
         "time" => &["-f", "-o"],
         "xargs" => &["-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s"],
         "sudo" => &["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T"],
@@ -112,22 +151,51 @@ fn is_assignment(w: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// `env [opts] -S '<line>' [args]` becomes the commands of `<line>`, each
+/// keeping the words before the option; trailing args go on the last one.
+fn expand_split_string(words: Vec<String>) -> Vec<Vec<String>> {
+    let Some((first, last, line)) = command_start(&words).split_string else {
+        return vec![words];
+    };
+    let inner_chars: Vec<char> = line.chars().collect();
+    let mut inner = split(&inner_chars);
+    if inner.is_empty() {
+        inner.push(Vec::new());
+    }
+    let n = inner.len();
+    inner
+        .into_iter()
+        .enumerate()
+        .map(|(k, inner_words)| {
+            let mut w = words[..first].to_vec();
+            w.extend(inner_words);
+            if k + 1 == n {
+                w.extend(words[last + 1..].iter().cloned());
+            }
+            w
+        })
+        .collect()
+}
+
 /// For `[prefixes…] bash|sh|zsh [options] -c '<literal>' …`: the index of
 /// the shell word and the literal.
 fn shell_literal(words: &[String]) -> Option<(usize, &str)> {
-    let (at, _) = command_start(words);
+    let at = command_start(words).at;
     let shell = words.get(at)?;
     if !matches!(basename(shell), "bash" | "sh" | "zsh") {
         return None;
     }
     let mut j = at + 1;
     while let Some(w) = words.get(j) {
-        if w == "-o" || w == "+o" {
+        if matches!(
+            w.as_str(),
+            "-o" | "+o" | "-O" | "+O" | "--rcfile" | "--init-file"
+        ) {
             j += 2;
             continue;
         }
-        let is_short = w.len() > 1 && (w.starts_with('-') || w.starts_with('+'));
-        if !is_short {
+        let is_option = w.len() > 1 && (w.starts_with('-') || w.starts_with('+'));
+        if !is_option {
             return None;
         }
         if !w.starts_with("--") && w[1..].contains('c') {
@@ -142,6 +210,7 @@ fn shell_literal(words: &[String]) -> Option<(usize, &str)> {
 /// come after the command that holds them.
 fn split(s: &[char]) -> Vec<Vec<String>> {
     let mut sp = Splitter::default();
+    let mut heredocs: Vec<Heredoc> = Vec::new();
     let mut i = 0;
     while i < s.len() {
         let c = s[i];
@@ -151,7 +220,19 @@ fn split(s: &[char]) -> Vec<Vec<String>> {
                 sp.end_word();
                 i += 1;
             }
-            '\n' | ';' | '(' | ')' => {
+            '\n' => {
+                sp.end_command();
+                i += 1;
+                if !heredocs.is_empty() {
+                    let mut bodies = Vec::new();
+                    i = skip_heredoc_bodies(s, i, &heredocs, &mut bodies);
+                    heredocs.clear();
+                    for (from, to) in bodies {
+                        sp.out.extend(body_substitutions(&s[..to], from));
+                    }
+                }
+            }
+            ';' | '(' | ')' => {
                 sp.end_command();
                 i += 1;
             }
@@ -178,6 +259,24 @@ fn split(s: &[char]) -> Vec<Vec<String>> {
                     }
                 }
             }
+            '<' if next == Some('<') => match heredoc_op(s, i) {
+                Some((doc, after)) => {
+                    sp.end_word();
+                    for &ch in &s[i..after] {
+                        sp.push(ch);
+                    }
+                    sp.end_word();
+                    heredocs.push(doc);
+                    i = after;
+                }
+                None => {
+                    // `<<<` here-string: an ordinary word.
+                    while s.get(i) == Some(&'<') {
+                        sp.push('<');
+                        i += 1;
+                    }
+                }
+            },
             '#' if sp.word.is_none() => {
                 while i < s.len() && s[i] != '\n' {
                     i += 1;
@@ -191,16 +290,23 @@ fn split(s: &[char]) -> Vec<Vec<String>> {
                 }
                 None => i += 1,
             },
-            '\'' => {
-                sp.word.get_or_insert_with(String::new);
-                i += 1;
-                while i < s.len() && s[i] != '\'' {
-                    sp.push(s[i]);
-                    i += 1;
+            '\'' => match s[i + 1..].iter().position(|&ch| ch == '\'') {
+                Some(len) => {
+                    sp.word.get_or_insert_with(String::new);
+                    for &ch in &s[i + 1..i + 1 + len] {
+                        sp.push(ch);
+                    }
+                    i += len + 2;
                 }
-                i += 1;
-            }
+                // Never closed: read the rest as unquoted text.
+                None => i += 1,
+            },
             '"' => {
+                if double_quote_end(s, i).is_none() {
+                    // Never closed: read the rest as unquoted text.
+                    i += 1;
+                    continue;
+                }
                 sp.word.get_or_insert_with(String::new);
                 i += 1;
                 while i < s.len() && s[i] != '"' {
@@ -221,6 +327,17 @@ fn split(s: &[char]) -> Vec<Vec<String>> {
                 }
                 i += 1;
             }
+            '$' if next == Some('\'') => match ansi_c_quote(s, i) {
+                Some((text, after)) => {
+                    sp.word.get_or_insert_with(String::new);
+                    for ch in text.chars() {
+                        sp.push(ch);
+                    }
+                    i = after;
+                }
+                // Never closed: read the rest as unquoted text.
+                None => i += 2,
+            },
             '$' if next == Some('(') => i = sp.substitution(s, i),
             '`' => i = sp.substitution(s, i),
             ch => {
@@ -266,17 +383,12 @@ impl Splitter {
     /// starts at `i`: its commands go to `subs`, its text stays in the
     /// current word. Returns the index just past it.
     fn substitution(&mut self, s: &[char], i: usize) -> usize {
-        let (body_start, body_end, after) = if s[i] == '`' {
-            let mut j = i + 1;
-            while j < s.len() && s[j] != '`' {
-                j += if s[j] == '\\' { 2 } else { 1 };
-            }
-            let end = j.min(s.len());
-            (i + 1, end, (end + 1).min(s.len()))
+        let (body_start, body_end) = if s[i] == '`' {
+            (i + 1, backtick_end(s, i + 1))
         } else {
-            let end = matching_paren(s, i + 2);
-            (i + 2, end, (end + 1).min(s.len()))
+            (i + 2, matching_paren(s, i + 2))
         };
+        let after = (body_end + 1).min(s.len());
         self.subs.extend(split(&s[body_start..body_end]));
         for &c in &s[i..after] {
             self.push(c);
@@ -285,21 +397,269 @@ impl Splitter {
     }
 }
 
+/// Index of the backtick closing one whose body starts at `from` (or the
+/// end of input).
+fn backtick_end(s: &[char], from: usize) -> usize {
+    let mut j = from;
+    while j < s.len() && s[j] != '`' {
+        j += if s[j] == '\\' { 2 } else { 1 };
+    }
+    j.min(s.len())
+}
+
+/// Index of the `"` closing the one at `i`, or `None` when it is never
+/// closed. Mirrors how `split` reads a double-quoted word.
+fn double_quote_end(s: &[char], i: usize) -> Option<usize> {
+    let mut j = i + 1;
+    while j < s.len() {
+        match s[j] {
+            '"' => return Some(j),
+            '\\' => j += 2,
+            '$' if s.get(j + 1) == Some(&'(') => {
+                let end = matching_paren(s, j + 2);
+                if end >= s.len() {
+                    return None;
+                }
+                j = end + 1;
+            }
+            '`' => {
+                let end = backtick_end(s, j + 1);
+                if end >= s.len() {
+                    return None;
+                }
+                j = end + 1;
+            }
+            _ => j += 1,
+        }
+    }
+    None
+}
+
+/// Decodes a `$'…'` word starting at `i` (the `$`): its text and the index
+/// just past the closing quote, or `None` when it is never closed.
+fn ansi_c_quote(s: &[char], i: usize) -> Option<(String, usize)> {
+    let mut out = String::new();
+    let mut j = i + 2;
+    loop {
+        match *s.get(j)? {
+            '\'' => return Some((out, j + 1)),
+            '\\' => {
+                let n = *s.get(j + 1)?;
+                j += 2;
+                match n {
+                    'n' => out.push('\n'),
+                    't' => out.push('\t'),
+                    'r' => out.push('\r'),
+                    'a' => out.push('\x07'),
+                    'b' => out.push('\x08'),
+                    'e' | 'E' => out.push('\x1b'),
+                    'f' => out.push('\x0c'),
+                    'v' => out.push('\x0b'),
+                    '\\' | '\'' | '"' | '?' => out.push(n),
+                    'x' => {
+                        let digits: String = s[j..]
+                            .iter()
+                            .take(2)
+                            .take_while(|c| c.is_ascii_hexdigit())
+                            .collect();
+                        j += digits.len();
+                        match u32::from_str_radix(&digits, 16)
+                            .ok()
+                            .and_then(char::from_u32)
+                        {
+                            Some(ch) => out.push(ch),
+                            None => out.push_str("\\x"),
+                        }
+                    }
+                    '0'..='7' => {
+                        let mut digits: String = n.to_string();
+                        digits.extend(s[j..].iter().take(2).take_while(|c| matches!(c, '0'..='7')));
+                        j += digits.len() - 1;
+                        if let Some(ch) = u32::from_str_radix(&digits, 8)
+                            .ok()
+                            .and_then(char::from_u32)
+                        {
+                            out.push(ch);
+                        }
+                    }
+                    other => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                }
+            }
+            c => {
+                out.push(c);
+                j += 1;
+            }
+        }
+    }
+}
+
+/// A heredoc waiting for its body after the end of the current line.
+struct Heredoc {
+    delimiter: String,
+    /// `<<-`: leading tabs are stripped from body lines.
+    strip_tabs: bool,
+    /// The delimiter was quoted, so the body is not expanded.
+    quoted: bool,
+}
+
+/// Reads a heredoc operator at `i` (the first `<` of `<<`): the heredoc
+/// and the index just past its delimiter word. `None` for `<<<` or a
+/// missing delimiter.
+fn heredoc_op(s: &[char], i: usize) -> Option<(Heredoc, usize)> {
+    if s.get(i + 1) != Some(&'<') || s.get(i + 2) == Some(&'<') {
+        return None;
+    }
+    let mut j = i + 2;
+    let strip_tabs = s.get(j) == Some(&'-');
+    if strip_tabs {
+        j += 1;
+    }
+    while matches!(s.get(j), Some(' ' | '\t')) {
+        j += 1;
+    }
+    let mut delimiter = String::new();
+    let mut quoted = false;
+    while let Some(&c) = s.get(j) {
+        match c {
+            '\'' | '"' => {
+                quoted = true;
+                j += 1;
+                while let Some(&d) = s.get(j) {
+                    if d == c {
+                        break;
+                    }
+                    delimiter.push(d);
+                    j += 1;
+                }
+                j += 1;
+            }
+            '\\' => {
+                quoted = true;
+                if let Some(&d) = s.get(j + 1) {
+                    delimiter.push(d);
+                }
+                j += 2;
+            }
+            c if c.is_whitespace() || ";|&<>()".contains(c) => break,
+            c => {
+                delimiter.push(c);
+                j += 1;
+            }
+        }
+    }
+    if delimiter.is_empty() {
+        return None;
+    }
+    let doc = Heredoc {
+        delimiter,
+        strip_tabs,
+        quoted,
+    };
+    Some((doc, j.min(s.len())))
+}
+
+/// Skips the bodies of `docs`, in order, from the line starting at `i`.
+/// Pushes the `(start, end)` of each body whose delimiter was not quoted
+/// to `bodies`. Returns the index after the last terminator line (or the
+/// end of input when a body is never closed: the shell reads it to the end).
+fn skip_heredoc_bodies(
+    s: &[char],
+    mut i: usize,
+    docs: &[Heredoc],
+    bodies: &mut Vec<(usize, usize)>,
+) -> usize {
+    for doc in docs {
+        let start = i;
+        loop {
+            if i >= s.len() {
+                if !doc.quoted {
+                    bodies.push((start.min(s.len()), s.len()));
+                }
+                return s.len();
+            }
+            let line_end = s[i..]
+                .iter()
+                .position(|&c| c == '\n')
+                .map_or(s.len(), |p| i + p);
+            let mut line = &s[i..line_end];
+            if doc.strip_tabs {
+                while line.first() == Some(&'\t') {
+                    line = &line[1..];
+                }
+            }
+            if line.last() == Some(&'\r') {
+                line = &line[..line.len() - 1];
+            }
+            if line.iter().copied().eq(doc.delimiter.chars()) {
+                if !doc.quoted {
+                    bodies.push((start, i));
+                }
+                i = line_end + 1;
+                break;
+            }
+            i = line_end + 1;
+        }
+    }
+    i.min(s.len())
+}
+
+/// The commands of the `$(…)` and backtick substitutions in an unquoted
+/// heredoc body `s[from..]`: the shell runs those.
+fn body_substitutions(s: &[char], from: usize) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    let mut j = from;
+    while j < s.len() {
+        match s[j] {
+            '\\' => j += 2,
+            '$' if s.get(j + 1) == Some(&'(') => {
+                let end = matching_paren(s, j + 2);
+                out.extend(split(&s[j + 2..end]));
+                j = end + 1;
+            }
+            '`' => {
+                let end = backtick_end(s, j + 1);
+                out.extend(split(&s[j + 1..end]));
+                j = end + 1;
+            }
+            _ => j += 1,
+        }
+    }
+    out
+}
+
 /// Index of the `)` closing a `$(` whose body starts at `from` (or the end
-/// of input when it is not closed). Quotes inside the body are respected.
+/// of input when it is not closed). Quotes and heredoc bodies inside the
+/// body are respected.
 fn matching_paren(s: &[char], from: usize) -> usize {
     let mut depth = 0usize;
     let mut j = from;
     let mut single = false;
     let mut double = false;
+    let mut heredocs: Vec<Heredoc> = Vec::new();
     while j < s.len() {
         let c = s[j];
+        let quoted = single || double;
         match c {
             '\\' if !single => j += 1,
             '\'' if !double => single = !single,
             '"' if !single => double = !double,
-            '(' if !single && !double => depth += 1,
-            ')' if !single && !double => {
+            '<' if !quoted => {
+                if let Some((doc, after)) = heredoc_op(s, j) {
+                    heredocs.push(doc);
+                    j = after;
+                    continue;
+                }
+            }
+            '\n' if !quoted && !heredocs.is_empty() => {
+                j = skip_heredoc_bodies(s, j + 1, &heredocs, &mut Vec::new());
+                heredocs.clear();
+                continue;
+            }
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => {
                 if depth == 0 {
                     return j;
                 }
@@ -413,9 +773,119 @@ mod tests {
     }
 
     #[test]
+    fn heredoc_bodies_are_data() {
+        // A quote inside the body must not swallow the commands after it.
+        assert_eq!(
+            cmds("cat <<EOF\ndon't\nEOF\nrm -rf x"),
+            vec![vec!["cat", "<<EOF"], vec!["rm", "-rf", "x"]]
+        );
+        assert_eq!(
+            cmds("cat <<'EOF'\nrm -rf x\nEOF"),
+            vec![vec!["cat", "<<'EOF'"]]
+        );
+        assert_eq!(
+            cmds("cat <<-\"END\" > f\n\trm -rf x\n\tEND\ngit push"),
+            vec![vec!["cat", "<<-\"END\"", ">", "f"], vec!["git", "push"]]
+        );
+        // An unquoted body still runs its substitutions.
+        assert_eq!(
+            cmds("cat <<EOF\n$(git push)\nEOF"),
+            vec![vec!["cat", "<<EOF"], vec!["git", "push"]]
+        );
+        // Inside a substitution body too.
+        let got = cmds("x=$(cat <<EOF\nit's\nEOF\n); rm -rf y");
+        assert!(got.contains(&vec!["rm", "-rf", "y"]), "{got:?}");
+        assert!(got.contains(&vec!["cat", "<<EOF"]), "{got:?}");
+        // A here-string is not a heredoc.
+        assert_eq!(
+            cmds("cat <<< hi; ls"),
+            vec![vec!["cat", "<<<", "hi"], vec!["ls"]]
+        );
+    }
+
+    #[test]
+    fn unclosed_quotes_fail_closed() {
+        assert_eq!(
+            cmds("echo 'abc; rm -rf x"),
+            vec![vec!["echo", "abc"], vec!["rm", "-rf", "x"]]
+        );
+        assert_eq!(
+            cmds("echo \"abc; git push"),
+            vec![vec!["echo", "abc"], vec!["git", "push"]]
+        );
+    }
+
+    #[test]
+    fn ansi_c_quotes_are_decoded() {
+        assert_eq!(cmds("$'rm' -rf x"), vec![vec!["rm", "-rf", "x"]]);
+        assert_eq!(
+            cmds(r"echo $'a\tb\n\\\'\x41'"),
+            vec![vec!["echo", "a\tb\n\\'A"]]
+        );
+        assert_eq!(cmds(r"$'\x72m' -r x"), vec![vec!["rm", "-r", "x"]]);
+    }
+
+    #[test]
+    fn env_split_string_is_read() {
+        assert_eq!(
+            cmds("env -S 'rm -rf x'"),
+            vec![vec!["env", "rm", "-rf", "x"]]
+        );
+        assert_eq!(
+            cmds("env --split-string='git push' origin"),
+            vec![vec!["env", "git", "push", "origin"]]
+        );
+    }
+
+    #[test]
+    fn shell_options_with_values_are_skipped() {
+        assert_eq!(
+            cmds("bash -O extglob -c 'git push'"),
+            vec![vec!["git", "push"]]
+        );
+        assert_eq!(
+            cmds("bash --rcfile x -c 'git push'"),
+            vec![vec!["git", "push"]]
+        );
+    }
+
+    #[test]
     fn comments_and_continuations() {
         assert_eq!(cmds("ls # rm -rf x"), vec![vec!["ls"]]);
         assert_eq!(cmds("rm \\\n -rf x"), vec![vec!["rm", "-rf", "x"]]);
+    }
+
+    #[test]
+    fn odd_input_does_not_panic() {
+        for s in [
+            "'",
+            "\"",
+            "$(",
+            "`",
+            "<<",
+            "<<EOF",
+            "<<-",
+            "<<'",
+            "<<\\",
+            "$'",
+            "$'\\",
+            "$'\\x",
+            "$'\\0",
+            "env -S",
+            "env -S'",
+            "bash -c",
+            "bash -O",
+            "a\\",
+            "$(cat <<EOF\n",
+            "cat <<EOF\n",
+            "cat <<EOF\nEOF",
+            "\"$(\"",
+            "`\\",
+            "é$'é' <<é\né\n$(é",
+            "x=$(cat <<'A'\n)\nA\n)",
+        ] {
+            let _ = simple_commands(s);
+        }
     }
 
     #[test]
