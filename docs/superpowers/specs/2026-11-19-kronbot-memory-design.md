@@ -59,7 +59,7 @@ A Kronbot should remember who it is, who it works for, what it works on, what wa
 | D16 | **Security deep-dive** on poisoned memory, tokens on grndlab, and bot-to-bot infection. | §12. |
 | D17 | **One root-run install step on grndlab is OK.** It creates the two system users, the units and the encrypted credentials. | §12.2, Appendix H.1. (Was §17 question 1.) |
 | D18 | **The agent CLIs on grndlab use Jace's own subscription, with a separate token for grndlab** made with `claude setup-token`. Not his laptop session copied over. | §12.2. Upkeep shares his usage limits, so the upkeep budget (§7.8) matters. (Was question 2.) |
-| D19 | **Trust policy default is `strict`** (changed 2026-11-27, VULN-003; was `standard`). Jace can set a bot to `standard`. | §12.1. (Was question 3.) |
+| D19 | **Trust policy default is `standard`** (strict from 2026-11-27, VULN-003; back to standard 2026-11-28, ask-first spec A11, migration 0014). Jace sets one bot to `strict` with `kronbot update --trust-policy` or the Memory tab. | §12.1. (Was question 3.) |
 | D20 | **The homelab LAN is blocked for bots by default.** A bot reaches a LAN service only through a named exception for that bot. | §12.2, Appendix H.5 line 15. (Was question 4.) |
 | D21 | **Shared-space proposals may wait up to a day, plus an "accept now" action** for the owner: `kronloopctl memory spaces accept <proposal>` and the same action in the desktop. | §9.2, §12.3, Appendix F. (Was question 5.) |
 | D22 | **No disk encryption.** Accepted, with revocable tokens and a revoke runbook. | §12.2. (Was question 6.) |
@@ -1084,7 +1084,7 @@ Jace's three worries, in his order: **(A) poisoned memory, (B) login tokens on g
 - Sleep, the test and `test draft` are always started pinned (§7.2 step 12). If the pin cannot be applied on a runtime, that upkeep run is `exposed`, never `clean`.
 - Honest limit: condition 3 is about what Kronloop hands the CLI. A file tool can still be given an absolute path elsewhere. The real wall is the system user and the unit sandbox (§12.2).
 
-**Trust policy [Owner].** Default `strict` (since 2026-11-27, VULN-003; migration 0013 moved every bot on `standard` to `strict`). The per-bot switch `memory_trust_policy = strict` treats `exposed` as `external`; clean runs stay `clean`. Jace can set a bot to `standard`, where `exposed` stays `exposed` (D19).
+**Trust policy [Owner].** Default `standard` (strict 2026-11-27 via migration 0013; back to standard 2026-11-28 via migration 0014, ask-first spec A11). The per-bot switch `memory_trust_policy = strict` treats `exposed` as `external`; clean runs stay `clean`. Set with `kronloopctl kronbot update <bot> --trust-policy strict` or the Memory tab's Safety part (D19).
 
 **What the label does.**
 
@@ -1413,7 +1413,7 @@ The 2026-11-06 decision "bots update memory freely, with undo" stands **[Owner]*
 |---|---|---|
 | 1 | Root once, and two system users | Yes. One root-run install step is fine (D17) |
 | 2 | Whose sign-in on grndlab | His own subscription, with a separate grndlab token from `claude setup-token` (D18) |
-| 3 | Trust policy default | `strict` since 2026-11-27 (VULN-003); was `standard` (D19) |
+| 3 | Trust policy default | `standard` (strict 2026-11-27 → standard again 2026-11-28, D19) |
 | 4 | May a bot reach homelab services | Blocked by default; named per-bot exceptions (D20) |
 | 5 | Shared-space delay | Up to a day is fine, plus an "accept now" action (D21) |
 | 6 | No disk encryption | Accepted, with revocable tokens and a revoke runbook (D22) |
@@ -1571,7 +1571,7 @@ Numbers assume memory lands first. Each migration bumps `settings.schema_version
 
 | Table | Columns / notes |
 |---|---|
-| `kronbots` + | `memory_budget_chars INTEGER NOT NULL DEFAULT 16000`; `memory_trust_policy TEXT NOT NULL DEFAULT 'standard'` (`standard`, `strict`; the create code writes `strict` and migration 0013 moved existing bots to `strict`, so the column default no longer decides it); `legacy_block INTEGER NOT NULL DEFAULT 0` (1 while `legacy/MEMORY.md` is still loaded, §11.1); `auto_quarantine_strikes TEXT` (JSON: trigger → consecutive count, §12.6) |
+| `kronbots` + | `memory_budget_chars INTEGER NOT NULL DEFAULT 16000`; `memory_trust_policy TEXT NOT NULL DEFAULT 'standard'` (`standard`, `strict`; the create code writes `standard`; migrations 0013 and 0014 moved existing bots to `strict` and back); `legacy_block INTEGER NOT NULL DEFAULT 0` (1 while `legacy/MEMORY.md` is still loaded, §11.1); `auto_quarantine_strikes TEXT` (JSON: trigger → consecutive count, §12.6) |
 | `memory_known_hosts` | bot, host, origin (`owner_content`, `job_settings`, `clean_revision`, `owner_cleared`), revision, added_at. A row exists only for a host from owner or `clean` content or one the owner cleared; hosts first seen in `exposed` or `external` content are kept apart in `memory_seen_hosts` (bot, host, first revision, times seen) and do not count as known |
 | `memory_check_stats` | bot, rule id, hits, cleared as harmless |
 | settings | `owner_profile_hash` (the pin); `notifier` (`none`) |

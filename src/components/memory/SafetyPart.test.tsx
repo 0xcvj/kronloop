@@ -6,10 +6,12 @@ import type { BotMemoryHealth, Kronbot } from "@/types/relay";
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
-afterEach(() => { cleanup(); vi.restoreAllMocks(); invoke.mockReset(); });
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
+vi.mock("sonner", () => ({ toast }));
+afterEach(() => { cleanup(); vi.restoreAllMocks(); invoke.mockReset(); toast.success.mockReset(); toast.error.mockReset(); });
 
 function health(over: Partial<BotMemoryHealth> = {}): BotMemoryHealth[] {
-  return [{ bot_id: "bot1", slug: "scout", level: "ok", lines: [], pending_notes: 0, over_limit_files: 0, review_items: 0, quarantined: false, legacy_block: true, sleep_schedule_missing: false, ...over }];
+  return [{ bot_id: "bot1", slug: "scout", level: "ok", lines: [], pending_notes: 0, over_limit_files: 0, review_items: 0, quarantined: false, legacy_block: true, trust_policy: "standard", sleep_schedule_missing: false, ...over }];
 }
 function restoreResult(at: string, undo: string) {
   return { at, undo_at: undo, report: { at: 0, revisions: ["r1"], restored: ["facts/a.md", "skills/b.md"], archived: [], notes_after: [], undo_at: 0 } };
@@ -217,4 +219,39 @@ it("try_again_failure_shows_reason_and_keeps_the_line", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("Could not put back: put-back failed again for digests/day/2026-11-19.md");
   expect(screen.getByText(PUT_BACK_LINE)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+});
+
+it("SafetyPart shows the trust setting and saves strict", async () => {
+  let policy: "standard" | "strict" = "standard";
+  routeInvoke(invoke, {
+    get_kronbot: () => fakeBot(),
+    memory_health: () => health({ trust_policy: policy }),
+    memory_set_trust_policy: (args) => { policy = args.policy as typeof policy; return { trust_policy: policy }; },
+  });
+  renderWithClient(<SafetyPart bot={fakeBot()} />);
+  const group = await screen.findByRole("radiogroup", { name: "Edits by this bot" });
+  const standard = screen.getByRole("radio", { name: "Standard" });
+  const strict = screen.getByRole("radio", { name: "Strict" });
+  await waitFor(() => expect(standard).toHaveAttribute("aria-checked", "true"));
+  expect(strict).toHaveAttribute("aria-checked", "false");
+  expect(group.parentElement).toHaveTextContent("Skill and playbook edits go live; held when the instruction check fires or the run read web content");
+  fireEvent.click(strict);
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("memory_set_trust_policy", { botId: "bot1", policy: "strict" }));
+  await waitFor(() => expect(screen.getByRole("radio", { name: "Strict" })).toHaveAttribute("aria-checked", "true"));
+  expect(screen.getByRole("radiogroup", { name: "Edits by this bot" }).parentElement).toHaveTextContent("Skill, playbook and instruction edits wait for your review");
+  expect(toast.success).toHaveBeenCalledWith("Scout's edits now wait for your review.");
+});
+
+it("trust_setting_failure_shows_reason_and_keeps_value", async () => {
+  routeInvoke(invoke, {
+    get_kronbot: () => fakeBot(),
+    memory_health: () => health(),
+    memory_set_trust_policy: () => { throw refused("changing the trust policy is refused inside a run; the owner does this"); },
+  });
+  renderWithClient(<SafetyPart bot={fakeBot()} />);
+  await waitFor(() => expect(screen.getByRole("radio", { name: "Standard" })).toHaveAttribute("aria-checked", "true"));
+  fireEvent.click(screen.getByRole("radio", { name: "Strict" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not change the setting: changing the trust policy is refused inside a run");
+  expect(screen.getByRole("radio", { name: "Standard" })).toHaveAttribute("aria-checked", "true");
+  expect(toast.success).not.toHaveBeenCalled();
 });

@@ -3,7 +3,7 @@ import type {
   Kronbot, NewKronbot, KronbotPatch, HealthReport, Job, NewJob, JobPatch, Run, RunFilters, HeatmapDay, InstalledEntry, Disposition,
   MemoryContextPreview, MemoryEntity, MemoryEntityFile, MemorySaved, MemoryRelated, MemoryRevisionRow, MemorySeenHost, PutBackRetry, MemoryNote, NoteState,
   MemoryReviewList, MemoryProposal, OwnerProfile, OwnerProfileRevision, MemoryUpgradeResult, MemoryDowngradeResult,
-  LegacyBlockResult, MemoryRestoreResult, BotMemoryHealth, JobCollision,
+  LegacyBlockResult, MemoryRestoreResult, BotMemoryHealth, JobCollision, TrustPolicyName,
 } from "@/types/relay";
 
 // A deferred run never executed the CLI: it has an end time but no exit code.
@@ -233,6 +233,7 @@ export const ipc = {
   memoryUpgrade: (bot: string) => invoke<MemoryUpgradeResult>("memory_upgrade", { bot }),
   memoryDowngrade: (bot: string) => invoke<MemoryDowngradeResult>("memory_downgrade", { bot }),
   memoryDismissLegacy: (bot: string) => invoke<LegacyBlockResult>("memory_dismiss_legacy", { bot }),
+  memorySetTrustPolicy: (botId: string, policy: TrustPolicyName) => invoke<{ trust_policy: TrustPolicyName }>("memory_set_trust_policy", { botId, policy }),
   memoryQuarantine: (bot: string, reason?: string | null, stopJobs = false) =>
     invoke<Kronbot>("memory_quarantine", { bot, reason: reason ?? null, stopJobs }),
   memoryRelease: (bot: string) => invoke<Kronbot>("memory_release", { bot }),

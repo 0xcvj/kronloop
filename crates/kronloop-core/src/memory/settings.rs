@@ -302,7 +302,7 @@ pub(crate) mod tests {
             s,
             MemorySettings {
                 budget_chars: 16_000,
-                trust_policy: TrustPolicy::Strict,
+                trust_policy: TrustPolicy::Standard,
                 legacy_block: false,
             }
         );

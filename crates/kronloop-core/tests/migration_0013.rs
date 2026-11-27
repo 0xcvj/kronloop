@@ -1,28 +1,33 @@
-use kronloop_core::db::Repo;
-use kronloop_core::memory::trust::TrustPolicy;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 
-/// VULN-003: bots on the old default `standard` become `strict`.
-#[tokio::test]
-async fn migration_0013_turns_standard_into_strict() {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("v12.db");
+/// A file database migrated up to `version` (later migrations left out).
+async fn migrated_to(path: &std::path::Path, version: i64) -> SqlitePool {
     let pool = SqlitePoolOptions::new()
         .connect_with(
             SqliteConnectOptions::new()
-                .filename(&path)
+                .filename(path)
                 .create_if_missing(true),
         )
         .await
         .unwrap();
-    let mut old = sqlx::migrate!("./migrations");
-    old.migrations = old
+    let mut m = sqlx::migrate!("./migrations");
+    m.migrations = m
         .iter()
-        .filter(|m| m.version <= 12)
+        .filter(|m| m.version <= version)
         .cloned()
         .collect::<Vec<_>>()
         .into();
-    old.run(&pool).await.unwrap();
+    m.run(&pool).await.unwrap();
+    pool
+}
+
+/// VULN-003: bots on the old default `standard` become `strict`. Checked
+/// with migration 0013 as the last one: 0014 turns them back (A11).
+#[tokio::test]
+async fn migration_0013_turns_standard_into_strict() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("v12.db");
+    let pool = migrated_to(&path, 12).await;
     // One bot on the column default, one written as standard, one strict.
     sqlx::query(
         "INSERT INTO kronbots(id,name,slug,avatar_color,created_at,updated_at)
@@ -47,27 +52,20 @@ async fn migration_0013_turns_standard_into_strict() {
     assert_eq!(before, "standard");
     pool.close().await;
 
-    let repo = Repo::open_file(&path).await.unwrap();
-    assert_eq!(
-        repo.settings_get("schema_version")
+    let pool = migrated_to(&path, 13).await;
+    let version: String =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key='schema_version'")
+            .fetch_one(&pool)
             .await
-            .unwrap()
-            .as_deref(),
-        Some("15")
-    );
+            .unwrap();
+    assert_eq!(version, "13");
     for id in ["b1", "b2", "b3"] {
-        assert_eq!(
-            repo.memory_settings(id).await.unwrap().trust_policy,
-            TrustPolicy::Strict,
-            "{id}"
-        );
+        let policy: String =
+            sqlx::query_scalar("SELECT memory_trust_policy FROM kronbots WHERE id=?1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(policy, "strict", "{id}");
     }
-    // The owner can still choose standard afterwards, and it sticks.
-    repo.set_trust_policy("b1", TrustPolicy::Standard)
-        .await
-        .unwrap();
-    assert_eq!(
-        repo.memory_settings("b1").await.unwrap().trust_policy,
-        TrustPolicy::Standard
-    );
 }

@@ -1,19 +1,26 @@
 import { useRef, useState } from "react";
 import { Loader2Icon } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Segmented } from "@/components/RuntimeFields";
 import { ipc } from "@/lib/ipc";
 import { invalidateAfter } from "@/lib/invalidate";
 import { useKronbot, useMemoryHealth } from "@/lib/queries";
-import type { Kronbot, MemoryRestoreResult } from "@/types/relay";
+import type { Kronbot, MemoryRestoreResult, TrustPolicyName } from "@/types/relay";
 import { MessageLine, SectionHead, dateTime, errorText, useMemoryAction } from "./shared";
 
 /** Start of the health line of a put-back whose retries stopped (core `PUT_BACK_FAILED_PREFIX`). */
 const PUT_BACK_FAILED = "put-back failed";
 
-/** Put-backs that stopped retrying, quarantine and release, restore to a time (with undo), the legacy block, downgrade. */
+const TRUST_OPTIONS: { value: TrustPolicyName; label: string; detail: string }[] = [
+  { value: "standard", label: "Standard", detail: "Skill and playbook edits go live; held when the instruction check fires or the run read web content" },
+  { value: "strict", label: "Strict", detail: "Skill, playbook and instruction edits wait for your review" },
+];
+
+/** "Edits by this bot" (trust policy), put-backs that stopped retrying, quarantine and release, restore to a time (with undo), the legacy block, downgrade. */
 export function SafetyPart({ bot: initial, onNotice }: { bot: Kronbot; onNotice?: (text: string) => void }) {
   const qc = useQueryClient();
   const scope = useRef<HTMLDivElement>(null);
@@ -61,6 +68,16 @@ export function SafetyPart({ bot: initial, onNotice }: { bot: Kronbot; onNotice?
     }, { failure: undo ? "Could not undo the restore" : "Could not restore" });
   }
 
+  function setTrustPolicy(policy: TrustPolicyName) {
+    if (action.pending !== null) return;
+    void action.run("trust", async () => {
+      const after = await ipc.memorySetTrustPolicy(bot.id, policy);
+      await invalidateAfter(qc, "memory-changed");
+      toast.success(after.trust_policy === "strict" ? `${bot.name}'s edits now wait for your review.` : `${bot.name}'s skill and playbook edits now go live.`);
+      return "";
+    }, { failure: "Could not change the setting" });
+  }
+
   function dismissLegacy() {
     void action.run("legacy", async () => {
       const after = await ipc.memoryDismissLegacy(bot.id);
@@ -101,6 +118,15 @@ export function SafetyPart({ bot: initial, onNotice }: { bot: Kronbot; onNotice?
       {putBackLines.map(line => <p key={line} className="text-sm text-destructive">{line}</p>)}
       <Button variant="outline" disabled={busy} onClick={tryPutBackAgain}>{spin("recover")}Try again</Button>
     </section>}
+    <section className="space-y-3">
+      <SectionHead>Edits by this bot</SectionHead>
+      {health.isError ? <p className="text-sm text-destructive">Could not read the setting: {errorText(health.error)}</p>
+        : !mine ? <p className="text-sm text-muted-foreground">Loading…</p>
+        : <div className="space-y-2">
+          <Segmented label="Edits by this bot" value={mine.trust_policy} options={TRUST_OPTIONS} onSelect={setTrustPolicy} />
+          <p className="text-[12.5px] text-muted-foreground">{TRUST_OPTIONS.find(option => option.value === mine.trust_policy)?.detail}</p>
+        </div>}
+    </section>
     <section className="space-y-3">
       <SectionHead>Quarantine</SectionHead>
       {bot.quarantined_at != null ? <>

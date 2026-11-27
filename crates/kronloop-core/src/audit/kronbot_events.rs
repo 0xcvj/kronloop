@@ -23,14 +23,25 @@ pub fn emit_kronbot_update(
     after: &Kronbot,
     ctx: &AuditContext,
 ) {
-    let fields = changed_fields(before, after);
+    emit_kronbot_fields(sink, &after.id, &changed_fields(before, after), ctx);
+}
+
+/// One `kronbot_update` row naming `fields`; nothing when the list is empty.
+/// For settings kept outside [`Kronbot`] (`memory_trust_policy`), merged with
+/// [`changed_fields`] by the caller so one change gives one row.
+pub fn emit_kronbot_fields(
+    sink: &dyn AuditSink,
+    bot_id: &str,
+    fields: &[&'static str],
+    ctx: &AuditContext,
+) {
     if fields.is_empty() {
         return;
     }
     emit(
         sink,
         "kronbot_update",
-        &after.id,
+        bot_id,
         ctx,
         serde_json::json!({ "fields": fields }),
     );

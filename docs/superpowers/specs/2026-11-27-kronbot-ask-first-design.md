@@ -102,7 +102,10 @@ Rules live in the database (`ask_rules`), global for all bots. Defaults are writ
 - Exit 0 with no output = allowed: `touch allowed.txt` ran.
 - The second call was held **2 minutes** (23:58:10 → 00:00:10) with `timeout: 300`; the CLI waited without error.
 - The answer `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"…"}}` was obeyed: `DENYME.txt` was not created, and the bot quoted the reason back.
-- Not yet tried: waits longer than 5 minutes (the job wait is 15), the largest `timeout` accepted, MCP tool names in the hook input.
+- **Task 0, 2026-11-28 00:10–00:20 CET (haiku, $0.005 for both):**
+  - A hold of **10 minutes** with `timeout: 900` was waited out; the deny was obeyed (00:10:07 → 00:20:07).
+  - **A hook that runs past its `timeout` is FAIL-OPEN:** with `timeout: 60` and a hook holding 120 s, Claude gave up on the hook after 60 s and **ran the command** (`DENYME.txt` was created). Hence the plan's rule: the hook answers deny by itself before its own timeout, and every hook error answers deny.
+  - MCP tool names in the hook input: not tried (no MCP server under `--setting-sources ""`); the matcher `*` is documented to cover them; checked in Jace's hand check.
 - Side effect to handle: the CLI writes its session file under `~/.claude/projects/`, as every run does today.
 
 If a future CLI version stops honouring the hook, full access is refused for that version (§8), never run without the checker. *[Claude's call.]*
