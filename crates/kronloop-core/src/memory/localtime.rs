@@ -65,6 +65,43 @@ pub(crate) fn set_test_offset_min(min: Option<i32>) {
     TEST_OFFSET_MIN.with(|m| m.set(min));
 }
 
+/// Unit tests only: runs one test in a real zone of the system tz database
+/// (`chrono::Local` with `TZ=zone`), for clock-change days a fixed offset
+/// cannot show. The parent test calls this and gets `false`: it has run
+/// `test` (its full libtest path) again in a child process with `TZ` set and
+/// checked that exactly that one test passed there. In the child this returns
+/// `true` with this thread on the device zone, and the caller runs its body.
+/// Without `/usr/share/zoneinfo/<zone>` the test is skipped with a message.
+#[cfg(test)]
+pub(crate) fn in_real_zone(zone: &str, test: &str) -> bool {
+    const CHILD: &str = "KRONLOOP_TEST_REAL_ZONE";
+    if std::env::var(CHILD).ok().as_deref() == Some(zone) {
+        set_test_offset_min(None);
+        return true;
+    }
+    let file = std::path::Path::new("/usr/share/zoneinfo").join(zone);
+    if !file.is_file() {
+        eprintln!("SKIPPED {test}: no tz database file {}", file.display());
+        return false;
+    }
+    let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([test, "--exact", "--nocapture", "--test-threads=1"])
+        .env(CHILD, zone)
+        .env("TZ", zone)
+        .output()
+        .expect("run the test in a child process");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.status.success() && text.contains("1 passed"),
+        "{test} in TZ={zone}:\n{text}"
+    );
+    false
+}
+
 macro_rules! in_zone {
     ($f:ident($($arg:expr),*)) => {
         match fake_offset() {
@@ -313,5 +350,142 @@ mod tests {
         assert_eq!(got.1, Some(utc("2026-11-28T00:00:00+05:45")));
         assert_eq!(got.2.as_deref(), Some("2026-11"));
         assert_eq!(day_of(t), Some(date("2026-11-26")));
+    }
+
+    // ---- Clock-change days in real zones (tz database, `chrono::Local`) ----
+
+    const HOUR: i64 = 3_600_000;
+
+    #[test]
+    fn amsterdam_clock_change_days() {
+        if !in_real_zone(
+            "Europe/Amsterdam",
+            "memory::localtime::tests::amsterdam_clock_change_days",
+        ) {
+            return;
+        }
+        // Spring, Sunday 29 March 2026: 02:00 CET becomes 03:00 CEST (23 h).
+        let start = utc("2026-03-28T23:00:00Z"); // 00:00 +01:00
+        let next = utc("2026-03-29T22:00:00Z"); // 00:00 +02:00 on the 30th
+        assert_eq!(day_start_ms(date("2026-03-29")), start);
+        assert_eq!(day_start_ms(date("2026-03-30")), next);
+        assert_eq!(next - start, 23 * HOUR);
+        assert_eq!(day_end_ms(date("2026-03-28")), start - 1);
+        assert_eq!(day_end_ms(date("2026-03-29")), next - 1);
+        assert_eq!(day_of(start - 1), Some(date("2026-03-28")));
+        assert_eq!(day_of(start), Some(date("2026-03-29")));
+        // Both sides of the jump are the same day.
+        assert_eq!(
+            day_of(utc("2026-03-29T00:59:59.999Z")),
+            Some(date("2026-03-29"))
+        );
+        assert_eq!(
+            day_of(utc("2026-03-29T01:00:00Z")),
+            Some(date("2026-03-29"))
+        );
+        assert_eq!(day_of(next - 1), Some(date("2026-03-29")));
+        assert_eq!(day_of(next), Some(date("2026-03-30")));
+        // "Next day" from anywhere in the short day is the next local midnight.
+        for at in [
+            start,
+            utc("2026-03-29T00:30:00Z"),
+            utc("2026-03-29T01:30:00Z"),
+            next - 1,
+        ] {
+            assert_eq!(next_midnight_ms(at), Some(next), "{at}");
+        }
+        assert_eq!(next_midnight_ms(start - 1), Some(start));
+        assert_eq!(
+            log_stamp(utc("2026-03-29T00:59:59Z")).as_deref(),
+            Some("2026-03-29 01:59:59.000 +01:00")
+        );
+        assert_eq!(
+            log_stamp(utc("2026-03-29T01:00:00Z")).as_deref(),
+            Some("2026-03-29 03:00:00.000 +02:00")
+        );
+
+        // Autumn, Sunday 25 October 2026: 03:00 CEST becomes 02:00 CET (25 h).
+        let start = utc("2026-10-24T22:00:00Z"); // 00:00 +02:00
+        let next = utc("2026-10-25T23:00:00Z"); // 00:00 +01:00 on the 26th
+        assert_eq!(day_start_ms(date("2026-10-25")), start);
+        assert_eq!(day_start_ms(date("2026-10-26")), next);
+        assert_eq!(next - start, 25 * HOUR);
+        assert_eq!(day_end_ms(date("2026-10-25")), next - 1);
+        assert_eq!(day_of(start - 1), Some(date("2026-10-24")));
+        // 02:30 happens twice; both are the 25th.
+        assert_eq!(
+            day_of(utc("2026-10-25T00:30:00Z")),
+            Some(date("2026-10-25"))
+        );
+        assert_eq!(
+            day_of(utc("2026-10-25T01:30:00Z")),
+            Some(date("2026-10-25"))
+        );
+        assert_eq!(day_of(next - 1), Some(date("2026-10-25")));
+        assert_eq!(day_of(next), Some(date("2026-10-26")));
+        for at in [
+            start,
+            utc("2026-10-25T00:30:00Z"),
+            utc("2026-10-25T01:30:00Z"),
+            next - 1,
+        ] {
+            assert_eq!(next_midnight_ms(at), Some(next), "{at}");
+        }
+        assert_eq!(next_midnight_ms(next), Some(utc("2026-10-26T23:00:00Z")));
+        assert_eq!(
+            rfc3339_local(utc("2026-10-25T00:30:00Z")).as_deref(),
+            Some("2026-10-25T02:30:00+02:00")
+        );
+        assert_eq!(
+            rfc3339_local(utc("2026-10-25T01:30:00Z")).as_deref(),
+            Some("2026-10-25T02:30:00+01:00")
+        );
+        assert_eq!(
+            month_of(utc("2026-10-31T23:30:00Z")).as_deref(),
+            Some("2026-11")
+        );
+    }
+
+    /// The Azores change clocks at local midnight: in spring midnight does
+    /// not exist, in autumn it happens twice.
+    #[test]
+    fn azores_midnight_gap_and_repeat() {
+        if !in_real_zone(
+            "Atlantic/Azores",
+            "memory::localtime::tests::azores_midnight_gap_and_repeat",
+        ) {
+            return;
+        }
+        // Spring, 29 March 2026: 00:00 -01:00 becomes 01:00 +00:00. The day
+        // starts at its first valid instant, 01:00 local.
+        let start = utc("2026-03-29T01:00:00Z");
+        let next = utc("2026-03-30T00:00:00Z");
+        assert_eq!(day_start_ms(date("2026-03-29")), start);
+        assert_eq!(day_end_ms(date("2026-03-28")), start - 1);
+        assert_eq!(day_of(start - 1), Some(date("2026-03-28")));
+        assert_eq!(day_of(start), Some(date("2026-03-29")));
+        assert_eq!(day_start_ms(date("2026-03-30")), next);
+        assert_eq!(next - start, 23 * HOUR);
+        assert_eq!(next_midnight_ms(utc("2026-03-28T12:00:00Z")), Some(start));
+        assert_eq!(next_midnight_ms(start), Some(next));
+
+        // Autumn, 25 October 2026: 01:00 +00:00 becomes 00:00 -01:00. The
+        // day starts at the earlier of the two midnights.
+        let start = utc("2026-10-25T00:00:00Z");
+        let next = utc("2026-10-26T01:00:00Z");
+        assert_eq!(day_start_ms(date("2026-10-25")), start);
+        assert_eq!(day_of(start - 1), Some(date("2026-10-24")));
+        assert_eq!(
+            day_of(utc("2026-10-25T01:00:00Z")),
+            Some(date("2026-10-25"))
+        );
+        assert_eq!(day_start_ms(date("2026-10-26")), next);
+        assert_eq!(next - start, 25 * HOUR);
+        assert_eq!(
+            next_midnight_ms(utc("2026-10-24T23:59:59.999Z")),
+            Some(start)
+        );
+        assert_eq!(next_midnight_ms(utc("2026-10-25T00:30:00Z")), Some(next));
+        assert_eq!(next_midnight_ms(utc("2026-10-25T01:30:00Z")), Some(next));
     }
 }
