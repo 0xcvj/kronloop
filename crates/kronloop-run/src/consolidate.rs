@@ -38,7 +38,7 @@ use kronloop_core::memory::test::{
     answer_prompt, grade_answer, judge_prompt, parse_question_file, Layer1Report, Layer2Report,
     Phase,
 };
-use kronloop_core::memory::test::{probe_questions, Grade};
+use kronloop_core::memory::test::{probe_questions, Grade, RevertReason};
 use kronloop_core::memory::{Author, Trust};
 use kronloop_core::paths::Dirs;
 use kronloop_core::run::{Disposition, RunOrigin, Trigger};
@@ -804,6 +804,7 @@ async fn sleep_steps(
             .await
         {
             up.note(format!("the memory test reverts this sleep: {reason:?}"));
+            figures.error = Some(revert_words(repo, &reason).await);
             let r = repo
                 .revert_consolidation(dirs, bot, &c.id, RevisionSource::TestRevert)
                 .await?;
@@ -816,6 +817,43 @@ async fn sleep_steps(
         }
     }
     Ok(End::new(SleepState::Completed))
+}
+
+/// Why the memory test undid a sleep, in plain words for the owner, naming
+/// the failed questions by their text (by id when a question is gone).
+/// Stored in the sleep row's `error`, which the CLI and the Sleep part show.
+async fn revert_words(repo: &Repo, reason: &RevertReason) -> String {
+    async fn texts(repo: &Repo, ids: &[String]) -> String {
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            let text = match repo.get_test_question(id).await {
+                Ok(Some(q)) => q.text,
+                _ => id.clone(),
+            };
+            out.push(format!("\"{text}\""));
+        }
+        out.join(", ")
+    }
+    match reason {
+        RevertReason::OwnerEvidenceLost { questions } => {
+            let which = if questions.len() == 1 {
+                "your question"
+            } else {
+                "your questions"
+            };
+            format!(
+                "Undone because {which} failed after the sleep: {}",
+                texts(repo, questions).await
+            )
+        }
+        RevertReason::ScoreDrop { before, after } => {
+            format!("Undone because the memory test score fell from {before:.0} to {after:.0}.")
+        }
+        RevertReason::Layer2Regressions { questions, .. } => format!(
+            "Undone because questions that passed before failed after the sleep: {}",
+            texts(repo, questions).await
+        ),
+    }
 }
 
 fn check(up: &Upkeep<'_>, scratch: &Scratch) -> anyhow::Result<(Checked, LiveState)> {

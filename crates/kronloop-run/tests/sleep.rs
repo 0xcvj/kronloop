@@ -595,6 +595,20 @@ async fn bad_sleep_reverted_by_test_files_equal_before_copies() {
     let move_after = after.iter().find(|(p, _)| p == "projects/move.md");
     assert_eq!(move_before, move_after);
     assert!(move_after.unwrap().1.contains("Rotterdam"));
+    // The owner is told which question failed, in the row's error that the
+    // CLI and the Sleep part show.
+    let error: String = h
+        .conn()
+        .query_row(
+            "SELECT error FROM memory_consolidations WHERE bot_id=?1",
+            [&h.bot.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        error,
+        "Undone because your question failed after the sleep: \"Where does the office move?\""
+    );
     // The dropped note is pending again.
     assert_eq!(
         h.one_i64("SELECT count(*) FROM memory_notes WHERE state='pending'"),
