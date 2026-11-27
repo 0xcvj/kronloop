@@ -3,7 +3,8 @@ import { toast } from "sonner";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ipc } from "./ipc";
 import type { TestQuestionInput, TestQuestionStatus } from "./ipc";
-import type { KronbotPatch, NewKronbot, Job, Kronbot, JobPatch, NewJob, RunFilters, NoteState } from "@/types/relay";
+import type { KronbotPatch, NewKronbot, Job, Kronbot, JobPatch, NewJob, RunFilters, NoteState, AskDecision, StoredRule } from "@/types/relay";
+import { ruleLabel } from "./ask";
 
 export const qk = {
   jobs: ["jobs"] as const,
@@ -295,4 +296,79 @@ export function useMemoryTestImport(bot: string) {
 }
 export function useMemoryTestExport(bot: string) {
   return useSleepMutation((path: string | null) => ipc.memoryTestExport(bot, path));
+}
+
+// ---- "Ask me first". Every key starts with "ask" so `invalidateAfter(qc, "ask-changed")`
+// reaches them all. Every write refreshes on success and on failure, toasts what
+// happened, and leaves the error to the caller's inline line.
+export const askKeys = {
+  pending: ["ask", "pending"] as const,
+  run: (runId: string) => ["ask", "run", runId] as const,
+  rules: ["ask", "rules"] as const,
+};
+
+/** Polled: the hook in another process writes requests. */
+export function useAskPending() {
+  return useQuery({ queryKey: askKeys.pending, queryFn: ipc.askListPending, refetchInterval: 2000 });
+}
+export function useAskForRun(runId: string | undefined) {
+  return useQuery({ queryKey: askKeys.run(runId ?? ""), queryFn: () => ipc.askListForRun(runId!), enabled: !!runId });
+}
+export function useAskRules() {
+  return useQuery({ queryKey: askKeys.rules, queryFn: ipc.askRulesList });
+}
+
+export function useAskDecide() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, decision }: { id: string; decision: AskDecision }) => ipc.askDecide(id, decision),
+    onSuccess: (result, { decision }) => {
+      if (result.outcome === "decided") toast.success(decision === "allow" ? "Allowed once." : "Denied. The bot was told.");
+      else toast.message(result.outcome === "already_decided" ? "Already answered" : "This request no longer exists");
+    },
+    onSettled: () => invalidateAfter(qc, "ask-changed"),
+  });
+}
+
+export function useAskRuleSetEnabled() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ key, enabled }: { key: string; enabled: boolean }) => ipc.askRuleSetEnabled(key, enabled),
+    onSuccess: (_result, { key, enabled }) => {
+      const label = ruleLabel(key, qc.getQueryData<StoredRule[]>(askKeys.rules));
+      toast.success(enabled ? `${label} now asks you first.` : `${label} no longer asks.`);
+    },
+    onSettled: () => invalidateAfter(qc, "ask-changed"),
+  });
+}
+export function useAskRuleAddPattern() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (pattern: string) => ipc.askRuleAddPattern(pattern),
+    onSuccess: rule => { toast.success(`Added your rule: ${rule.pattern ?? ""}`); },
+    onSettled: () => invalidateAfter(qc, "ask-changed"),
+  });
+}
+export function useAskRuleRemove() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (key: string) => ipc.askRuleRemove(key),
+    onSuccess: (_result, key) => {
+      const pattern = qc.getQueryData<StoredRule[]>(askKeys.rules)?.find(rule => rule.key === key)?.pattern;
+      toast.success(pattern ? `Removed your rule: ${pattern}` : "Removed your rule.");
+    },
+    onSettled: () => invalidateAfter(qc, "ask-changed"),
+  });
+}
+/** Starts the job again with this one action allowed once. */
+export function useAskRunAgain() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => ipc.askRunAgain(id),
+    onSuccess: result => {
+      if (result.run_started) toast.success("New run started. It may do this action once.");
+      else toast.message("The run did not start. Check the job and try again.");
+    },
+    onSettled: async () => { await Promise.all([invalidateAfter(qc, "ask-changed"), invalidateAfter(qc, "run-started")]); },
+  });
 }

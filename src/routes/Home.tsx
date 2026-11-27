@@ -1,7 +1,9 @@
 import { runtimeDescription } from "@/components/RuntimeFields";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { useJobs, useRunNow, useUpdateJob, useDeleteJob, useKronbots, useRuns } from "@/lib/queries";
+import { useJobs, useRunNow, useUpdateJob, useDeleteJob, useKronbots, useRuns, useAskPending } from "@/lib/queries";
+import { AskCard } from "@/components/AskCard";
+import { clock } from "@/lib/ask";
 import { Link } from "react-router-dom";
 import { useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
@@ -12,7 +14,7 @@ import { EmptyState } from "@/components/EmptyState";
 
 import { KronbotAvatar } from "@/components/KronbotAvatar";
 import { isDeferred, deferredLabel } from "@/lib/ipc";
-import type { Disposition, Kronbot, Run, RuntimeSpec } from "@/types/relay";
+import type { AskRequest, Disposition, Job, Kronbot, Run, RuntimeSpec } from "@/types/relay";
 
 type LiveStatus = { ok: boolean; text: string };
 
@@ -54,6 +56,7 @@ export default function Home() {
   const [runError, setRunError] = useState<string>();
   const [running, setRunning] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState<Filter>(readStoredFilter);
+  const { data: pending = [] } = useAskPending();
 
   useEffect(() => {
     window.localStorage.setItem(FILTER_STORAGE_KEY, filter);
@@ -118,6 +121,7 @@ export default function Home() {
         </div>
         <Link to="/editor/new"><Button>New job</Button></Link>
       </div>
+      {pending.length > 0 && <WaitingBlock pending={pending} jobs={jobs} kronbots={kronbots} runs={runs} />}
       {runError && <p role="alert" className="text-destructive">{runError}</p>}
       {jobs.length === 0 ? (
         <EmptyState />
@@ -151,6 +155,26 @@ export default function Home() {
         </>
       )}
     </div>
+  );
+}
+
+/** Screen 03: requests held by "Ask me first", newest last. Only shown while one waits. */
+function WaitingBlock({ pending, jobs, kronbots, runs }: { pending: AskRequest[]; jobs: Job[]; kronbots: Kronbot[]; runs: Run[] }) {
+  function title(request: AskRequest) {
+    const run = runs.find(item => item.id === request.run_id);
+    const job = jobs.find(item => item.id === run?.job_id);
+    const bot = kronbots.find(item => item.id === (request.kronbot_id ?? job?.kronbot_id));
+    const parts = [bot?.name, job ? `job ${job.name}` : null, run ? `started ${clock(run.started_at)}` : null].filter(Boolean);
+    return parts.length > 0 ? parts.join(" · ") : "A bot wants to run a command";
+  }
+  return (
+    <section aria-label="Waiting for you" className="mb-8 space-y-2.5">
+      <h2 className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.08em]">
+        <span>Waiting for you</span>
+        <span data-testid="waiting-count" className="inline-flex size-[18px] items-center justify-center rounded-full bg-accent text-[10px] font-bold text-accent-foreground tabular-nums">{pending.length}</span>
+      </h2>
+      {pending.map(request => <AskCard key={request.id} request={request} title={title(request)} />)}
+    </section>
   );
 }
 

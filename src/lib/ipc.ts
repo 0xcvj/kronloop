@@ -4,6 +4,7 @@ import type {
   MemoryContextPreview, MemoryEntity, MemoryEntityFile, MemorySaved, MemoryRelated, MemoryRevisionRow, MemorySeenHost, PutBackRetry, MemoryNote, NoteState,
   MemoryReviewList, MemoryProposal, OwnerProfile, OwnerProfileRevision, MemoryUpgradeResult, MemoryDowngradeResult,
   LegacyBlockResult, MemoryRestoreResult, BotMemoryHealth, JobCollision, TrustPolicyName,
+  AskRequest, StoredRule, AskDecision, AskDecideResult, AskRunAgainResult,
 } from "@/types/relay";
 
 // A deferred run never executed the CLI: it has an end time but no exit code.
@@ -287,6 +288,18 @@ export const ipc = {
   memoryGetNotifier: () => invoke<NotifierSetting>("memory_get_notifier"),
   memorySetNotifier: (notifier: NotifierChannel) => invoke<NotifierSetting>("memory_set_notifier", { notifier }),
   memoryNotifyTest: () => invoke<NotifyTestResult>("memory_notify_test"),
+
+  // "Ask me first". Requests are written by the hook in another process, so
+  // the pending list is polled. Rule changes are refused inside a run.
+  askListPending: () => invoke<AskRequest[]>("ask_list_pending"),
+  askListForRun: (runId: string) => invoke<AskRequest[]>("ask_list_for_run", { runId }),
+  askDecide: (id: string, decision: AskDecision) => invoke<AskDecideResult>("ask_decide", { id, decision }),
+  askRulesList: () => invoke<StoredRule[]>("ask_rules_list"),
+  askRuleSetEnabled: (key: string, enabled: boolean) => invoke<void>("ask_rule_set_enabled", { key, enabled }),
+  askRuleAddPattern: (pattern: string) => invoke<StoredRule>("ask_rule_add_pattern", { pattern }),
+  askRuleRemove: (key: string) => invoke<void>("ask_rule_remove", { key }),
+  /** Starts the request's job now, allowing that one action once (timed out or denied requests only). */
+  askRunAgain: (id: string) => invoke<AskRunAgainResult>("ask_run_again", { id }),
 };
 
 /** Where owner alerts go: nowhere but the status bar, or a desktop notification. */
