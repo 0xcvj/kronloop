@@ -1307,7 +1307,7 @@ mod tests {
         }
         assert_eq!(
             r.settings_get("schema_version").await.unwrap().as_deref(),
-            Some("13")
+            Some("14")
         );
     }
     #[tokio::test]

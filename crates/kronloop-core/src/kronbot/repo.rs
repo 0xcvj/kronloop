@@ -69,8 +69,8 @@ impl Repo {
                     .as_ref()
                     .map(|v| serde_json::to_string(v).unwrap()),
             )
-            // Set here, not by the column's old `DEFAULT 'standard'` (VULN-003).
-            .bind(crate::memory::trust::TrustPolicy::default().as_str())
+            // Written here, not left to the column default (A11: standard).
+            .bind(crate::memory::trust::TrustPolicy::Standard.as_str())
             .execute(&self.pool)
             .await;
             match result {
@@ -693,7 +693,7 @@ mod tests {
             .contains("New instructions"));
     }
     #[tokio::test]
-    async fn new_kronbot_gets_strict_trust_policy() {
+    async fn new_bot_gets_standard_policy() {
         use crate::memory::trust::TrustPolicy;
         let r = Repo::open_in_memory().await.unwrap();
         let tmp = tempfile::tempdir().unwrap();
@@ -708,23 +708,23 @@ mod tests {
                     .fetch_one(&r.pool)
                     .await
                     .unwrap();
-            assert_eq!(stored, "strict");
+            assert_eq!(stored, "standard");
             assert_eq!(
                 r.memory_settings(id).await.unwrap().trust_policy,
-                TrustPolicy::Strict
+                TrustPolicy::Standard
             );
         }
-        // An explicit standard sticks.
-        r.set_trust_policy(&a.id, TrustPolicy::Standard)
+        // An explicit strict sticks.
+        r.set_trust_policy(&a.id, TrustPolicy::Strict)
             .await
             .unwrap();
         assert_eq!(
             r.memory_settings(&a.id).await.unwrap().trust_policy,
-            TrustPolicy::Standard
+            TrustPolicy::Strict
         );
         assert_eq!(
             r.memory_settings(&b.id).await.unwrap().trust_policy,
-            TrustPolicy::Strict
+            TrustPolicy::Standard
         );
     }
     #[tokio::test]

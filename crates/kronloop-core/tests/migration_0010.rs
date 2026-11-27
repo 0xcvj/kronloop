@@ -136,7 +136,7 @@ async fn migration_0010_keeps_runs_revisions_and_links() {
             .await
             .unwrap()
             .as_deref(),
-        Some("13")
+        Some("14")
     );
     for (table, expected) in [
         ("jobs", 3),
