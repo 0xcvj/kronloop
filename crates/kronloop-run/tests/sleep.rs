@@ -16,7 +16,7 @@ use kronloop_core::kronbot::{Kronbot, NewKronbot};
 use kronloop_core::lock::{BotLock, LockAttempt, LockMode, UpkeepLock};
 use kronloop_core::memory::notes::{NewNote, NoteKind, NoteOrigin, NoteState};
 use kronloop_core::memory::sleep::SleepTrigger;
-use kronloop_core::memory::test::{Category, NewQuestion, Origin};
+use kronloop_core::memory::test::{Category, NewQuestion, Origin, Phase};
 use kronloop_core::memory::{Author, Rank, Trust};
 use kronloop_core::paths::Dirs;
 use kronloop_run::consolidate::{
@@ -613,6 +613,80 @@ async fn bad_sleep_reverted_by_test_files_equal_before_copies() {
     assert_eq!(
         h.one_i64("SELECT count(*) FROM memory_notes WHERE state='pending'"),
         1
+    );
+}
+
+/// C33: a sleep stores layer 1's priming recall in its nightly score rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sleep_stores_priming_recall_every_night() {
+    let h = H::new().await;
+    let memory = h.dirs.kronbot_memory_dir(&h.bot.id);
+    std::fs::create_dir_all(memory.join("projects")).unwrap();
+    std::fs::write(
+        memory.join("projects/move.md"),
+        "---\nkind: project\ntitle: Move\nsummary: Where the office moves\n---\n## State\nThe office moves to Rotterdam in March.\n\n## Next\n\n## Constraints\n\n## Open questions\n",
+    )
+    .unwrap();
+    h.repo.commit_hand_edits(&h.dirs, &h.bot).await.unwrap();
+    let entity = h
+        .repo
+        .list_entities(&h.bot.id, None, false)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|e| e.path == "projects/move.md")
+        .expect("indexed");
+    h.repo
+        .store_question(
+            &h.bot.id,
+            NewQuestion {
+                category: Category::SingleFact,
+                tags: vec![],
+                lang: "en".into(),
+                text: "Where does the office move?".into(),
+                answer: "Rotterdam".into(),
+                key_terms: vec!["Rotterdam".into()],
+                evidence: vec![(entity.id.clone(), entity.content_hash.clone())],
+                origin: Origin::Owner,
+                seeded_kind: None,
+                paraphrase_of: None,
+            },
+            h.base,
+        )
+        .await
+        .unwrap();
+    h.note(&h.bot, "The CI runs on Fridays.", None).await;
+    h.hook("sleep", DROP_ALL);
+    h.sleep(&h.bot, SleepTrigger::Schedule).await;
+    assert_eq!(h.states(&h.bot), ["completed"]);
+    let stored: Vec<(String, Option<f64>)> = {
+        let c = h.conn();
+        let mut s = c
+            .prepare(
+                "SELECT phase, priming_recall FROM memory_test_runs \
+                 WHERE bot_id=?1 AND consolidation_id IS NOT NULL ORDER BY created_at, rowid",
+            )
+            .unwrap();
+        s.query_map([&h.bot.id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(
+        stored.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
+        ["before", "after"]
+    );
+    // Layer 1 again on the files the sleep left: the same figure.
+    let bot = h.repo.get_kronbot(&h.bot.id).await.unwrap();
+    let computed = h
+        .repo
+        .layer1(&h.dirs, &bot, Phase::After, None)
+        .await
+        .unwrap();
+    let after = stored[1].1.expect("priming recall stored");
+    assert!(
+        (after - computed.priming_recall).abs() < 1e-9,
+        "{after} vs {computed:?}"
     );
 }
 
