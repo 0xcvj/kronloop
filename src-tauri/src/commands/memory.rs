@@ -1180,6 +1180,86 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sleep_apply_held_success_goes_live() {
+        use kronloop_core::memory::sleep::checks::{check_scratch, scratch_path, Guard, LiveState};
+        use kronloop_core::memory::sleep::scratch::build_scratch;
+        use kronloop_core::memory::sleep::{ModelWork, SleepTrigger};
+        let f = fx(true).await;
+        let ui = Ui::new();
+        // A bot-rank file written by hand, so a sleep may change it.
+        let rel = "projects/move.md";
+        let live_path = f.dirs.kronbot_memory_dir(&f.bot).join(rel);
+        std::fs::create_dir_all(live_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &live_path,
+            "---\nkind: project\ntitle: Move\nsummary: Where the office moves\n---\n## State\nThe office moves to Rotterdam in March.\n\n## Next\n\n## Constraints\n\n## Open questions\n",
+        )
+        .unwrap();
+        let bot = f.repo.get_kronbot(&f.bot).await.unwrap();
+        f.repo.commit_hand_edits(&f.dirs, &bot).await.unwrap();
+
+        // A real held sleep: claimed, scratch built, its copy changed,
+        // checked, then held (guard forced, as the core tests do).
+        let c = f
+            .repo
+            .claim_consolidation(&f.bot, SleepTrigger::Manual, std::process::id())
+            .await
+            .unwrap()
+            .unwrap();
+        let work = ModelWork {
+            over_limit: vec![rel.into()],
+            ..ModelWork::default()
+        };
+        let s = build_scratch(&f.dirs, &bot, &c, &work).unwrap();
+        let copy = scratch_path(&s, rel);
+        let text = std::fs::read_to_string(&copy).unwrap();
+        std::fs::write(&copy, text.replace("Rotterdam", "Amsterdam")).unwrap();
+        let live = LiveState::read(&f.dirs, &bot).unwrap();
+        let checked = check_scratch(&f.dirs, &bot, &s, &live).unwrap();
+        assert!(checked.accepted.iter().any(|a| a.rel == rel));
+        f.repo
+            .hold_consolidation(&c, Guard::ReadPathCollapses, &checked)
+            .await
+            .unwrap();
+        assert_eq!(get_sleep(&f.repo, &c.id).await.unwrap()["state"], "held");
+        assert!(read(&f, rel).unwrap().contains("Rotterdam"));
+
+        let v = sleep_apply(&f.repo, &f.dirs, &c.id, false, &ui.audit())
+            .await
+            .unwrap();
+        assert_eq!(v["state"], "completed");
+        assert_eq!(
+            get_sleep(&f.repo, &c.id).await.unwrap()["state"],
+            "completed"
+        );
+        let now = read(&f, rel).unwrap();
+        assert!(
+            now.contains("Amsterdam") && !now.contains("Rotterdam"),
+            "{now}"
+        );
+        let revs: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM kronbot_memory_revisions WHERE consolidation_id=? AND file=?",
+        )
+        .bind(&c.id)
+        .bind(rel)
+        .fetch_one(&f.repo.pool)
+        .await
+        .unwrap();
+        assert_eq!(revs, 1);
+        // Applied once: a second apply is refused.
+        assert!(sleep_apply(&f.repo, &f.dirs, &c.id, false, &ui.audit())
+            .await
+            .is_err());
+        assert_eq!(
+            ui.rows(),
+            [
+                ("memory_sleep_apply".to_string(), true),
+                ("memory_sleep_apply".to_string(), false)
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn set_sleep_time_reinstalls_and_failed_install_keeps_old_time() {
         let f = fx(false).await;
         let rec = RecInstaller::default();
