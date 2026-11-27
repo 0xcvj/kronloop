@@ -915,6 +915,105 @@ mod tests {
         );
     }
 
+    /// Runs at the given UTC instants, with exit code 0, for the heatmap.
+    async fn runs_started_at(repo: &Repo, dirs: &Dirs, job_id: &str, starts: &[&str]) {
+        for started in starts {
+            let run = repo
+                .start_run(dirs, job_id, Trigger::Scheduled)
+                .await
+                .unwrap();
+            repo.finish_run(&run.id, 0, 10, false, None, None)
+                .await
+                .unwrap();
+            let ms = chrono::DateTime::parse_from_rfc3339(started)
+                .unwrap()
+                .timestamp_millis();
+            sqlx::query("UPDATE runs SET started_at = ?1 WHERE id = ?2")
+                .bind(ms)
+                .bind(&run.id)
+                .execute(&repo.pool)
+                .await
+                .unwrap();
+        }
+    }
+
+    fn heat(day: &str, total: i64) -> HeatmapDay {
+        HeatmapDay {
+            day: day.into(),
+            total,
+            failures: 0,
+        }
+    }
+
+    /// Clock-change days in Amsterdam: the window starts at the local
+    /// midnight (not `now - days x 24 h`) and a 23 or 25 hour day is one day.
+    #[tokio::test]
+    async fn heatmap_days_across_clock_changes() {
+        use crate::memory::localtime::in_real_zone;
+        if !in_real_zone(
+            "Europe/Amsterdam",
+            "db::tests::heatmap_days_across_clock_changes",
+        ) {
+            return;
+        }
+        let at = |s: &str| {
+            chrono::DateTime::parse_from_rfc3339(s)
+                .unwrap()
+                .timestamp_millis()
+        };
+
+        // Autumn: 25 October 2026 runs from 22:00 UTC on the 24th to 23:00
+        // UTC on the 25th (25 hours).
+        let repo = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(&tmp);
+        let job = make_job(&repo, &dirs, "heat-autumn").await;
+        runs_started_at(
+            &repo,
+            &dirs,
+            &job.id,
+            &[
+                "2026-10-24T21:59:59.999Z", // 23:59:59 +02:00 on the 24th: outside
+                "2026-10-24T22:00:00Z",     // 00:00 +02:00 on the 25th
+                "2026-10-25T00:30:00Z",     // 02:30 +02:00
+                "2026-10-25T01:30:00Z",     // 02:30 +01:00
+                "2026-10-25T22:59:59Z",     // 23:59:59 +01:00
+                "2026-10-25T23:00:00Z",     // 00:00 +01:00 on the 26th
+            ],
+        )
+        .await;
+        let days = repo
+            .heatmap_at(2, at("2026-10-26T12:00:00Z"))
+            .await
+            .unwrap();
+        assert_eq!(days, vec![heat("2026-10-26", 1), heat("2026-10-25", 4)]);
+
+        // Spring: 29 March 2026 runs from 23:00 UTC on the 28th to 22:00 UTC
+        // on the 29th (23 hours).
+        let repo = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(&tmp);
+        let job = make_job(&repo, &dirs, "heat-spring").await;
+        runs_started_at(
+            &repo,
+            &dirs,
+            &job.id,
+            &[
+                "2026-03-28T22:59:59.999Z", // 23:59:59 +01:00 on the 28th: outside
+                "2026-03-28T23:00:00Z",     // 00:00 +01:00 on the 29th
+                "2026-03-29T00:59:59Z",     // 01:59:59 +01:00
+                "2026-03-29T01:00:00Z",     // 03:00 +02:00
+                "2026-03-29T21:59:59Z",     // 23:59:59 +02:00
+            ],
+        )
+        .await;
+        let days = repo
+            .heatmap_at(1, at("2026-03-29T21:00:00Z"))
+            .await
+            .unwrap();
+        assert_eq!(days, vec![heat("2026-03-29", 4)]);
+    }
+
     #[tokio::test]
     async fn system_job_kind_cannot_be_edited_or_deleted() {
         let repo = Repo::open_in_memory().await.unwrap();
