@@ -7,6 +7,7 @@ pub mod system;
 
 pub mod kronbots;
 pub mod memory;
+pub mod memory_notifier;
 
 /// The owner-side memory steps `kronloopctl memory` runs, compiled in here
 /// too so the CLI and the desktop cannot drift.

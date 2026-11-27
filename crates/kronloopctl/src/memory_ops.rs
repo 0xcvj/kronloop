@@ -1336,3 +1336,56 @@ pub async fn test_retire_question(
     );
     result
 }
+
+// ---- notifier (owner alerts) ----
+
+/// The owner alert channel: `none` (default) or `desktop`.
+pub async fn notifier_setting(repo: &Repo) -> CoreResult<String> {
+    use kronloop_core::memory::notifier::{NOTIFIER_DEFAULT, NOTIFIER_KEY};
+    Ok(repo
+        .settings_get(NOTIFIER_KEY)
+        .await?
+        .unwrap_or_else(|| NOTIFIER_DEFAULT.into()))
+}
+
+/// Sets the alert channel; an unknown value is refused, and so is a change
+/// from inside a run. Returns the stored value.
+pub async fn set_notifier(repo: &Repo, value: &str, in_run: bool) -> CoreResult<String> {
+    use kronloop_core::memory::notifier::{validate_notifier_setting, NOTIFIER_KEY};
+    refuse_in_run(in_run, "changing the alert channel")?;
+    validate_notifier_setting(value)?;
+    repo.settings_set(NOTIFIER_KEY, value).await?;
+    notifier_setting(repo).await
+}
+
+/// Sends one test alert through the configured channel. Refused while the
+/// channel is `none`; a delivery failure comes back as the error.
+pub async fn notify_test(repo: &Repo) -> CoreResult<String> {
+    use kronloop_core::memory::notifier::notifier_from_settings;
+    notify_test_via(repo, |channel| notifier_from_settings(Some(channel))).await
+}
+
+/// [`notify_test`] with the channel built by `make` (tests pass a desktop
+/// notifier that looks its tool up in a temp dir).
+pub async fn notify_test_via(
+    repo: &Repo,
+    make: impl Fn(&str) -> Box<dyn kronloop_core::memory::notifier::Notifier>,
+) -> CoreResult<String> {
+    use kronloop_core::memory::notifier::{NotifyEvent, NotifyKind};
+    let channel = notifier_setting(repo).await?;
+    if channel == "none" {
+        return Err(invalid(
+            "notifier",
+            "alerts are off: choose the desktop channel first",
+        ));
+    }
+    let event = NotifyEvent {
+        kind: NotifyKind::Alert,
+        bot_id: None,
+        bot_name: None,
+        text: "This is a test alert from Kronloop.".into(),
+        dedupe_id: format!("notify-test-{}", chrono::Utc::now().timestamp_millis()),
+    };
+    make(&channel).notify(&event)?;
+    Ok(channel)
+}

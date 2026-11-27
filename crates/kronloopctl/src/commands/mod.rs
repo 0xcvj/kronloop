@@ -80,6 +80,7 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
             MemoryCmd::Health(a) => memory_health::run(&rt, a, json).await,
             MemoryCmd::Index { cmd } => memory_index::run(&rt, cmd, json).await,
             MemoryCmd::Config(a) => memory_config::run(&rt, a, json).await,
+            MemoryCmd::NotifyTest => memory_config::notify_test(&rt, json).await,
             MemoryCmd::Sleep(a) => memory_sleep::sleep(&rt, a, json).await,
             MemoryCmd::Sleeps(a) => memory_sleep::list(&rt, a, json).await,
             MemoryCmd::SleepShow(a) => memory_sleep::show(&rt, a, json).await,
