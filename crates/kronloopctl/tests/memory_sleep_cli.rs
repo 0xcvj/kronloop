@@ -546,6 +546,70 @@ fn sleep_apply_stale_reports_superseded() {
 }
 
 #[test]
+fn sleep_apply_held_goes_live_with_revisions() {
+    let td = tempfile::tempdir().unwrap();
+    let (bot, entity) = bot_with_project(&td);
+    // A long State line, so cutting it to one short line trips the
+    // read-path guard and the real sleep ends held with its scratch kept.
+    let long = "The office moves to Rotterdam in March. ".repeat(12);
+    let project = PROJECT.replace("The office moves to Rotterdam in March.", long.trim());
+    // Written by hand like `bot_with_project`, so it stays bot rank.
+    let live = dirs(&td).kronbot_memory_dir(&bot).join("projects/move.md");
+    std::fs::write(&live, &project).unwrap();
+    let bot_id = bot.clone();
+    core(&td, async move |repo, dirs| {
+        let b = repo.get_kronbot(&bot_id).await.unwrap();
+        repo.commit_hand_edits(dirs, &b).await.unwrap();
+    });
+    bot_note(&td, &bot, &entity);
+    fake_model(
+        &td,
+        "case \"$*\" in *TASK.md*) sed -i 's/^The office moves.*$/The office moves to Amsterdam./' files/projects/move.md ;; esac\n",
+    );
+    sleep_in_process(&td, &bot);
+    let list = ok(&td, &["memory", "sleeps", "--bot", "bot"]);
+    assert_eq!(list[0]["state"], "held", "{list}");
+    assert_eq!(list[0]["figures"]["guard_reason"], "read_path_collapses");
+    let id = list[0]["id"].as_str().unwrap().to_string();
+    let before = std::fs::read_to_string(&live).unwrap();
+    assert!(before.contains(long.trim()), "nothing went live: {before}");
+
+    let out = run(&td, &["memory", "sleep-apply", &id]);
+    let (stdout, stderr) = text(&out);
+    assert!(out.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains(&format!("applied sleep {id}")), "{stdout}");
+    assert_eq!(
+        one(
+            &td,
+            &format!("SELECT state FROM memory_consolidations WHERE id='{id}'")
+        ),
+        "completed"
+    );
+    let text_now = std::fs::read_to_string(&live).unwrap();
+    assert!(text_now.contains("Amsterdam"), "{text_now}");
+    assert!(!text_now.contains("Rotterdam"), "{text_now}");
+    let shown = ok(&td, &["memory", "sleep-show", &id]);
+    assert!(
+        shown["revisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["file"] == "projects/move.md"),
+        "{shown}"
+    );
+    assert_eq!(
+        one(
+            &td,
+            "SELECT count(*) FROM audit_log WHERE action='memory_sleep_apply' AND success=1"
+        ),
+        "1"
+    );
+    // Applied once: a second apply is refused, the row is no longer held.
+    let err = refused(&td, &["memory", "sleep-apply", &id]);
+    assert!(err.contains("not held"), "{err}");
+}
+
+#[test]
 fn sleep_discard_ends_held_row_discarded() {
     let td = tempfile::tempdir().unwrap();
     let bot = layout2_bot(&td);
