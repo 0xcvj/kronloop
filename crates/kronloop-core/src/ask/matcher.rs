@@ -1037,6 +1037,9 @@ mod tests {
                 "cat <<EOF\nrm -rf x",
                 // `<<` in arithmetic is a shift, not a heredoc.
                 "(( x = 1<<2 ))\nrm -rf x",
+                // `$[ … ]` cannot hide a separator.
+                r#"echo $[ "]" ]; rm -rf x"#,
+                "echo $[\nrm -rf x",
             ],
             Some(RuleKey::DeleteFolders),
         );
@@ -1046,6 +1049,7 @@ mod tests {
                 "bash --rcfile x -c 'git push'",
                 "builtin exec git push",
                 "echo $((1<<3)); git push",
+                "echo $[1+2]; git push",
             ],
             Some(RuleKey::PushGit),
         );
