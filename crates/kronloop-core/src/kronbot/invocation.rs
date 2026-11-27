@@ -516,8 +516,14 @@ impl UpkeepKind {
 pub struct UpkeepInput<'a> {
     pub bot: &'a Kronbot,
     pub kind: UpkeepKind,
-    /// The only folder the run may touch; also its cwd.
-    pub workdir: &'a Path,
+    /// The run's working folder. For the read-only kinds a fresh, empty
+    /// per-call folder, so no instruction or config file in memory is ever
+    /// loaded as the CLI's project config.
+    pub cwd: &'a Path,
+    /// The only folder the run may read (and, for the writing kinds, write).
+    /// The writing kinds pass their scratch folder as both `cwd` and
+    /// `read_dir`; a `read_dir` other than `cwd` is named in the prompt.
+    pub read_dir: &'a Path,
     pub prompt: String,
     pub model: Option<&'a str>,
     /// Claude: add `--strict-mcp-config --setting-sources ""`.
@@ -531,7 +537,9 @@ pub struct UpkeepInput<'a> {
 
 /// An upkeep run (sleep, fix pass, test answer, judge, draft, priming
 /// probe): never skip-permissions, no secrets, no `--agents`, no extra
-/// directory, cwd = `workdir`. Claude gets path-scoped file tools for
+/// directory, cwd = `workdir`. ([`build_upkeep_invocation_with`] can split
+/// the cwd from the folder it reads: then Gemini gets that folder with
+/// `--include-directories` and every runtime gets its path in the prompt.) Claude gets path-scoped file tools for
 /// `workdir` only. With pinning on (the default).
 pub fn build_upkeep_invocation(
     bot: &Kronbot,
@@ -543,7 +551,8 @@ pub fn build_upkeep_invocation(
     build_upkeep_invocation_with(UpkeepInput {
         bot,
         kind,
-        workdir,
+        cwd: workdir,
+        read_dir: workdir,
         prompt: prompt.to_string(),
         model,
         pin_settings: true,
@@ -558,7 +567,8 @@ pub fn build_upkeep_invocation_with(input: UpkeepInput<'_>) -> Invocation {
     let UpkeepInput {
         bot,
         kind,
-        workdir,
+        cwd: workdir,
+        read_dir,
         prompt,
         model,
         pin_settings,
@@ -569,6 +579,14 @@ pub fn build_upkeep_invocation_with(input: UpkeepInput<'_>) -> Invocation {
     let spec = bot.default_runtime.clone();
     let mut args: Vec<String> = Vec::new();
     let cwd = Some(workdir.to_string_lossy().into_owned());
+    let prompt = if read_dir == workdir {
+        prompt
+    } else {
+        format!(
+            "{prompt}\nYour memory folder (read only): {}\n",
+            read_dir.display()
+        )
+    };
     if runtime != RuntimeKind::Claude {
         let full = match context {
             Some((_, text)) => format!("{text}\n\n---\n\n{prompt}"),
@@ -607,6 +625,12 @@ pub fn build_upkeep_invocation_with(input: UpkeepInput<'_>) -> Invocation {
             }
             let mode = if kind.writes() { "auto_edit" } else { "plan" };
             args.extend(["--approval-mode".into(), mode.into()]);
+            if read_dir != workdir {
+                args.extend([
+                    "--include-directories".into(),
+                    read_dir.to_string_lossy().into_owned(),
+                ]);
+            }
         }
         return Invocation {
             program: runtime.binary(),
@@ -626,7 +650,7 @@ pub fn build_upkeep_invocation_with(input: UpkeepInput<'_>) -> Invocation {
     let scoped = if tools.is_empty() {
         Some(Vec::new())
     } else {
-        scoped_file_tools(&tools, workdir, workdir, workdir, None)
+        scoped_file_tools(&tools, read_dir, read_dir, read_dir, None)
     };
     if pin_settings {
         args.extend([
@@ -696,6 +720,50 @@ mod tests {
             "memory_enabled":true, "memory_char_limit":4000, "deleted_at":null,"created_at":0,"updated_at":0
         })).unwrap()
     }
+    #[test]
+    fn answer_call_runs_in_its_own_folder_and_reads_memory_by_path() {
+        let mem = Path::new("/data/kronbots/b/memory");
+        let cwd = Path::new("/data/kronbots/b/upkeep/x");
+        fn input<'a>(b: &'a Kronbot, cwd: &'a Path, mem: &'a Path) -> UpkeepInput<'a> {
+            UpkeepInput {
+                bot: b,
+                kind: UpkeepKind::TestAnswer,
+                cwd,
+                read_dir: mem,
+                prompt: "q".into(),
+                model: None,
+                pin_settings: true,
+                context: None,
+                block_via_file: true,
+            }
+        }
+        let line = "Your memory folder (read only): /data/kronbots/b/memory";
+        let mut b = bot();
+        let claude = build_upkeep_invocation_with(input(&b, cwd, mem));
+        assert_eq!(claude.cwd.as_deref(), Some("/data/kronbots/b/upkeep/x"));
+        assert!(claude
+            .args
+            .contains(&"Read(//data/kronbots/b/memory/**)".to_string()));
+        assert!(claude.args.last().unwrap().contains(line));
+        b.default_runtime = Some(runtime(RuntimeKind::Codex));
+        let codex = build_upkeep_invocation_with(input(&b, cwd, mem));
+        assert_eq!(codex.cwd.as_deref(), Some("/data/kronbots/b/upkeep/x"));
+        assert!(codex.args.windows(2).any(|w| w == ["-s", "read-only"]));
+        assert!(codex.stdin.as_deref().unwrap().contains(line));
+        b.default_runtime = Some(runtime(RuntimeKind::Gemini));
+        let gemini = build_upkeep_invocation_with(input(&b, cwd, mem));
+        assert_eq!(gemini.cwd.as_deref(), Some("/data/kronbots/b/upkeep/x"));
+        assert!(gemini
+            .args
+            .windows(2)
+            .any(|w| w == ["--approval-mode", "plan"]));
+        assert!(gemini
+            .args
+            .windows(2)
+            .any(|w| w == ["--include-directories", "/data/kronbots/b/memory"]));
+        assert!(gemini.stdin.as_deref().unwrap().contains(line));
+    }
+
     #[test]
     fn upkeep_invocation_is_scoped_and_never_skips_permissions() {
         let b = bot();

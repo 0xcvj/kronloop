@@ -391,7 +391,8 @@ async fn draft_in(
     let invocation = build_upkeep_invocation_with(UpkeepInput {
         bot,
         kind: UpkeepKind::Draft,
-        workdir: work,
+        cwd: work,
+        read_dir: work,
         prompt: draft_prompt(count),
         model: model.as_deref(),
         pin_settings: pin != "off",

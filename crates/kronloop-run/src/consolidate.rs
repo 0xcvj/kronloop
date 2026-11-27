@@ -209,10 +209,26 @@ impl Upkeep<'_> {
         {
             return Call::NotStarted(format!("upkeep budget: {error}"));
         }
+        // The answering calls read memory but never run inside it: an
+        // empty per-call folder is their cwd, so no file planted in memory
+        // (`AGENTS.md`, `.gemini/settings.json`, …) loads as CLI config.
+        let fresh = match kind {
+            UpkeepKind::TestAnswer | UpkeepKind::PrimingProbe => {
+                match CallDir::create(self.dirs, &self.bot.id) {
+                    Ok(d) => Some(d),
+                    Err(error) => {
+                        return Call::NotStarted(format!("upkeep folder: {error}"));
+                    }
+                }
+            }
+            _ => None,
+        };
+        let cwd = fresh.as_ref().map_or(workdir, |d| d.0.as_path());
         let invocation = build_upkeep_invocation_with(UpkeepInput {
             bot: self.bot,
             kind,
-            workdir,
+            cwd,
+            read_dir: workdir,
             prompt,
             model,
             pin_settings: self.pin_on,
@@ -299,6 +315,31 @@ impl Upkeep<'_> {
             exit: outcome.exit_code,
             timed_out: outcome.timed_out,
             stdout,
+        }
+    }
+}
+
+/// `kronbots/<bot>/upkeep/<call-id>/`: a fresh, empty cwd for one call,
+/// removed when dropped (on every path out of the call).
+struct CallDir(PathBuf);
+
+impl CallDir {
+    fn create(dirs: &Dirs, bot_id: &str) -> std::io::Result<Self> {
+        let path = dirs
+            .kronbot_dir(bot_id)
+            .join("upkeep")
+            .join(uuid::Uuid::new_v4().simple().to_string());
+        std::fs::create_dir_all(path.parent().unwrap_or(&path))?;
+        std::fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for CallDir {
+    fn drop(&mut self) {
+        // Never follows a link inside it; a failure only leaves a folder.
+        if let Err(error) = std::fs::remove_dir_all(&self.0) {
+            tracing::warn!("upkeep folder {} not removed: {error}", self.0.display());
         }
     }
 }
