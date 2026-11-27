@@ -1919,7 +1919,12 @@ mod tests {
     async fn seen_hosts_lists_first_seen_and_refuses_unknown_bot() {
         let f = fx(true).await;
         f.repo
-            .note_hosts(&f.bot, &["evil.example.net".into()], Trust::Exposed, "rev-1")
+            .note_hosts(
+                &f.bot,
+                &["evil.example.net".into()],
+                Trust::Exposed,
+                "rev-1",
+            )
             .await
             .unwrap();
         let hosts = memory_ops::seen_hosts(&f.repo, "bot").await.unwrap();
