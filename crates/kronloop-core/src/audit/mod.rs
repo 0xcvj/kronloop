@@ -1,6 +1,7 @@
 pub mod decorator;
 pub mod event;
 pub mod job_events;
+pub mod kronbot_events;
 pub mod sink;
 
 pub use decorator::AuditingBackend;

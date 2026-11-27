@@ -1,6 +1,9 @@
 use crate::runtime::Runtime;
+use kronloop_core::audit::kronbot_events;
 
 pub async fn run(rt: &Runtime, slug: &str) -> anyhow::Result<()> {
-    rt.repo.soft_delete_kronbot(slug).await?;
+    let bot = rt.repo.get_kronbot(slug).await?;
+    rt.repo.soft_delete_kronbot(&bot.id).await?;
+    kronbot_events::emit_kronbot_delete(&*rt.audit_sink, &bot, &rt.ctx);
     Ok(())
 }
