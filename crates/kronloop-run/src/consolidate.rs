@@ -47,8 +47,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::time::Instant;
 
-/// Settings key of the owner notifier (`none` is the only real one).
-pub const NOTIFIER_KEY: &str = "memory.notifier";
+/// Settings key of the owner notifier (`none` or `desktop`).
+pub use kronloop_core::memory::notifier::NOTIFIER_KEY;
 /// Settings key prefix: the day (`YYYY-MM-DD`) of the last health event per bot.
 pub const NOTIFIED_KEY_PREFIX: &str = "memory.notified.";
 /// Debug builds only: `memory.notifier = test-file` appends each event to
@@ -1087,6 +1087,7 @@ pub async fn notify_health(
     let event = NotifyEvent {
         kind: NotifyKind::Alert,
         bot_id: Some(bot.id.clone()),
+        bot_name: Some(bot.name.clone()),
         text: format!("{}: {}", bot.name, health.errors.join("; ")),
         dedupe_id: format!("sleep-health-{}-{day}", bot.id),
     };

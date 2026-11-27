@@ -734,6 +734,56 @@ async fn three_failed_nights_mechanical_mode_health_error_one_notifier_event_a_d
     assert_eq!(events(), 2, "the next day again");
 }
 
+/// The same three failed nights with the `desktop` channel: a fake
+/// `notify-send` on PATH records one line per call; one call a day.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn three_failed_nights_desktop_channel_one_notify_send_a_day() {
+    let h = H::new().await;
+    let calls = h.root().join("notify-send-calls.txt");
+    let tool = h.root().join("bin").join("notify-send");
+    std::fs::write(
+        &tool,
+        format!(
+            "#!/bin/sh\nprintf '%s|' \"$@\" >> '{}'\necho >> '{}'\n",
+            calls.display(),
+            calls.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    h.repo
+        .settings_set("memory.notifier", "desktop")
+        .await
+        .unwrap();
+    h.note(&h.bot, "The CI runs on Fridays.", None).await;
+    for night in 0..3 {
+        h.set_now(h.base + night * DAY);
+        assert_eq!(h.sleep(&h.bot, SleepTrigger::Schedule).await, 1);
+    }
+    let lines = || {
+        std::fs::read_to_string(&calls)
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    let first = lines();
+    assert_eq!(first.len(), 1, "one notification at the Error level");
+    assert!(
+        first[0].starts_with("--app-name|Kronloop|--|Alert: Writer|Writer: "),
+        "{}",
+        first[0]
+    );
+    let now = h.base + 2 * DAY + HOUR;
+    assert!(!notify_health(&h.repo, &h.dirs, &h.bot, now).await.unwrap());
+    assert_eq!(lines().len(), 1, "at most one a day");
+    assert!(notify_health(&h.repo, &h.dirs, &h.bot, now + DAY)
+        .await
+        .unwrap());
+    assert_eq!(lines().len(), 2, "the next day again");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn clock_jump_forward_one_sleep_missed_days_digested() {
     let h = H::new().await;
