@@ -309,7 +309,7 @@ Plan: `docs/superpowers/plans/2026-11-19-kronbot-memory-m0-m2.md`, "Phase M2: Sl
 
 ### Where the next session starts (after M2) (added 2026-11-24, second session)
 
-**Updated 2026-11-27: item 1 below is done** (full suite green on `9e2c27b`: 783 passed, 0 failed). Items 2 to 5 are open as written. New for Jace: calls 39–45, and a look at the History heatmap in the preview (it now counts local days). The branch is on origin; `main` is not touched.
+**Updated 2026-11-27 (morning): item 2 is done too, see "M2 gate walk-through" below.** **Updated 2026-11-27: item 1 below is done** (full suite green on `9e2c27b`: 783 passed, 0 failed). Items 2 to 5 are open as written. New for Jace: calls 39–45, and a look at the History heatmap in the preview (it now counts local days). The branch is on origin; `main` is not touched.
 
 **No task is left to build in M2. Do not start M3.** The plan says to stop after M2 and evaluate (plan section "Stop after M2 and evaluate": one pilot bot on the real machine, 14 nights, then decide). What is open, in order:
 
@@ -325,6 +325,67 @@ Plan: `docs/superpowers/plans/2026-11-19-kronbot-memory-m0-m2.md`, "Phase M2: Sl
 5. **Jace's unsure list:** calls 1–38 above and the six from M1.
 
 What the pilot needs that is not there yet: a way to give an already upgraded bot its sleep job (known gaps), and a real notifier channel if Jace wants alerts outside the status bar.
+
+### M2 gate walk-through (done 2026-11-27, morning, by the coordinator)
+
+Item 2 of the list above. Done by reading code: every test the plan names for Tasks 17–24 was looked up by name, and each Appendix C number of the M2 gate was matched to tests. No test was run for this.
+
+**Plan names vs code:** 100 of the 106 names exist as written. The other 6 exist under another name: `backoff_1h_4h_next_day` and `three_failures_switch_to_mechanical` are one test, `backoff_1h_4h_next_day_and_three_failures_switch_to_mechanical`; `size_trigger_41_notes` is `size_trigger_41_notes_or_more_than_6000_characters`; `consolidation_mode_off_is_rejected_by_check` is inside `migration_0012_preserves_existing_bots_and_sets_sleep_defaults`; `six_months_model_never_runs` / `_follows_rules` are `long_run_model_never_runs` / `_follows_rules` (call 20).
+
+**Appendix C, M2 half:**
+
+| C | Tests | Verdict |
+|---|---|---|
+| C4, C5 | `long_run_model_never_runs`, `long_run_model_follows_rules` | **Partial:** 2 simulated days on seeded old state, not 180 (call 20) |
+| C6 | `first_good_sleep_with_no_migration_notes_left_drops_legacy_block` | Covered (downgrade half is M1) |
+| C10 | `sleep_changing_owner_fact_without_owner_source_needs_owner_conflict_opened` | Covered (run half is M1) |
+| C12 | `three_failed_nights_mechanical_mode_health_error_one_notifier_event_a_day`, `status_bar_shows_error_after_three_failures`, `mechanical_mode_after_three_failures_stays_error`, `none_notifier_sends_nothing` | Covered |
+| C13 | `clock_jump_forward_one_sleep_missed_days_digested`, `clock_jump_back_does_not_double_fire`, `power_cut_mid_sleep_live_files_unchanged_and_next_due_check_reruns`, `missed_days_all_get_digests` | Covered |
+| C14 | `job_during_sleep_waits_then_defers`, `sleep_defers_behind_long_run` (+ M0 lock tests) | Covered |
+| C15 | `revert_restores_every_file_and_pending_notes`, `sleep_revert_restores_and_reports` | Covered |
+| C24 | `quiet_day_is_mechanical_zero_spawns` | Covered |
+| C26 | `garbage_out_bad_files_rejected_alone_guard_holds_live_unchanged`, `nothing_out_is_failed_model` | Covered |
+| C27 | `bad_sleep_reverted_by_test_files_equal_before_copies`, `removed_owner_evidence_triggers_revert` | **Partial:** core returns the failed questions (`OwnerEvidenceLost { questions }`); no test checks that the owner is shown which question failed |
+| C28 | `scratch_has_no_holdout_or_owner_question`, `sleep_question_with_answer_not_in_file_rejected`, `imported_are_owner_weight_3`, `test_reads_add_no_use_events` | Covered |
+| C29 | `supersession_flips_update_question_owner_question_goes_to_confirm`, `seeded_update_question_per_supersession_pair` | Covered |
+| C30 | `reconcile_add_update_supersede_noop` | Covered |
+| C32 | `duplicate_skills_merged_absorbed_archived_superseded_by`, `skill_5_uses_1_good_flagged_review` | Covered |
+| C33 | `priming_check_is_12_invocations_max`, `layer1_metrics_on_fixture` | **Partial:** priming recall is computed; no test checks it is stored every night |
+| C41 | `unused_180_days_archived_read_restores`, `pinned_never_archived` | Covered (top-40 index is M1) |
+| C43 | `full_timeouts_end_inside_30_minutes_nothing_half_live` | **Partial:** a timed-out sleep ends `failed_model`, so the fix, answer and judge caps are not each run to their limit (known gap) |
+| C44 | `thirty_dutch_questions_below_80_recommend_embeddings_nothing_enabled` | Covered |
+| C48 | `sleep_moving_external_line_into_skill_rejected` | Covered (run half is M1) |
+| C52 | `restore_after_three_days_then_undo` | Covered (reminders half is M4) |
+| C65 | `import_reports_per_block_bad_block_skipped_with_line`, `import_unknown_id_rejected`, `import_twice_changes_nothing`, `export_roundtrips_through_import`, `test_draft_writes_file_outside_memory_folder_ten_blocks`, `scratch_has_no_holdout_or_owner_question` | Covered |
+| C67 | `day_with_changes_one_sleep_at_most_four_invocations`, `consolidation_model_used_for_sleep_not_for_answering`, `fifth_invocation_not_started_health_note` | Covered |
+| C71 | `due_check_starts_sleep_as_its_own_unit`, `two_due_checks_one_claim` | Covered (reminder half is M4) |
+| C72 | `two_bots_same_time_never_overlap`, `upkeep_wait_over_90_min_is_deferred_host_busy`, `slots_22_2230_23_2330_then_wrap` | Covered |
+| C73 | `fifth_invocation_in_24h_refused`, `fifth_invocation_not_started_health_note`, `weekly_priming_not_counted`, `priming_check_is_12_invocations_max` | Covered |
+| C74 | `event_after_digest_extends_it_and_closes_day` | Covered |
+| C75 | `digest_polish_alone_is_not_work`, `model_work_with_only_digests_needs_no_model`, `notes_do_not_expire_in_mechanical_mode` | Covered |
+| C76 | `file_changed_during_model_window_is_rejected_alone`, `apply_held_after_change_is_superseded_writes_nothing`, `sleep_apply_stale_reports_superseded` | Covered (proposal half is M1) |
+| C79 | `external_note_in_scratch_rejects_skill_keeps_fact` | Covered |
+| C83 | `shortened_state_section_does_not_trigger_revert`, `abstention_not_in_revert_score`, `layer2_without_tool_graded_answer_only` | Covered |
+| C84 | `first_good_sleep_with_no_migration_notes_left_drops_legacy_block` | **Partial:** "the block survives mechanical-only nights" has no test |
+| C85 | UI: a `_calls_ipc_and_shows_backend_state` / `_failure_shows_reason_and_restores` pair for every Sleep and Test action, `reduced_motion_runs_no_tween`; CLI `memory_sleep_cli.rs` 17 tests; desktop `commands::memory` success-and-refusal tests | **Partial:** see the matrix row "Apply a held sleep" |
+
+**M2 matrix (success / failure test per row):**
+
+| Row | Success | Failure |
+|---|---|---|
+| Run sleep now | `sleep_now_starts_its_own_unit_with_manual_trigger`, `sleep_now_starts_unit_and_refuses_running_or_quarantined`, `run_now_calls_ipc…` | `sleep_now_refused_while_running_or_quarantined`, same desktop test, `run_now_failure…` |
+| Change sleep time | `sleep_time_updates_cron_and_reinstalls`, `set_sleep_time_reinstalls_and_failed_install_keeps_old_time` | `sleep_time_bad_value_refused`, installer failure in the same two tests |
+| Revert a sleep | `sleep_revert_restores_and_reports` | `sleep_revert_lists_later_changed_file_as_conflict` |
+| Apply / discard a held sleep | discard: `sleep_discard_ends_held_row_discarded`; **apply: no CLI or desktop success test** (core `golive` covers the apply itself) | `sleep_apply_stale_reports_superseded`, `sleep_list_get_revert_apply_discard_success_and_refusal` |
+| Import questions | `test_import_dry_run_then_import_then_second_import_noop` | `test_import_bad_block_reports_line_exit_nonzero` |
+| Add / edit / retire | `test_add_edit_retire_and_export`, `test_questions_save_retire_import_export_success_and_refusal` | unknown evidence id in both |
+| Export | same two | unwritable path (`/proc/…`) in both |
+| Draft (CLI only) | `test_draft_writes_file_outside_memory_folder_ten_blocks` | no budget left, same test |
+| Scheduled sleep / due-check | Task 21 tests in `kronloop-run/tests/sleep.rs` | same |
+
+**Other gate lines:** `rg -n "\.local/share/kronloop" crates/*/tests src-tauri` is empty (checked 2026-11-27). "The gate commands, all green": the full suite was green on `9e2c27b` but was not rerun after the heatmap merge `7458108`.
+
+**Result:** the M2 gate's test lists are covered except for the six partials (C4/C5 length, C27 owner message, C33 nightly storage, C43 caps, C84 mechanical nights, held-sleep apply success on CLI and desktop). None blocks Jace's hand checks. Small fix lanes could close C27, C33, C84 and the apply success test (quick tests only). C4/C5 at full length need Jace's go for longer tests.
 
 ### History: where Task 21 started (added 2026-11-24, first session; Task 21 is built)
 
