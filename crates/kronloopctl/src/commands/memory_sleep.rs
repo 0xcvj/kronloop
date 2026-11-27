@@ -1,8 +1,8 @@
 //! `memory sleep | sleeps | sleep-show | sleep-revert | sleep-apply |
-//! sleep-discard | sleep-time` (plan Task 22). The steps live in
+//! sleep-discard | sleep-time | sleep-install` (plan Task 22). The steps live in
 //! `memory_ops`, shared with the desktop.
 use super::memory_common::{owner_only, print_json, retry_on_busy, time};
-use crate::cli::{MemSleep, MemSleepId, MemSleepTime, MemSleeps};
+use crate::cli::{MemBot, MemSleep, MemSleepId, MemSleepTime, MemSleeps};
 use crate::memory_ops::{self, Audit};
 use crate::runtime::{Runtime, SchedulerInstaller};
 use kronloop_core::memory::sleep::Consolidation;
@@ -248,5 +248,34 @@ pub async fn time_cmd(rt: &Runtime, args: MemSleepTime, json: bool) -> anyhow::R
             "; no sleep schedule is installed for this bot".to_string()
         }
     );
+    Ok(())
+}
+
+pub async fn install_cmd(rt: &Runtime, args: MemBot, json: bool) -> anyhow::Result<()> {
+    owner_only("installing the sleep schedule")?;
+    let installer = SchedulerInstaller(rt.scheduler.as_ref());
+    let v = memory_ops::install_sleep_schedule(
+        &rt.repo,
+        &rt.dirs,
+        &args.bot,
+        &installer,
+        &rt.runner_path,
+        false,
+        &audit(rt),
+    )
+    .await?;
+    if json {
+        return print_json(&v);
+    }
+    let time = v["time"].as_str().unwrap_or("");
+    if v["already_installed"] == serde_json::Value::Bool(true) {
+        println!("sleep schedule of {} already installed; nothing changed (sleeps at {time})", args.bot);
+    } else {
+        let names: Vec<&str> = v["installed"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|n| n.as_str()).collect())
+            .unwrap_or_default();
+        println!("installed {} for {}; it sleeps at {time}", names.join(" and "), args.bot);
+    }
     Ok(())
 }
