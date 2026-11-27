@@ -46,23 +46,13 @@ pub fn refuse_in_run(in_run: bool, what: &str) -> CoreResult<()> {
     Ok(())
 }
 
-/// [`refuse_in_run`] with the real environment.
+/// [`refuse_in_run`] with the real environment. Every job and Kronbot write
+/// (add, update, enable, disable, run-now, delete; Kronbot create and delete)
+/// calls it, plain jobs included, so all writes behave the same inside a run.
+/// A consistency rule, not a security boundary: the run marker is an env var
+/// the child controls.
 pub fn refuse_here(what: &str) -> CoreResult<()> {
     refuse_in_run(kronloop_core::env_mode::in_run(), what)
-}
-
-/// Job commands inside a run: a job that runs as a Kronbot (before or after
-/// the change) is the bot's own configuration, so changing it from inside a
-/// run is refused like an owner write. Plain jobs are left alone.
-pub fn refuse_bot_job_here(
-    before: Option<&str>,
-    after: Option<&str>,
-    what: &str,
-) -> CoreResult<()> {
-    if before.is_some() || after.is_some() {
-        return refuse_here(what);
-    }
-    Ok(())
 }
 
 /// The error a core owner method gives when a run (or sleep) holds the bot

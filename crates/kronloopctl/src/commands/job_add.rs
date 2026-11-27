@@ -6,6 +6,7 @@ use kronloop_core::job_install::{create_job_with_schedule, set_run_once_hook};
 use std::io::Read;
 
 pub async fn run(rt: &Runtime, args: JobAdd, json: bool) -> anyhow::Result<()> {
+    crate::memory_ops::refuse_here("adding a job")?;
     let runtime = super::kronbot_settings::runtime_patch(&args.runtime, None)?;
     let prompt_body = read_prompt(&args.prompt_file)?;
     let new = NewJob {
