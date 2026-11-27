@@ -132,17 +132,31 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: artifacts
       - name: List downloaded artifacts (debug)
         run: find artifacts -type f | head -40
+      - name: Write SHA256SUMS
+        # One line per bundle, by file name only, as the files appear on the
+        # release page, so `sha256sum -c SHA256SUMS` works in a download folder.
+        run: |
+          find artifacts -type f -print0 | sort -z | while IFS= read -r -d '' f; do
+            printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$(basename "$f")"
+          done > SHA256SUMS
+          cat SHA256SUMS
+          dupes=$(cut -d' ' -f3- SHA256SUMS | sort | uniq -d)
+          if [ -n "$dupes" ]; then echo "duplicate file names: $dupes"; exit 1; fi
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           draft: true
           prerelease: ${{ contains(github.ref, '-beta') || contains(github.ref, '-dev') }}
-          files: artifacts/**/*
+          files: |
+            artifacts/**/*
+            SHA256SUMS
           body: |
             Kronloop runs your AI agents (Claude Code, Codex, Gemini) on a schedule, through your computer's own scheduler.
 
@@ -154,3 +168,9 @@ jobs:
             The `kronloopctl` CLI is installed next to the app (`/usr/bin/kronloopctl` with the .deb/.rpm). Run `kronloopctl --help`.
 
             You need at least one agent CLI installed and signed in: `claude`, `codex` or `gemini`.
+
+            **Check your download**: `sha256sum -c SHA256SUMS --ignore-missing` in the download folder, and `gh attestation verify <file> --repo 0xcvj/kronloop` for build provenance.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: SHA256SUMS
