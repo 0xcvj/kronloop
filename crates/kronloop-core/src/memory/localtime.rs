@@ -121,6 +121,21 @@ pub fn rfc3339_local_ms(ms: i64) -> Option<String> {
     in_zone!(rfc3339_in(ms, SecondsFormat::Millis))
 }
 
+/// The stamp of a log line for people to read: local wall time with
+/// milliseconds and the local offset (`2026-11-27 09:41:03.123 +01:00`).
+/// Nothing parses it back; readers of a log split on `"] OUT "` / `"] ERR "`.
+pub fn log_stamp(ms: i64) -> Option<String> {
+    in_zone!(log_stamp_in(ms))
+}
+
+pub fn log_stamp_in<Tz: TimeZone>(tz: &Tz, ms: i64) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let t: DateTime<Tz> = tz.timestamp_millis_opt(ms).single()?;
+    Some(t.format("%Y-%m-%d %H:%M:%S%.3f %:z").to_string())
+}
+
 pub fn day_of_in<Tz: TimeZone>(tz: &Tz, ms: i64) -> Option<NaiveDate> {
     Some(tz.timestamp_millis_opt(ms).single()?.date_naive())
 }
@@ -256,6 +271,27 @@ mod tests {
             rfc3339_in(&tz(345), t, SecondsFormat::Millis).as_deref(),
             Some("2026-11-27T04:58:02.500+05:45")
         );
+    }
+
+    #[test]
+    fn log_stamp_shows_local_wall_time_and_offset() {
+        let t = utc("2026-11-26T23:13:02.500Z");
+        assert_eq!(
+            log_stamp_in(&tz(60), t).as_deref(),
+            Some("2026-11-27 00:13:02.500 +01:00")
+        );
+        assert_eq!(
+            log_stamp_in(&tz(-480), t).as_deref(),
+            Some("2026-11-26 15:13:02.500 -08:00")
+        );
+        assert_eq!(
+            log_stamp_in(&tz(0), t).as_deref(),
+            Some("2026-11-26 23:13:02.500 +00:00")
+        );
+        set_test_offset_min(Some(345));
+        let got = log_stamp(t);
+        set_test_offset_min(Some(0));
+        assert_eq!(got.as_deref(), Some("2026-11-27 04:58:02.500 +05:45"));
     }
 
     #[test]
