@@ -49,7 +49,36 @@ fn check_allowed_tools(tools: &[String]) -> CoreResult<()> {
     Ok(())
 }
 
+/// "Full access, ask first" runs Claude Code with full access behind the
+/// Kronloop hook: it cannot be combined with skipping all checks, and only
+/// Claude Code has the hook.
+pub fn check_ask_first(
+    ask_first: bool,
+    dangerously_skip_permissions: bool,
+    runtime: crate::runtime::RuntimeKind,
+) -> CoreResult<()> {
+    if !ask_first {
+        return Ok(());
+    }
+    if dangerously_skip_permissions {
+        return Err(err(
+            "ask_first",
+            "Full access, ask first can't be combined with Skip all checks.",
+        ));
+    }
+    if runtime != crate::runtime::RuntimeKind::Claude {
+        return Err(err(
+            "ask_first",
+            "Full access, ask first needs Claude Code.",
+        ));
+    }
+    Ok(())
+}
+
 pub fn validate_new(nj: &NewJob) -> CoreResult<()> {
+    if let Some(runtime) = &nj.runtime {
+        crate::runtime::validate_runtime(runtime)?;
+    }
     if let Some(model) = &nj.model {
         crate::runtime::validate_model("model", model)?;
     }

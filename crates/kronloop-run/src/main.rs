@@ -1237,6 +1237,9 @@ mod record_failure_tests {
             post_run_hook,
             secret_keys: vec![],
             run_once: false,
+            kronbot_id: None,
+            runtime: None,
+            ask_first: None,
         }
     }
 

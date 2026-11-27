@@ -53,7 +53,7 @@ async fn migration_0013_turns_standard_into_strict() {
             .await
             .unwrap()
             .as_deref(),
-        Some("13")
+        Some("15")
     );
     for id in ["b1", "b2", "b3"] {
         assert_eq!(

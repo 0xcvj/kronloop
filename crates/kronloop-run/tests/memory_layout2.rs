@@ -159,6 +159,9 @@ impl H {
                     post_run_hook: None,
                     secret_keys: vec![],
                     run_once: false,
+                    kronbot_id: None,
+                    runtime: None,
+                    ask_first: None,
                 },
             ))
             .unwrap();

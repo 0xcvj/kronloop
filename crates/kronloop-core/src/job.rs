@@ -61,6 +61,10 @@ pub struct Job {
     pub secret_keys: Vec<String>,
     pub run_once: bool,
     pub kronbot_id: Option<String>,
+    /// "Full access, ask first": Claude Code runs with full access and the
+    /// Kronloop hook holds risky actions for the owner. Claude only.
+    #[serde(default)]
+    pub ask_first: bool,
     pub deleted_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
@@ -86,6 +90,14 @@ pub struct NewJob {
     pub secret_keys: Vec<String>,
     #[serde(default)]
     pub run_once: bool,
+    #[serde(default)]
+    pub kronbot_id: Option<String>,
+    #[serde(default)]
+    pub runtime: Option<crate::runtime::RuntimeSpec>,
+    /// `None` = the default: on for a Kronbot job whose effective runtime is
+    /// Claude, off otherwise.
+    #[serde(default)]
+    pub ask_first: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -108,4 +120,5 @@ pub struct JobPatch {
     pub secret_keys: Option<Vec<String>>,
     pub run_once: Option<bool>,
     pub kronbot_id: Option<Option<String>>,
+    pub ask_first: Option<bool>,
 }

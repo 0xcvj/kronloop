@@ -33,6 +33,9 @@ async fn run_once_field_round_trips() {
         dangerously_skip_permissions: false,
         post_run_hook: None,
         secret_keys: vec![],
+        kronbot_id: None,
+        runtime: None,
+        ask_first: None,
     };
     let job = repo.create_job(&dirs, new).await.unwrap();
     assert!(job.run_once, "run_once should round-trip true");
