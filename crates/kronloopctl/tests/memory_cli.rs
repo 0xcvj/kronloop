@@ -1165,7 +1165,10 @@ fn kronbot_update_trust_policy_strict_round_trips() {
     let bot = layout1_bot(&td);
     assert_eq!(trust_policy(&td, &bot), TrustPolicy::Standard);
 
-    ok(&td, &["kronbot", "update", "bot", "--trust-policy", "strict"]);
+    ok(
+        &td,
+        &["kronbot", "update", "bot", "--trust-policy", "strict"],
+    );
     assert_eq!(trust_policy(&td, &bot), TrustPolicy::Strict);
     let rows = kronbot_update_rows(&td);
     assert_eq!(rows.len(), 1, "{rows:?}");
@@ -1174,14 +1177,23 @@ fn kronbot_update_trust_policy_strict_round_trips() {
     assert_eq!(rows[0].1["extra"]["fields"], json!(["memory_trust_policy"]));
 
     // The same value again changes nothing and writes no row.
-    ok(&td, &["kronbot", "update", "bot", "--trust-policy", "strict"]);
+    ok(
+        &td,
+        &["kronbot", "update", "bot", "--trust-policy", "strict"],
+    );
     assert_eq!(kronbot_update_rows(&td).len(), 1);
 
-    ok(&td, &["kronbot", "update", "bot", "--trust-policy", "standard"]);
+    ok(
+        &td,
+        &["kronbot", "update", "bot", "--trust-policy", "standard"],
+    );
     assert_eq!(trust_policy(&td, &bot), TrustPolicy::Standard);
     assert_eq!(kronbot_update_rows(&td).len(), 2);
 
-    refused(&td, &["kronbot", "update", "bot", "--trust-policy", "loose"]);
+    refused(
+        &td,
+        &["kronbot", "update", "bot", "--trust-policy", "loose"],
+    );
     assert_eq!(trust_policy(&td, &bot), TrustPolicy::Standard);
 }
 

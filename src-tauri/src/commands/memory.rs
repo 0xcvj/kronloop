@@ -2259,15 +2259,21 @@ mod tests {
         };
         assert_eq!(policy(&f).await, TrustPolicy::Standard);
         // Inside a run and with a bad value: refused, nothing written.
-        assert!(set_trust_policy(&f.repo, &f.bot, "strict", true, &ui.sink, &ui.ctx)
-            .await
-            .is_err());
-        assert!(set_trust_policy(&f.repo, &f.bot, "loose", false, &ui.sink, &ui.ctx)
-            .await
-            .is_err());
-        assert!(set_trust_policy(&f.repo, "nope", "strict", false, &ui.sink, &ui.ctx)
-            .await
-            .is_err());
+        assert!(
+            set_trust_policy(&f.repo, &f.bot, "strict", true, &ui.sink, &ui.ctx)
+                .await
+                .is_err()
+        );
+        assert!(
+            set_trust_policy(&f.repo, &f.bot, "loose", false, &ui.sink, &ui.ctx)
+                .await
+                .is_err()
+        );
+        assert!(
+            set_trust_policy(&f.repo, "nope", "strict", false, &ui.sink, &ui.ctx)
+                .await
+                .is_err()
+        );
         assert_eq!(policy(&f).await, TrustPolicy::Standard);
         assert!(ui.rows().is_empty());
         let v = set_trust_policy(&f.repo, &f.bot, "strict", false, &ui.sink, &ui.ctx)

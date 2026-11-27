@@ -271,7 +271,9 @@ fn policy_or_strict(
     match settings {
         Ok(settings) => settings.trust_policy,
         Err(error) => {
-            lines.push(format!("memory: settings unreadable, using strict: {error}"));
+            lines.push(format!(
+                "memory: settings unreadable, using strict: {error}"
+            ));
             TrustPolicy::Strict
         }
     }
