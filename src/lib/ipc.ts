@@ -119,6 +119,22 @@ export interface TestQuestionInput {
   sources: string[];
 }
 /** One `memory_test_runs` row. Layer 1 rows: `per_category` is {category: [passed, total]}. */
+/** `memory_test_run`: layer 1 now with its summary, or layer 2 (the model) started as its own unit. */
+export type TestRunResult =
+  | { layer: 1; started: false; run_id: string; weighted_score: number; revert_score: number; per_category: Record<string, [number, number]>; owner_evidence_lost: number }
+  | { layer: 2; started: true; unit: string };
+/** `memory_sleep_dry_run`: the work a sleep would hand to the model now. Nothing was started or changed. */
+export interface SleepDryRun {
+  needs_model: boolean;
+  pending_notes: { id: string; text: string }[];
+  candidates: { id: string; text: string; similar: number }[];
+  /** Pairs of skill files that look alike. */
+  duplicate_skills: [string, string][];
+  over_limit: string[];
+  overrides: string[];
+  review_skills: string[];
+  digests_to_polish: string[];
+}
 export interface TestRunRow {
   id: string;
   consolidation_id: string | null;
@@ -239,11 +255,16 @@ export const ipc = {
     invoke<SleepTimeResult>("memory_set_sleep_time", { bot, time }),
   /** Installs the bot's missing sleep job (and the due-check); a no-op when both exist. */
   memorySleepInstall: (bot: string) => invoke<SleepInstallResult>("memory_sleep_install", { bot }),
+  /** The work tonight's sleep would do; starts and changes nothing. */
+  memorySleepDryRun: (bot: string) => invoke<SleepDryRun>("memory_sleep_dry_run", { bot }),
 
   // The memory test.
   memoryTestHistory: (bot: string, limit?: number | null) =>
     invoke<TestRunRow[]>("memory_test_history", { bot, limit: limit ?? null }),
   memoryTestFailing: (bot: string) => invoke<FailingQuestion[]>("memory_test_failing", { bot }),
+  /** Layer 1 now; with `layer2` the model test starts as its own unit and this resolves at once.
+   *  Refused (inside a run, layout 1, upkeep budget used up, …) with the reason. */
+  memoryTestRun: (bot: string, layer2 = false) => invoke<TestRunResult>("memory_test_run", { bot, layer2 }),
   memoryTestList: (bot: string, status?: TestQuestionStatus | null) =>
     invoke<TestQuestion[]>("memory_test_list", { bot, status: status ?? null }),
   /** `replace`: the id of the question this one replaces (it is retired); null adds. */

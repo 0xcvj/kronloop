@@ -246,3 +246,51 @@ it("failing_questions_failure_shows_reason", async () => {
   setup({ questions: [] }, { memory_test_failing: () => { throw refused("reading the memory test is refused inside a run"); } });
   expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the failing questions: reading the memory test is refused inside a run");
 });
+
+const layer1Result = { layer: 1, started: false, run_id: "t9", weighted_score: 90, revert_score: 90, per_category: { single_fact: [1, 1], abstention: [0, 0] }, owner_evidence_lost: 0 };
+
+it("run_test_calls_ipc_and_shows_backend_state", async () => {
+  const state = { questions: [question()], history: [] as TestRunRow[] };
+  setup(state, { memory_test_run: () => { state.history = [run("t9", Date.now(), { single_fact: [1, 1] }, 90)]; return layer1Result; } });
+  expect(await screen.findByText("No test runs yet. The test runs with each sleep.")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Run test now" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("memory_test_run", { bot: "bot1", layer2: false }));
+  expect(await screen.findByRole("status")).toHaveTextContent("Test done. Weighted score 90.");
+  const result = screen.getByRole("list", { name: "Test result" });
+  expect(within(result).getByText("Single fact")).toBeInTheDocument();
+  expect(within(result).getByText("1/1")).toBeInTheDocument();
+  expect(within(result).queryByText("Abstention")).not.toBeInTheDocument();
+  // The new run row from the backend shows in the trend.
+  expect(await screen.findByText("all pass")).toBeInTheDocument();
+});
+
+it("run_test_failure_shows_reason_and_restores", async () => {
+  setup({ questions: [question()] }, { memory_test_run: () => { throw refused("`scout` uses layout 1 memory; upgrade it first"); } });
+  fireEvent.click(await screen.findByRole("button", { name: "Run test now" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not run the test: `scout` uses layout 1 memory; upgrade it first");
+  expect(screen.queryByRole("list", { name: "Test result" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Run test now" })).toBeEnabled();
+});
+
+it("run_test_with_model_calls_ipc_and_shows_backend_state", async () => {
+  const state = { questions: [question()], history: [] as TestRunRow[] };
+  setup(state, { memory_test_run: () => { state.history = [run("t9", Date.now(), { single_fact: [0, 1] }, 0)]; return { layer: 2, started: true, unit: "kronloop-test-scout-1" }; } });
+  fireEvent.click(await screen.findByRole("checkbox", { name: /Also ask the model \(uses 1–2 of today's 4 upkeep runs\)/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Run test now" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("memory_test_run", { bot: "bot1", layer2: true }));
+  expect(await screen.findByRole("status")).toHaveTextContent("Test started (kronloop-test-scout-1). The model's answers show here when it is done.");
+  expect(screen.queryByRole("list", { name: "Test result" })).not.toBeInTheDocument();
+  // When the run row lands, the refreshed trend shows it.
+  expect(await screen.findByText("1 failing")).toBeInTheDocument();
+});
+
+it("run_test_with_model_failure_shows_reason_and_restores", async () => {
+  setup({ questions: [question()] }, { memory_test_run: () => { throw refused("today's upkeep runs for `scout` are used up (the limit counts the last 24 hours); try again later"); } });
+  const box = await screen.findByRole("checkbox", { name: /Also ask the model/ });
+  fireEvent.click(box);
+  fireEvent.click(screen.getByRole("button", { name: "Run test now" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not run the test: today's upkeep runs for `scout` are used up");
+  expect(box).toBeChecked();
+  expect(screen.getByRole("button", { name: "Run test now" })).toBeEnabled();
+  expect(screen.getByText("No test runs yet. The test runs with each sleep.")).toBeInTheDocument();
+});

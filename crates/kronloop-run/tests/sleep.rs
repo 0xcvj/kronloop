@@ -1727,3 +1727,84 @@ async fn cleanup_keeps_held_sleep_scratch() {
         "old folder with no row removed"
     );
 }
+
+// ---- the owner's manual memory test with the model ----
+
+/// Its log, under `kronbots/<bot>/tests/<time>/test.log`.
+fn manual_test_log(h: &H) -> String {
+    let dir = h.dirs.kronbot_dir(&h.bot.id).join("tests");
+    let one = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap();
+    std::fs::read_to_string(one.path().join("test.log")).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manual_test_runs_layer1_and_layer2_and_uses_the_budget() {
+    let h = H::new().await;
+    move_question(&h).await;
+    h.hook("answer", ANSWER_DECLINE_ALL);
+    let code = kronloop_run::consolidate::run_manual_test(&h.repo, &h.dirs, &h.bot.id)
+        .await
+        .unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(
+        h.calls(),
+        ["answer none"],
+        "one answer call, nothing judged"
+    );
+    assert_eq!(
+        h.one_i64("SELECT count(*) FROM memory_test_runs WHERE phase='after' AND consolidation_id IS NULL"),
+        1
+    );
+    assert_eq!(
+        h.one_i64("SELECT count(*) FROM memory_test_results WHERE layer=2 AND pass=0"),
+        1,
+        "the declined answer failed"
+    );
+    assert_eq!(
+        h.one_i64("SELECT count(*) FROM memory_upkeep_invocations WHERE kind='test_answer' AND consolidation_id IS NULL"),
+        1
+    );
+    assert_eq!(h.one_i64("SELECT count(*) FROM memory_consolidations"), 0);
+    let strikes: Option<String> = h
+        .conn()
+        .query_row(
+            "SELECT auto_quarantine_strikes FROM kronbots WHERE id=?1",
+            [&h.bot.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        !strikes.unwrap_or_default().contains("probe_failed"),
+        "a manual test raises no strike"
+    );
+    let log = manual_test_log(&h);
+    assert!(log.contains("layer 2: 0 passed, 1 failed"), "{log}");
+    assert!(log.contains("logged only, no strike"), "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manual_test_budget_used_up_asks_no_model() {
+    let h = H::new().await;
+    move_question(&h).await;
+    h.hook("answer", ANSWER_DONT_KNOW);
+    for i in 1..=4 {
+        h.sql(&format!(
+            "INSERT INTO memory_upkeep_invocations(bot_id,kind,reserved_seconds,started_at) \
+             VALUES('{}','judge',1,{})",
+            h.bot.id,
+            h.base - i * HOUR
+        ));
+    }
+    let code = kronloop_run::consolidate::run_manual_test(&h.repo, &h.dirs, &h.bot.id)
+        .await
+        .unwrap();
+    assert_eq!(code, 1);
+    assert!(h.calls().is_empty(), "{:?}", h.calls());
+    assert_eq!(
+        h.one_i64("SELECT count(*) FROM memory_upkeep_invocations"),
+        4
+    );
+    let log = manual_test_log(&h);
+    assert!(log.contains("layer 2 answer not started"), "{log}");
+    assert!(log.contains("layer 2: no result"), "{log}");
+}

@@ -476,7 +476,7 @@ pub struct TestRun {
     /// Kronbot slug (from `kronbot list`) or id.
     #[arg(long)]
     pub bot: String,
-    /// 1: Rust only, no model. 2 (model answers) runs inside each nightly sleep and is refused here.
+    /// 1: Rust only, no model, result now. 2: layer 1, then the model answers (its own unit; uses 1–2 of the bot's daily upkeep runs).
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=2))]
     pub layer: u8,
 }

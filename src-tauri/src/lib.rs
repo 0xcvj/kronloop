@@ -145,6 +145,8 @@ pub fn run() {
             commands::memory::memory_test_retire_question,
             commands::memory::memory_test_import,
             commands::memory::memory_test_export,
+            commands::memory::memory_test_run,
+            commands::memory::memory_sleep_dry_run,
             commands::memory_notifier::memory_get_notifier,
             commands::memory_notifier::memory_set_notifier,
             commands::memory_notifier::memory_notify_test,

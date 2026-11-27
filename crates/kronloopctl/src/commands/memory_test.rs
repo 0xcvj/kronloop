@@ -63,13 +63,10 @@ pub async fn run(rt: &Runtime, cmd: TestCmd, json: bool) -> anyhow::Result<()> {
         }
         TestCmd::Draft(a) => draft(rt, a, json).await,
         TestCmd::Run(a) => {
-            if a.layer == 2 {
-                return Err(UsageError::new(
-                    "layer 2 needs model calls and runs inside each nightly sleep; from here only `--layer 1` runs",
-                )
-                .into());
-            }
             owner_only("running the memory test")?;
+            if a.layer == 2 {
+                return layer2(rt, &a.bot, json).await;
+            }
             let r =
                 memory_ops::test_run_layer1(&rt.repo, &rt.dirs, &a.bot, false, &audit(rt)).await?;
             if json {
@@ -188,6 +185,28 @@ pub async fn run(rt: &Runtime, cmd: TestCmd, json: bool) -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+/// `memory test run --layer 2`: starts layer 1 and 2 as their own unit
+/// and returns at once.
+async fn layer2(rt: &Runtime, bot: &str, json: bool) -> anyhow::Result<()> {
+    let unit = memory_ops::test_run_layer2(
+        &rt.repo,
+        bot,
+        &kronloop_scheduler::RealCommandRunner,
+        kronloop_scheduler::DriverKind::current(),
+        &rt.runner_path,
+        false,
+        &audit(rt),
+    )
+    .await?;
+    if json {
+        return print_json(&serde_json::json!({ "unit": unit, "layer": 2 }));
+    }
+    println!(
+        "memory test with the model started as {unit}; it uses 1 or 2 of today's upkeep runs. See the result with `kronloopctl memory test history --bot {bot}`"
+    );
+    Ok(())
 }
 
 async fn import(rt: &Runtime, a: TestImport, json: bool) -> anyhow::Result<()> {

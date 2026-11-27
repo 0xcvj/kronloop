@@ -1389,3 +1389,90 @@ pub async fn notify_test_via(
     make(&channel).notify(&event)?;
     Ok(channel)
 }
+
+// ---- the memory test with the model, started by the owner ----
+
+/// `memory test run --layer 2` / `memory_test_run` with the model: starts
+/// layer 1 and then layer 2 as its own scheduler unit (`kronloop-run
+/// --memory-test`), never in this process, and returns the unit name at
+/// once. The answer and the judge count against the bot's upkeep budget
+/// (1–2 of its daily calls). Refused (nothing started) inside a run, for a
+/// layout 1 bot, a bot with memory off or quarantined, while a sleep runs,
+/// with no active question to ask, and when the budget is used up.
+#[allow(clippy::too_many_arguments)]
+pub async fn test_run_layer2<R: kronloop_scheduler::CommandRunner>(
+    repo: &Repo,
+    bot_ident: &str,
+    runner: &R,
+    kind: kronloop_scheduler::DriverKind,
+    runner_path: &Path,
+    in_run: bool,
+    audit: &Audit<'_>,
+) -> CoreResult<String> {
+    let mut bot_id = None;
+    let result = async {
+        refuse_in_run(in_run, "running the memory test")?;
+        let bot = layout2_bot(repo, bot_ident).await?;
+        bot_id = Some(bot.id.clone());
+        if !bot.memory_enabled {
+            return Err(invalid(
+                "memory_enabled",
+                format!("`{}` has memory off; there is nothing to test", bot.slug),
+            ));
+        }
+        if bot.quarantined_at.is_some() {
+            return Err(invalid(
+                "quarantined",
+                format!(
+                    "`{}` is quarantined; its test waits until you release it",
+                    bot.slug
+                ),
+            ));
+        }
+        if repo
+            .list_consolidations(&bot.id, 1)
+            .await?
+            .iter()
+            .any(|c| c.state == SleepState::Running)
+        {
+            return Err(invalid(
+                "sleep",
+                format!(
+                    "a sleep is running for `{}`; test again when it ends",
+                    bot.slug
+                ),
+            ));
+        }
+        if repo.sample_layer2(&bot).await?.is_empty() {
+            return Err(invalid(
+                "questions",
+                format!(
+                    "`{}` has no active test question to ask; add one first",
+                    bot.slug
+                ),
+            ));
+        }
+        if repo.upkeep_left(&bot, now_ms()).await? < 1 {
+            return Err(invalid(
+                "budget",
+                format!(
+                    "today's upkeep runs for `{}` are used up (the limit counts the last 24 hours); try again later",
+                    bot.slug
+                ),
+            ));
+        }
+        let unit = kronloop_run::due::test_unit(&bot, now_ms());
+        kronloop_scheduler::start_detached(
+            runner,
+            kind,
+            runner_path,
+            &unit,
+            &["--memory-test", bot.id.as_str()],
+        )
+        .map_err(|e| CoreError::Internal(format!("the test could not be started: {e:#}")))?;
+        Ok(unit)
+    }
+    .await;
+    audit.record("memory_test_run", bot_id.as_deref(), "layer2", &result);
+    result
+}

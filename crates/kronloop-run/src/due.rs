@@ -58,6 +58,11 @@ pub fn priming_unit(bot: &Kronbot, now: i64) -> String {
     format!("kronloop-priming-{}-{}", bot.slug, stamp(now))
 }
 
+/// `kronloop-test-<slug>-<time>`: the owner's memory test with the model.
+pub fn test_unit(bot: &Kronbot, now: i64) -> String {
+    format!("kronloop-test-{}-{}", bot.slug, stamp(now))
+}
+
 /// The due-check with this host's scheduler.
 pub async fn run_due_check(
     repo: &Repo,

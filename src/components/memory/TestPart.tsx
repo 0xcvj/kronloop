@@ -5,10 +5,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import type { TestCategory, TestImportResult, TestQuestion, TestQuestionInput, TestRunRow } from "@/lib/ipc";
+import type { TestCategory, TestImportResult, TestQuestion, TestQuestionInput, TestRunResult, TestRunRow } from "@/lib/ipc";
 import {
   useMemoryEntities, useMemoryTestExport, useMemoryTestFailing, useMemoryTestHistory, useMemoryTestImport, useMemoryTestQuestions,
-  useMemoryTestRetireQuestion, useMemoryTestSaveQuestion,
+  useMemoryTestRetireQuestion, useMemoryTestRun, useMemoryTestSaveQuestion,
 } from "@/lib/queries";
 import type { Kronbot, MemoryEntity } from "@/types/relay";
 import { MessageLine, SectionHead, ShareBar, Tag, errorText, useMemoryAction } from "./shared";
@@ -61,10 +61,14 @@ export function TestPart({ bot }: { bot: Kronbot }) {
   const retire = useMemoryTestRetireQuestion(bot.id);
   const importFile = useMemoryTestImport(bot.id);
   const exportFile = useMemoryTestExport(bot.id);
+  const testRun = useMemoryTestRun(bot.id);
 
   // The form: closed, adding, or editing one question (its id).
   const [form, setForm] = useState<{ replace: string | null; draft: Draft } | null>(null);
   const [imported, setImported] = useState<TestImportResult | null>(null);
+  // "Run test now": ask the model too, and the layer 1 result shown in place.
+  const [withModel, setWithModel] = useState(false);
+  const [ran, setRan] = useState<Extract<TestRunResult, { layer: 1 }> | null>(null);
 
   function submit() {
     if (!form) return;
@@ -105,6 +109,18 @@ export function TestPart({ bot }: { bot: Kronbot }) {
     }, { failure: "Could not export the questions" });
   }
 
+  function runTest() {
+    void action.run("test-run", async () => {
+      // On a refusal the last result comes back; nothing new ran.
+      const before = ran;
+      setRan(null);
+      const result = await testRun.mutateAsync(withModel).catch((error: unknown) => { setRan(before); throw error; });
+      if (result.layer === 2) return `Test started (${result.unit}). The model's answers show here when it is done.`;
+      setRan(result);
+      return `Test done. Weighted score ${Math.round(result.weighted_score * 10) / 10}.`;
+    }, { failure: "Could not run the test" });
+  }
+
   const busy = action.pending !== null;
   const spin = (key: string) => action.pending === key && <Loader2Icon className="size-4 motion-safe:animate-spin" />;
   const formFor = (id: string | null) => form && form.replace === id
@@ -117,6 +133,22 @@ export function TestPart({ bot }: { bot: Kronbot }) {
       {history.isError ? <p role="alert" className="text-sm text-destructive">Could not load the test history: {errorText(history.error)}</p>
         : !history.data ? <p className="text-sm text-muted-foreground">Loading test history…</p>
         : <Trend rows={history.data} reduced={action.reduced} />}
+    </section>
+
+    <section className="space-y-3 max-w-2xl">
+      <SectionHead>Run the test now</SectionHead>
+      <label className="flex items-center gap-2 text-sm cursor-pointer">
+        <input type="checkbox" checked={withModel} disabled={busy} onChange={event => setWithModel(event.target.checked)} />
+        Also ask the model (uses 1–2 of today's 4 upkeep runs)
+      </label>
+      <Button disabled={busy} onClick={runTest}>{spin("test-run")}Run test now</Button>
+      {action.message?.key === "test-run" && <MessageLine message={action.message} reduced={action.reduced} />}
+      {ran && <ul aria-label="Test result" className="divide-y rounded-lg border bg-card">
+        {CATEGORIES.map(category => { const counts = ran.per_category[category]; return counts && counts[1] > 0
+          ? <li key={category} className="px-4 py-2 flex items-center gap-3 text-sm"><span>{CATEGORY_WORDS[category]}</span><span className="ml-auto font-mono text-xs">{counts[0]}/{counts[1]}</span></li>
+          : null; })}
+        {ran.owner_evidence_lost > 0 && <li className="px-4 py-2 text-sm text-destructive">{ran.owner_evidence_lost} of your questions lost their evidence</li>}
+      </ul>}
     </section>
 
     <section className="space-y-2 max-w-3xl">
@@ -137,7 +169,7 @@ export function TestPart({ bot }: { bot: Kronbot }) {
         <Button variant="outline" disabled={busy} onClick={importQuestions}>{spin("import")}Import file</Button>
         <Button variant="outline" disabled={busy} onClick={exportQuestions}>{spin("export")}Export</Button>
       </div>
-      <MessageLine message={action.message} reduced={action.reduced} />
+      {action.message?.key !== "test-run" && <MessageLine message={action.message} reduced={action.reduced} />}
       {formFor(null)}
       {imported && <ul aria-label="Import result" className="divide-y rounded-lg border bg-card">{imported.blocks.map(block => <li key={`${block.block}:${block.line}`} className="px-4 py-2 flex flex-wrap items-center gap-3 text-sm">
         <span className="font-mono text-xs">{block.block}</span>

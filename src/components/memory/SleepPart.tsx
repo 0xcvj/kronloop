@@ -6,10 +6,10 @@ import { Label } from "@/components/ui/label";
 import { MemoryDiff, relativeTime } from "@/components/MemoryDiff";
 import { MemoryDot } from "@/components/StatusBar";
 import { rowIn } from "@/lib/motion";
-import type { SleepRow, SleepState } from "@/lib/ipc";
+import type { SleepDryRun, SleepRow, SleepState } from "@/lib/ipc";
 import {
   useJobs, useMemoryHealth, useMemorySetSleepTime, useMemorySleep, useMemorySleepApply, useMemorySleepDiscard, useMemorySleepInstall,
-  useMemorySleepNow, useMemorySleepRevert, useMemorySleeps,
+  useMemorySleepDryRun, useMemorySleepNow, useMemorySleepRevert, useMemorySleeps,
 } from "@/lib/queries";
 import type { HealthLevel, Kronbot } from "@/types/relay";
 import { MessageLine, SectionHead, Tag, duration, errorText, useMemoryAction } from "./shared";
@@ -71,6 +71,19 @@ function guardWords(reason: string | null): string {
   return reason ? GUARD_WORDS[reason] ?? reason : "a safety check tripped";
 }
 
+/** The dry run's work list in plain words, one line each. */
+export function previewLines(work: SleepDryRun): string[] {
+  return [
+    ...work.pending_notes.map(note => `Note: ${note.text}`),
+    ...work.candidates.map(item => `Candidate: ${item.text}${item.similar ? ` (${item.similar} similar)` : ""}`),
+    ...work.duplicate_skills.map(([a, b]) => `Skills that look alike: ${a} and ${b}`),
+    ...work.over_limit.map(file => `Over its limit: ${file}`),
+    ...work.overrides.map(file => `Override to check: ${file}`),
+    ...work.review_skills.map(file => `Skill to review: ${file}`),
+    ...work.digests_to_polish.map(file => `Digest to polish: ${file}`),
+  ];
+}
+
 /** Health line, sleep time, held sleeps, the list of sleeps and their diffs. */
 export function SleepPart({ bot }: { bot: Kronbot }) {
   const scope = useRef<HTMLDivElement>(null);
@@ -93,6 +106,8 @@ export function SleepPart({ bot }: { bot: Kronbot }) {
   const discard = useMemorySleepDiscard();
   const setSleepTime = useMemorySetSleepTime(bot.id);
   const sleepInstall = useMemorySleepInstall(bot.id);
+  const dryRun = useMemorySleepDryRun(bot.id);
+  const [preview, setPreview] = useState<SleepDryRun | null>(null);
 
   // A started sleep is its own unit: refresh while one runs, or until the new row shows.
   const running = rows.some(row => row.state === "running");
@@ -127,6 +142,16 @@ export function SleepPart({ bot }: { bot: Kronbot }) {
       setWatching(true);
       return `Sleep started${mechanicalOnly ? " without the model" : ""} (${unit}). It shows in the list below while it runs.`;
     }, { failure: "Could not start a sleep", flip: true });
+  }
+
+  function previewSleep() {
+    void action.run("preview", async () => {
+      // On a refusal the last preview comes back; nothing ran.
+      const before = preview;
+      setPreview(null);
+      setPreview(await dryRun.mutateAsync(undefined).catch((error: unknown) => { setPreview(before); throw error; }));
+      return "Preview ready. Nothing was started or changed.";
+    }, { failure: "Could not preview the sleep" });
   }
 
   function changeTime() {
@@ -206,8 +231,14 @@ export function SleepPart({ bot }: { bot: Kronbot }) {
       <div className="flex flex-wrap gap-2">
         <Button disabled={busy} onClick={() => runNow(false)}>{spin("run")}Run now</Button>
         <Button variant="outline" disabled={busy} onClick={() => runNow(true)}>{spin("run-mechanical")}Run now without the model</Button>
+        <Button variant="ghost" disabled={busy} onClick={previewSleep}>{spin("preview")}Preview tonight's sleep</Button>
       </div>
       <MessageLine message={action.message} reduced={action.reduced} />
+      {preview && <div className="space-y-2">
+        {previewLines(preview).length === 0 ? <p className="text-sm text-muted-foreground">Nothing for the sleep to do now.</p>
+          : <ul aria-label="Sleep preview" className="divide-y rounded-lg border bg-card">{previewLines(preview).map((line, i) => <li key={i} className="px-4 py-2 text-sm">{line}</li>)}</ul>}
+        <p className="text-xs text-muted-foreground">{preview.needs_model ? "The sleep would ask the model about this work." : "No model work: the sleep would run without the model."}</p>
+      </div>}
     </section>
 
     {held.length > 0 && <section className="space-y-3 max-w-2xl">
