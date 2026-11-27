@@ -299,7 +299,7 @@ pub(crate) mod tests {
             s,
             MemorySettings {
                 budget_chars: 16_000,
-                trust_policy: TrustPolicy::Standard,
+                trust_policy: TrustPolicy::Strict,
                 legacy_block: false,
             }
         );
@@ -329,16 +329,16 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn set_trust_policy_round_trips() {
         let (_tmp, _dirs, repo, bot) = setup().await;
-        repo.set_trust_policy(&bot.id, TrustPolicy::Strict)
-            .await
-            .unwrap();
-        let s = repo.memory_settings(&bot.id).await.unwrap();
-        assert_eq!(s.trust_policy, TrustPolicy::Strict);
         repo.set_trust_policy(&bot.id, TrustPolicy::Standard)
             .await
             .unwrap();
         let s = repo.memory_settings(&bot.id).await.unwrap();
         assert_eq!(s.trust_policy, TrustPolicy::Standard);
+        repo.set_trust_policy(&bot.id, TrustPolicy::Strict)
+            .await
+            .unwrap();
+        let s = repo.memory_settings(&bot.id).await.unwrap();
+        assert_eq!(s.trust_policy, TrustPolicy::Strict);
         assert!(repo
             .set_trust_policy("nope", TrustPolicy::Strict)
             .await
