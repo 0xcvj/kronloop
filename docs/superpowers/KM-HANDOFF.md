@@ -2,6 +2,10 @@
 
 Written 2026-11-20 at the end of the M1 build session. Updated 2026-11-22 after the first M2 task. Updated 2026-11-24 after M2 wave 2.2 (Tasks 18–20 merged); the session stopped there on Jace's instruction. Updated 2026-11-24 in a second session after M2 waves 2.3–2.5: Tasks 21–24 are merged, so every M2 task is built. Updated 2026-11-27: the full suite ran on the M2 code, and the memory code moved from UTC days to device time (Jace's decision). **Start reading at "Session 2026-11-27 (day)" just below; older state follows.**
 
+## Update 2026-11-27 (evening): "Ask me first" design — VULN-005 separate user not wanted
+
+Jace: bots are "a normal AI agent with access to everything", needing "approval for ultra risky things". So **VULN-005 (separate OS user) is not wanted** on the laptop; the grndlab plan (memory spec §12.2, Appendix H) stays for a later headless box. Design draft: `docs/superpowers/specs/2026-11-27-kronbot-ask-first-design.md` (checker in each CLI's before-tool hook, ask and wait). Screens: `design/approvals/` (git-ignored, `build.py`). Jace agreed: jobs and chat full access, maintenance runs stay folder-locked; bots keep the clean environment. **Not approved for build yet; step 0 (hook check with real model calls) needs his go.**
+
 ## Update 2026-11-27 (afternoon): strict default, full suite, merged to main — READ FIRST
 
 Jace's words: "Default trust is strict , merge push. Full test suite go. Send me the 5 questions in the p3".
