@@ -604,7 +604,7 @@ fn quarantine_then_release() {
     let err = refused(&td, &["memory", "quarantine", "--bot", "bot"]);
     assert!(err.contains("already quarantined"), "{err}");
     let health = run(&td, &["memory", "health", "--bot", "bot"]);
-    assert_eq!(health.status.code(), Some(2));
+    assert_eq!(health.status.code(), Some(3));
 
     let r = ok(&td, &["memory", "release", "--bot", "bot"]);
     assert!(r["quarantined_at"].is_null());
@@ -664,7 +664,20 @@ fn health_exit_code_reflects_level() {
     ok(&td, &["memory", "upgrade", "--bot", "bot"]);
     assert_eq!(run(&td, &["memory", "health"]).status.code(), Some(1));
     ok(&td, &["memory", "quarantine", "--bot", "bot"]);
+    assert_eq!(run(&td, &["memory", "health"]).status.code(), Some(3));
+    // The command itself failing is 2, apart from the Error level: the
+    // run folder is a file, so reading the manifests fails.
+    let run_dir = dirs(&td).kronbot_dir(&bot).join("run");
+    let _ = std::fs::remove_dir_all(&run_dir);
+    std::fs::write(&run_dir, "not a folder").unwrap();
     assert_eq!(run(&td, &["memory", "health"]).status.code(), Some(2));
+    // A wrong request stays a usage error (64), not 3.
+    assert_eq!(
+        run(&td, &["memory", "health", "--bot", "no-such-bot"])
+            .status
+            .code(),
+        Some(64)
+    );
 }
 
 #[test]
