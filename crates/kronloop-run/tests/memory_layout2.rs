@@ -908,3 +908,30 @@ fn read_only_run_still_hands_in_its_notes() {
         "{log}"
     );
 }
+
+#[test]
+fn bot_lock_error_defers_layout2_run() {
+    // A lock that cannot be opened (its path is a directory) fails closed:
+    // recorded as deferred_bot_busy with the error, and no CLI starts.
+    let h = H::new();
+    let job = h.job("locked-out", "Look.");
+    let lock = h.dirs.bot_lock_path(&h.bot.id);
+    let _ = std::fs::remove_file(&lock);
+    std::fs::create_dir_all(&lock).unwrap();
+    let marker = h.tmp.path().join("cli-ran");
+    let s = h.script("mark", &format!("touch \"{}\"\n", marker.display()));
+    ok(&h.run(&job, &[("FAKE_CLAUDE_SCRIPT", s.to_str().unwrap())]));
+    assert!(!marker.exists(), "the CLI must not start");
+    let (disposition, detail): (String, Option<String>) = h
+        .conn()
+        .query_row(
+            "SELECT r.disposition, r.disposition_detail FROM runs r JOIN jobs j ON j.id = r.job_id \
+             WHERE j.name = 'locked-out'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(disposition, "deferred_bot_busy");
+    let detail = detail.unwrap_or_default();
+    assert!(detail.contains("lock"), "{detail}");
+}

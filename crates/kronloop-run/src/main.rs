@@ -347,32 +347,14 @@ async fn run(selector: &JobSelector) -> Result<i32> {
             }
             Ok(LockAttempt::Busy(record)) => {
                 let detail = deferred_bot_detail(&bot.name, record.as_ref());
-                let deferred = repo
-                    .record_deferred_run(
-                        &dirs,
-                        trigger,
-                        &kronloop_core::run::RunOrigin::Job {
-                            job_id: job.id.clone(),
-                        },
-                        Some(&bot.id),
-                        kronloop_core::run::Disposition::DeferredBotBusy,
-                        &detail,
-                    )
-                    .await;
-                match deferred {
-                    Ok(deferred) => {
-                        if let Ok(mut writer) = log_writer::TimestampingWriter::open(
-                            std::path::Path::new(&deferred.log_path),
-                        )
-                        .await
-                        {
-                            let _ = writer
-                                .write_line(detail.as_bytes(), log_writer::Stream::Stderr)
-                                .await;
-                        }
-                    }
-                    Err(error) => tracing::warn!("Kronbot deferral bookkeeping failed: {error}"),
-                }
+                record_bot_deferral(&repo, &dirs, trigger, &job.id, &bot.id, &detail).await;
+                return Ok(0);
+            }
+            // Layout 2 fails closed: a lock that cannot be taken is treated
+            // like a busy one, so no CLI runs without it.
+            Err(error) if memory_run::is_layout2(bot) => {
+                let detail = format!("bot lock failed: {}: {error}", bot.name);
+                record_bot_deferral(&repo, &dirs, trigger, &job.id, &bot.id, &detail).await;
                 return Ok(0);
             }
             Err(error) => {
@@ -719,6 +701,42 @@ fn bot_busy_detail(bot: &str, record: Option<&kronloop_core::lock::LockRecord>) 
             .and_then(|r| r.run_id.as_deref())
             .unwrap_or("unknown")
     )
+}
+
+/// Record a `deferred_bot_busy` run (no CLI started) and write its detail to
+/// that run's log. Bookkeeping errors are logged, never returned.
+async fn record_bot_deferral(
+    repo: &Repo,
+    dirs: &Dirs,
+    trigger: Trigger,
+    job_id: &str,
+    bot_id: &str,
+    detail: &str,
+) {
+    let deferred = repo
+        .record_deferred_run(
+            dirs,
+            trigger,
+            &kronloop_core::run::RunOrigin::Job {
+                job_id: job_id.to_string(),
+            },
+            Some(bot_id),
+            kronloop_core::run::Disposition::DeferredBotBusy,
+            detail,
+        )
+        .await;
+    match deferred {
+        Ok(deferred) => {
+            if let Ok(mut writer) =
+                log_writer::TimestampingWriter::open(std::path::Path::new(&deferred.log_path)).await
+            {
+                let _ = writer
+                    .write_line(detail.as_bytes(), log_writer::Stream::Stderr)
+                    .await;
+            }
+        }
+        Err(error) => tracing::warn!("Kronbot deferral bookkeeping failed: {error}"),
+    }
 }
 
 fn deferred_bot_detail(bot: &str, record: Option<&kronloop_core::lock::LockRecord>) -> String {
