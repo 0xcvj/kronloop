@@ -1,6 +1,7 @@
 use super::jobs::ApiError;
 use crate::state::AppState;
 use kronloop_core::{
+    audit::{kronbot_events, AuditContext},
     kronbot::{Kronbot, KronbotPatch, NewKronbot},
     CoreError,
 };
@@ -12,6 +13,12 @@ fn api_error(error: CoreError) -> ApiError {
             message: "Kronbot not found".into(),
         },
         other => other.into(),
+    }
+}
+
+fn ui_edit(state: &AppState) -> AuditContext {
+    AuditContext::UiEdit {
+        session_id: state.session_id,
     }
 }
 
@@ -39,6 +46,7 @@ pub async fn create_kronbot(
         .create_kronbot(&state.dirs, new)
         .await
         .map_err(api_error)?;
+    kronbot_events::emit_kronbot_create(&*state.audit_sink, &bot, &ui_edit(&state));
     let _ = app.emit("jobs_changed", ());
     Ok(bot)
 }
@@ -87,11 +95,14 @@ pub async fn update_kronbot(
     id: String,
     patch: serde_json::Value,
 ) -> Result<Kronbot, ApiError> {
+    let patch = kronbot_patch(patch)?;
+    let before = state.repo.get_kronbot(&id).await.map_err(api_error)?;
     let bot = state
         .repo
-        .update_kronbot(&state.dirs, &id, kronbot_patch(patch)?, "gui")
+        .update_kronbot(&state.dirs, &before.id, patch, "gui")
         .await
         .map_err(api_error)?;
+    kronbot_events::emit_kronbot_update(&*state.audit_sink, &before, &bot, &ui_edit(&state));
     let _ = app.emit("jobs_changed", ());
     Ok(bot)
 }
@@ -102,11 +113,13 @@ pub async fn delete_kronbot(
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> Result<(), ApiError> {
+    let bot = state.repo.get_kronbot(&id).await.map_err(api_error)?;
     state
         .repo
-        .soft_delete_kronbot(&id)
+        .soft_delete_kronbot(&bot.id)
         .await
         .map_err(api_error)?;
+    kronbot_events::emit_kronbot_delete(&*state.audit_sink, &bot, &ui_edit(&state));
     let _ = app.emit("jobs_changed", ());
     Ok(())
 }
@@ -259,6 +272,14 @@ pub async fn save_memory(
         .write_memory_manual(&state.dirs, &id, &content)
         .await
         .map_err(api_error)?;
+    if let Some(r) = &revision {
+        kronbot_events::emit_kronbot_memory_set(
+            &*state.audit_sink,
+            &r.kronbot_id,
+            &r.id,
+            &ui_edit(&state),
+        );
+    }
     let _ = app.emit("jobs_changed", ());
     Ok(revision)
 }
@@ -287,6 +308,13 @@ pub async fn revert_memory(
         .revert_memory(&state.dirs, &revision_id)
         .await
         .map_err(api_error)?;
+    kronbot_events::emit_kronbot_memory_revert(
+        &*state.audit_sink,
+        &revision.kronbot_id,
+        &revision.id,
+        &revision_id,
+        &ui_edit(&state),
+    );
     let _ = app.emit("jobs_changed", ());
     Ok(revision)
 }

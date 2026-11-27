@@ -197,4 +197,33 @@ mod tests {
         );
         assert!(!detail.to_string().contains("SECRET_TOKEN"));
     }
+
+    #[test]
+    fn desktop_rows_use_ui_edit_context() {
+        let sink = InMemoryAuditSink::new();
+        let ctx = AuditContext::UiEdit {
+            session_id: uuid::Uuid::new_v4(),
+        };
+        emit_kronbot_create(&sink, &bot(), &ctx);
+        emit_kronbot_delete(&sink, &bot(), &ctx);
+        emit_kronbot_memory_set(&sink, "b1", "r1", &ctx);
+        emit_kronbot_memory_revert(&sink, "b1", "r2", "r1", &ctx);
+        let events = sink.events();
+        let actions: Vec<&str> = events.iter().map(|e| e.action.as_str()).collect();
+        assert_eq!(
+            actions,
+            [
+                "kronbot_create",
+                "kronbot_delete",
+                "kronbot_memory_set",
+                "kronbot_memory_revert"
+            ]
+        );
+        for e in &events {
+            assert_eq!(e.context.kind_str(), "ui_edit");
+            let detail = e.detail.clone().unwrap();
+            assert_eq!(detail["kronbot_id"], "b1");
+            assert!(detail.get("cli_agent").is_none());
+        }
+    }
 }
