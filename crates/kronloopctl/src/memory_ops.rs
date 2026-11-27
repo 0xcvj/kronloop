@@ -994,7 +994,12 @@ pub async fn install_sleep_schedule(
         }))
     }
     .await;
-    audit.record("memory_sleep_install", bot_id.as_deref(), bot_ident, &result);
+    audit.record(
+        "memory_sleep_install",
+        bot_id.as_deref(),
+        bot_ident,
+        &result,
+    );
     result
 }
 

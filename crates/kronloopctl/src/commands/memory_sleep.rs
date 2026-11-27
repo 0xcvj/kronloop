@@ -269,13 +269,20 @@ pub async fn install_cmd(rt: &Runtime, args: MemBot, json: bool) -> anyhow::Resu
     }
     let time = v["time"].as_str().unwrap_or("");
     if v["already_installed"] == serde_json::Value::Bool(true) {
-        println!("sleep schedule of {} already installed; nothing changed (sleeps at {time})", args.bot);
+        println!(
+            "sleep schedule of {} already installed; nothing changed (sleeps at {time})",
+            args.bot
+        );
     } else {
         let names: Vec<&str> = v["installed"]
             .as_array()
             .map(|a| a.iter().filter_map(|n| n.as_str()).collect())
             .unwrap_or_default();
-        println!("installed {} for {}; it sleeps at {time}", names.join(" and "), args.bot);
+        println!(
+            "installed {} for {}; it sleeps at {time}",
+            names.join(" and "),
+            args.bot
+        );
     }
     Ok(())
 }

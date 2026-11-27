@@ -355,7 +355,11 @@ fn sleep_install_installs_missing_schedule_and_health_clears() {
         "0 22 * * *"
     );
     let health = run(&td, &["memory", "health", "--bot", "bot"]);
-    assert!(!text(&health).0.contains("no sleep schedule"), "{:?}", text(&health));
+    assert!(
+        !text(&health).0.contains("no sleep schedule"),
+        "{:?}",
+        text(&health)
+    );
     assert_eq!(
         one(
             &td,
@@ -372,7 +376,11 @@ fn sleep_install_when_installed_changes_nothing() {
     let before = support::systemd_log(&td).len();
     let out = run(&td, &["memory", "sleep-install", "--bot", "bot"]);
     assert!(out.status.success(), "{:?}", text(&out));
-    assert!(text(&out).0.contains("already installed"), "{:?}", text(&out));
+    assert!(
+        text(&out).0.contains("already installed"),
+        "{:?}",
+        text(&out)
+    );
     let v = ok(&td, &["memory", "sleep-install", "--bot", "bot"]);
     assert_eq!(v["already_installed"], true);
     assert_eq!(v["installed"], serde_json::json!([]));
@@ -400,7 +408,11 @@ fn sleep_install_failure_leaves_nothing_installed() {
         .output()
         .unwrap();
     assert!(!out.status.success());
-    assert!(text(&out).1.contains("scheduler install"), "{:?}", text(&out));
+    assert!(
+        text(&out).1.contains("scheduler install"),
+        "{:?}",
+        text(&out)
+    );
     assert_eq!(system_jobs(&td), "0");
     assert_eq!(
         one(&td, "SELECT count(*) FROM jobs WHERE kind!='job'"),

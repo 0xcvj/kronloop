@@ -477,8 +477,7 @@ impl Repo {
         if stale > 0 {
             warns.push(format!("{stale} run manifests open for more than a day"));
         }
-        let sleep_schedule_missing =
-            bot.memory_enabled && self.sleep_schedule_missing(bot).await?;
+        let sleep_schedule_missing = bot.memory_enabled && self.sleep_schedule_missing(bot).await?;
         if sleep_schedule_missing {
             warns.push(SLEEP_SCHEDULE_MISSING.into());
         }
