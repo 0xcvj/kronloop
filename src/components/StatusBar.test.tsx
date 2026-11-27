@@ -1,12 +1,13 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HealthReport } from "@/types/relay";
 import { StatusBar } from "./StatusBar";
 
-const mocks = vi.hoisted(() => ({ health: undefined as HealthReport | undefined }));
-vi.mock("@/lib/queries", () => ({ useHealth: () => ({ data: mocks.health }), useJobs: () => ({ data: [{ enabled: true, cron: "0 9 * * *" }] }) }));
+const mocks = vi.hoisted(() => ({ health: undefined as HealthReport | undefined, pending: [] as { id: string }[] }));
+vi.mock("@/lib/queries", () => ({ useHealth: () => ({ data: mocks.health }), useJobs: () => ({ data: [{ enabled: true, cron: "0 9 * * *" }] }), useAskPending: () => ({ data: mocks.pending }) }));
 vi.mock("./NextFire", () => ({ NextFire: () => <span>in 1h</span> }));
-afterEach(cleanup);
+afterEach(() => { cleanup(); mocks.pending = []; });
 function report(): HealthReport {
   return { runtimes: [], claude: { level: "ok", label: "Claude Code", detail: null }, keyring: { level: "ok", label: "Keyring", detail: null }, scheduler: { level: "ok", label: "Scheduler", detail: null }, runner: { level: "ok", label: "Runner", detail: null }, memory: { level: "ok", label: "Memory", detail: null }, next_fire_ms: Date.now() + 3600000, version: "0.5.1", kronbot_ready: true };
 }
@@ -81,4 +82,35 @@ it("status_bar_shows_error_after_three_failures", () => {
   expect(screen.getByText("scout: 3 sleep failures in a row")).toHaveClass("text-muted-foreground");
   expect(document.querySelector("[data-memory-dot]")).toHaveClass("bg-destructive");
   expect(screen.getByLabelText("Health: error")).toBeInTheDocument();
+});
+
+describe("waiting for you segment", () => {
+  function renderAt(path: string) {
+    render(<MemoryRouter initialEntries={[path]}>
+      <Routes><Route path="/" element={<p>Home page</p>} /><Route path="/history" element={<p>History page</p>} /></Routes>
+      <StatusBar />
+    </MemoryRouter>);
+  }
+  it("status_bar_waiting_segment_one", () => {
+    mocks.health = report(); mocks.pending = [{ id: "a" }];
+    renderAt("/history");
+    expect(screen.getByText("1 waiting for you")).toHaveClass("text-amber-800");
+  });
+  it("status_bar_waiting_segment_two", () => {
+    mocks.health = report(); mocks.pending = [{ id: "a" }, { id: "b" }];
+    renderAt("/history");
+    expect(screen.getByText("2 waiting for you")).toBeInTheDocument();
+  });
+  it("status_bar_waiting_segment_click_opens_home", () => {
+    mocks.health = report(); mocks.pending = [{ id: "a" }];
+    renderAt("/history");
+    expect(screen.getByText("History page")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("1 waiting for you"));
+    expect(screen.getByText("Home page")).toBeInTheDocument();
+  });
+  it("status_bar_waiting_segment_absent_at_zero", () => {
+    mocks.health = report(); mocks.pending = [];
+    renderAt("/history");
+    expect(screen.queryByText(/waiting for you/)).not.toBeInTheDocument();
+  });
 });
