@@ -1,6 +1,7 @@
 //! `memory review`: list, trust a revision, revert one, clear a host.
+//! `memory hosts`: the first-seen hosts.
 use super::memory_common::{owner_only, print_json, time};
-use crate::cli::MemReview;
+use crate::cli::{MemBot, MemReview};
 use crate::memory_ops;
 use crate::runtime::Runtime;
 
@@ -55,6 +56,27 @@ pub async fn run(rt: &Runtime, args: MemReview, json: bool) -> anyhow::Result<()
     }
     if revisions.is_empty() && proposals.is_empty() {
         println!("nothing to review");
+    }
+    Ok(())
+}
+
+/// `memory hosts --bot B`: one line per first-seen host (host, times seen,
+/// file of its first revision).
+pub async fn hosts(rt: &Runtime, args: MemBot, json: bool) -> anyhow::Result<()> {
+    let hosts = memory_ops::seen_hosts(&rt.repo, &args.bot).await?;
+    if json {
+        return print_json(&serde_json::to_value(&hosts)?);
+    }
+    for h in &hosts {
+        println!(
+            "{}\tseen {}\t{}",
+            h.host,
+            h.times_seen,
+            h.file.as_deref().unwrap_or("-")
+        );
+    }
+    if hosts.is_empty() {
+        println!("no first-seen hosts");
     }
     Ok(())
 }

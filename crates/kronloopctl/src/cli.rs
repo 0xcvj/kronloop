@@ -328,6 +328,8 @@ pub enum MemoryCmd {
     Revisions(MemRevisions),
     /// The review list (labelled revisions and open proposals), or trust / revert / clear a host.
     Review(MemReview),
+    /// List the bot's first-seen hosts (not cleared yet); clear one with `review --clear-host`.
+    Hosts(MemBot),
     /// List open proposals, or approve / reject one.
     Proposals(MemProposals),
     /// The owner profile every bot loads: show it, or replace it.

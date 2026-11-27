@@ -224,6 +224,14 @@ export interface MemoryRelated { id: string; items: MemoryRelatedItem[]; danglin
 
 export type MemoryRevisionSource =
   | "run" | "manual" | "revert" | "consolidation" | "migration" | "manual_external" | "chat" | "task" | "test_revert";
+/** A first-seen host: written by exposed or external content, not cleared yet. */
+export interface MemorySeenHost {
+  host: string;
+  /** File of its first revision, when that revision still exists. */
+  file: string | null;
+  first_revision: string | null;
+  times_seen: number;
+}
 /** A memory revision as stored (layout 1 and 2). */
 export interface MemoryRevisionRow {
   id: string;

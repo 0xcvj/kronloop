@@ -539,6 +539,15 @@ pub async fn memory_clear_host(
     api(memory_ops::clear_host(&state.repo, &bot, &host, in_run()).await)
 }
 
+/// The bot's first-seen hosts (not cleared yet). Reads only.
+#[tauri::command]
+pub async fn memory_seen_hosts(
+    state: tauri::State<'_, AppState>,
+    bot: String,
+) -> Res<Vec<kronloop_core::memory::trust::SeenHost>> {
+    api(memory_ops::seen_hosts(&state.repo, &bot).await)
+}
+
 #[tauri::command]
 pub async fn memory_list_notes(
     state: tauri::State<'_, AppState>,
@@ -1904,6 +1913,29 @@ mod tests {
         assert!(memory_ops::clear_host(&f.repo, "bot", "  ", false)
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn seen_hosts_lists_first_seen_and_refuses_unknown_bot() {
+        let f = fx(true).await;
+        f.repo
+            .note_hosts(&f.bot, &["evil.example.net".into()], Trust::Exposed, "rev-1")
+            .await
+            .unwrap();
+        let hosts = memory_ops::seen_hosts(&f.repo, "bot").await.unwrap();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].host, "evil.example.net");
+        memory_ops::clear_host(&f.repo, "bot", "evil.example.net", false)
+            .await
+            .unwrap();
+        assert!(memory_ops::seen_hosts(&f.repo, "bot")
+            .await
+            .unwrap()
+            .is_empty());
+        let err = memory_ops::seen_hosts(&f.repo, "no-such-bot")
+            .await
+            .unwrap_err();
+        assert!(!msg(err).is_empty());
     }
 
     #[tokio::test]

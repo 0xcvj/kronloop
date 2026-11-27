@@ -566,6 +566,16 @@ pub async fn clear_host(
     Ok(known.iter().any(|h| *h == wanted))
 }
 
+/// `memory hosts` / `memory_seen_hosts`: the bot's first-seen hosts (not
+/// cleared yet), by host name. Reads only.
+pub async fn seen_hosts(
+    repo: &Repo,
+    bot_ident: &str,
+) -> CoreResult<Vec<kronloop_core::memory::trust::SeenHost>> {
+    let bot = bot(repo, bot_ident).await?;
+    repo.memory_seen_hosts(&bot.id).await
+}
+
 /// One index entry as JSON (the core type has no serde); the CLI's `--json`
 /// and the desktop return the same shape.
 pub fn entity_json(e: &kronloop_core::memory::index::Entity) -> serde_json::Value {

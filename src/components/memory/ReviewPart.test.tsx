@@ -1,8 +1,8 @@
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { ReviewPart, hostsInDiff } from "./ReviewPart";
+import { ReviewPart } from "./ReviewPart";
 import { fakeBot, refused, renderWithClient, routeInvoke } from "./test-utils";
-import type { MemoryProposal, MemoryRevisionRow } from "@/types/relay";
+import type { MemoryProposal, MemoryRevisionRow, MemorySeenHost } from "@/types/relay";
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -23,14 +23,37 @@ function revision(over: Partial<MemoryRevisionRow> = {}): MemoryRevisionRow {
   };
 }
 
-it("hosts_are_read_from_added_lines", () => {
-  expect(hostsInDiff(revision().diff)).toEqual(["docs.example.org", "user", "evil.example.net"]);
+function seenHost(host: string, over: Partial<MemorySeenHost> = {}): MemorySeenHost {
+  return { host, file: "facts/tools.md", first_revision: "r1", times_seen: 1, ...over };
+}
+
+it("hosts_come_from_the_seen_hosts_command", async () => {
+  routeInvoke(invoke, {
+    memory_review_list: () => ({ revisions: [], proposals: [] }),
+    memory_seen_hosts: () => [seenHost("docs.example.org"), seenHost("evil.example.net", { file: null })],
+  });
+  renderWithClient(<ReviewPart bot={fakeBot()} />);
+  expect(await screen.findByRole("button", { name: "Clear host docs.example.org" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Clear host evil.example.net" })).toBeInTheDocument();
+  expect(screen.getByText("in facts/tools.md")).toBeInTheDocument();
+  expect(invoke).toHaveBeenCalledWith("memory_seen_hosts", { bot: "bot1" });
+});
+
+it("seen_hosts_failure_shows_reason", async () => {
+  routeInvoke(invoke, {
+    memory_review_list: () => ({ revisions: [], proposals: [] }),
+    memory_seen_hosts: () => { throw refused("no Kronbot `bot1`"); },
+  });
+  renderWithClient(<ReviewPart bot={fakeBot()} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the first-seen hosts: no Kronbot `bot1`");
+  expect(screen.queryByText("First-seen hosts")).not.toBeInTheDocument();
 });
 
 it("approve_calls_ipc_and_shows_backend_state", async () => {
   let open = [proposal()];
   routeInvoke(invoke, {
     memory_review_list: () => ({ revisions: [], proposals: open }),
+    memory_seen_hosts: () => [],
     memory_approve_proposal: () => { open = []; return proposal({ state: "approved" }); },
   });
   renderWithClient(<ReviewPart bot={fakeBot()} />);
@@ -45,6 +68,7 @@ it("approve_calls_ipc_and_shows_backend_state", async () => {
 it("approve_failure_shows_reason_and_restores", async () => {
   routeInvoke(invoke, {
     memory_review_list: () => ({ revisions: [], proposals: [proposal()] }),
+    memory_seen_hosts: () => [],
     memory_approve_proposal: () => { throw refused("the bot is busy: a run holds its lock"); },
   });
   renderWithClient(<ReviewPart bot={fakeBot()} />);
@@ -58,6 +82,7 @@ it("stale_proposal_shows_superseded_with_current_text", async () => {
   let open = [proposal()];
   routeInvoke(invoke, {
     memory_review_list: () => ({ revisions: [], proposals: open }),
+    memory_seen_hosts: () => [],
     memory_approve_proposal: () => { open = []; throw { kind: "validation", field: "superseded", message: "proposal p1 is superseded: a file changed since it was held; nothing was written" }; },
     memory_get_entity: () => ({ path: "skills/deploy.md", text: "# Deploy\nThe owner's newer text", entity: null }),
   });
@@ -76,6 +101,7 @@ it("reject_calls_ipc_and_shows_backend_state", async () => {
   let open = [proposal()];
   routeInvoke(invoke, {
     memory_review_list: () => ({ revisions: [], proposals: open }),
+    memory_seen_hosts: () => [],
     memory_reject_proposal: () => { open = []; return proposal({ state: "rejected" }); },
   });
   renderWithClient(<ReviewPart bot={fakeBot()} />);
@@ -88,6 +114,7 @@ it("reject_calls_ipc_and_shows_backend_state", async () => {
 it("reject_failure_shows_reason_and_restores", async () => {
   routeInvoke(invoke, {
     memory_review_list: () => ({ revisions: [], proposals: [proposal()] }),
+    memory_seen_hosts: () => [],
     memory_reject_proposal: () => { throw refused("no proposal `p1`"); },
   });
   renderWithClient(<ReviewPart bot={fakeBot()} />);
@@ -100,6 +127,7 @@ it("trust_calls_ipc_and_shows_backend_state", async () => {
   let revisions = [revision()];
   routeInvoke(invoke, {
     memory_review_list: () => ({ revisions, proposals: [] }),
+    memory_seen_hosts: () => [],
     memory_trust_revision: () => { const row = { ...revisions[0], trust_cleared_at: Date.now() }; revisions = []; return row; },
   });
   renderWithClient(<ReviewPart bot={fakeBot()} />);
@@ -114,6 +142,7 @@ it("trust_calls_ipc_and_shows_backend_state", async () => {
 it("trust_failure_shows_reason_and_restores", async () => {
   routeInvoke(invoke, {
     memory_review_list: () => ({ revisions: [revision()], proposals: [] }),
+    memory_seen_hosts: () => [],
     memory_trust_revision: () => { throw refused("no revision `r1`"); },
   });
   renderWithClient(<ReviewPart bot={fakeBot()} />);
@@ -123,9 +152,11 @@ it("trust_failure_shows_reason_and_restores", async () => {
 });
 
 it("clear_host_calls_ipc_and_shows_backend_state", async () => {
+  let hosts = [seenHost("docs.example.org"), seenHost("evil.example.net")];
   routeInvoke(invoke, {
     memory_review_list: () => ({ revisions: [revision()], proposals: [] }),
-    memory_clear_host: () => true,
+    memory_seen_hosts: () => hosts,
+    memory_clear_host: ({ host }) => { hosts = hosts.filter(h => h.host !== host); return true; },
   });
   renderWithClient(<ReviewPart bot={fakeBot()} />);
   fireEvent.click(await screen.findByRole("button", { name: "Clear host docs.example.org" }));
@@ -138,6 +169,7 @@ it("clear_host_calls_ipc_and_shows_backend_state", async () => {
 it("clear_host_failure_shows_reason_and_restores", async () => {
   routeInvoke(invoke, {
     memory_review_list: () => ({ revisions: [revision()], proposals: [] }),
+    memory_seen_hosts: () => [seenHost("docs.example.org")],
     memory_clear_host: () => { throw refused("the bot is busy: a run holds its lock"); },
   });
   renderWithClient(<ReviewPart bot={fakeBot()} />);

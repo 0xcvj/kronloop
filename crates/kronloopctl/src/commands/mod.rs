@@ -70,6 +70,7 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
             MemoryCmd::Note(a) => memory_notes::add(&rt, a, json).await,
             MemoryCmd::Revisions(a) => memory_revisions::run(&rt, a, json).await,
             MemoryCmd::Review(a) => memory_review::run(&rt, a, json).await,
+            MemoryCmd::Hosts(a) => memory_review::hosts(&rt, a, json).await,
             MemoryCmd::Proposals(a) => memory_proposals::run(&rt, a, json).await,
             MemoryCmd::Owner { cmd } => memory_owner::run(&rt, cmd, json).await,
             MemoryCmd::Upgrade(a) => memory_upgrade::upgrade(&rt, a, json).await,

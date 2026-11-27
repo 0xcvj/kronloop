@@ -442,6 +442,49 @@ fn proposals_approve_stale_reports_superseded() {
 }
 
 #[test]
+fn hosts_lists_first_seen_until_cleared() {
+    let td = tempfile::tempdir().unwrap();
+    let bot = layout2_bot(&td);
+    // A hand edit outside Kronloop (trust `exposed`) writes a new host into
+    // a project's state (not an instruction section, so nothing is held).
+    let path = mem_path(&td, &bot, "projects/move.md");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "---\nkind: project\ntitle: Move\nsummary: Where the office moves\n---\n## State\nSee https://Evil.Example.net/x\n\n## Next\n\n## Constraints\n\n## Open questions\n",
+    )
+    .unwrap();
+    let b = bot.clone();
+    core(&td, async move |repo, dirs| {
+        let k = repo.get_kronbot(&b).await.unwrap();
+        repo.commit_hand_edits(dirs, &k).await.unwrap();
+    });
+    let hosts = ok(&td, &["memory", "hosts", "--bot", "bot"]);
+    let list = hosts.as_array().unwrap();
+    assert_eq!(list.len(), 1, "{hosts}");
+    assert_eq!(list[0]["host"], "evil.example.net");
+    assert_eq!(list[0]["file"], "projects/move.md");
+
+    ok(
+        &td,
+        &[
+            "memory",
+            "review",
+            "--bot",
+            "bot",
+            "--clear-host",
+            "evil.example.net",
+        ],
+    );
+    let hosts = ok(&td, &["memory", "hosts", "--bot", "bot"]);
+    assert_eq!(hosts.as_array().unwrap().len(), 0, "{hosts}");
+
+    // Failure path: an unknown bot.
+    let err = refused(&td, &["memory", "hosts", "--bot", "no-such-bot"]);
+    assert!(!err.is_empty());
+}
+
+#[test]
 fn review_trust_clears_label() {
     let td = tempfile::tempdir().unwrap();
     let bot = layout2_bot(&td);

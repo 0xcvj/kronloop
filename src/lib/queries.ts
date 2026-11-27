@@ -178,6 +178,7 @@ export const memoryKeys = {
   revisions: (bot: string, overrides: boolean) => ["memory", "revisions", bot, overrides] as const,
   notes: (bot: string, state: NoteState | null) => ["memory", "notes", bot, state] as const,
   review: (bot: string) => ["memory", "review", bot] as const,
+  seenHosts: (bot: string) => ["memory", "seen-hosts", bot] as const,
   proposals: (bot: string | null) => ["memory", "proposals", bot] as const,
   health: (bot: string | null) => ["memory", "health", bot] as const,
   collisions: (job: string) => ["memory", "collisions", job] as const,
@@ -210,6 +211,9 @@ export function useMemoryNotes(bot: string | undefined, state: NoteState | null 
 }
 export function useMemoryReview(bot: string | undefined) {
   return useQuery({ queryKey: memoryKeys.review(bot ?? ""), queryFn: () => ipc.memoryReviewList(bot!), enabled: !!bot });
+}
+export function useMemorySeenHosts(bot: string | undefined) {
+  return useQuery({ queryKey: memoryKeys.seenHosts(bot ?? ""), queryFn: () => ipc.memorySeenHosts(bot!), enabled: !!bot });
 }
 export function useMemoryProposals(bot: string | null = null) {
   return useQuery({ queryKey: memoryKeys.proposals(bot), queryFn: () => ipc.memoryListProposals(bot) });
