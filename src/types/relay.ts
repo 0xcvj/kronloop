@@ -29,6 +29,8 @@ export interface Job {
   dangerously_skip_permissions: boolean;
   post_run_hook: string | null;
   secret_keys: string[];
+  /** "Full access, ask first" (Claude Code only). */
+  ask_first: boolean;
   deleted_at: number | null;
   created_at: number;
   updated_at: number;
@@ -48,6 +50,8 @@ export interface NewJob {
   dangerously_skip_permissions: boolean;
   post_run_hook: string | null;
   secret_keys: string[];
+  /** Null = the backend default: on for a Kronbot job on Claude Code. */
+  ask_first?: boolean | null;
 }
 
 export interface JobPatch {
@@ -68,6 +72,7 @@ export interface JobPatch {
   dangerously_skip_permissions?: boolean;
   post_run_hook?: string | null;
   secret_keys?: string[];
+  ask_first?: boolean;
 }
 
 export type Trigger = "scheduled" | "manual" | "consolidation" | "test" | "intention" | "chat" | "task";
@@ -354,3 +359,37 @@ export interface BotMemoryHealth {
   sleep_schedule_missing: boolean;
 }
 export interface JobCollision { other_job: string; at: number; overlap_sec: number }
+
+// ---- "Ask me first". Shapes as `kronloop-core::ask::store` serializes them; times are epoch ms.
+export type AskState = "pending" | "allowed" | "denied" | "timed_out" | "cancelled";
+export interface AskRequest {
+  id: string;
+  run_id: string;
+  kronbot_id: string | null;
+  chat_turn_id: string | null;
+  runtime: string;
+  tool: string;
+  /** What the card shows (secrets already masked). */
+  input: string;
+  input_hash: string;
+  /** `delete_folders`, `push_git`, `send_messages`, `spend_money`, `run_as_admin`, `install_software` or `custom:<id>`. */
+  rule_key: string;
+  cwd: string | null;
+  state: AskState;
+  created_at: number;
+  deadline_at: number | null;
+  decided_at: number | null;
+  decided_by: string | null;
+}
+export interface StoredRule {
+  key: string;
+  enabled: boolean;
+  /** Own patterns only. */
+  pattern: string | null;
+}
+export type AskDecision = "allow" | "deny";
+export interface AskDecideResult {
+  outcome: "decided" | "already_decided" | "not_found";
+  request: AskRequest | null;
+}
+export interface AskRunAgainResult { run_started: boolean }

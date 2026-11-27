@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import Editor, { JobBackendFields } from "./Editor";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { fakeBot, routeInvoke } from "@/components/memory/test-utils";
@@ -9,6 +9,7 @@ import type { Job } from "@/types/relay";
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+beforeEach(() => { sessionStorage.clear(); });
 
 function renderFields() {
   render(
@@ -74,4 +75,81 @@ it("editor_shows_collision_warning_from_backend", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_job", expect.objectContaining({ id: "j1" })));
   expect(await screen.findByText("Saved")).toBeInTheDocument();
+});
+
+function renderNew(path: string, notifier: "none" | "desktop" = "desktop") {
+  routeInvoke(invoke, {
+    list_kronbots: () => [fakeBot()],
+    list_jobs: () => [],
+    list_secret_names: () => [],
+    memory_get_notifier: () => ({ notifier }),
+  });
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <MemoryRouter initialEntries={[path]}><Routes><Route path="/editor/:id" element={<Editor />} /></Routes></MemoryRouter>
+  </QueryClientProvider>);
+}
+const permissions = () => screen.getByRole("radiogroup", { name: "Permissions" });
+const choice = (name: string) => within(permissions()).getByRole("radio", { name });
+
+it("editor_permissions_new_kronbot_job_defaults_to_ask_first", async () => {
+  renderNew("/editor/new?kronbot=bot1");
+  await waitFor(() => expect(choice("Full access, ask first")).toHaveAttribute("aria-checked", "true"));
+  expect(choice("Tool list")).toHaveAttribute("aria-checked", "false");
+  expect(choice("Skip all checks")).toHaveAttribute("aria-checked", "false");
+  // The tools field shows only for "Tool list".
+  expect(screen.queryByLabelText("Tools (comma separated)")).not.toBeInTheDocument();
+  fireEvent.click(choice("Tool list"));
+  expect(screen.getByLabelText("Tools (comma separated)")).toBeInTheDocument();
+  fireEvent.click(choice("Skip all checks"));
+  expect(screen.queryByLabelText("Tools (comma separated)")).not.toBeInTheDocument();
+});
+
+it("editor_permissions_plain_new_job_defaults_to_tool_list", async () => {
+  renderNew("/editor/new");
+  await waitFor(() => expect(choice("Tool list")).toHaveAttribute("aria-checked", "true"));
+  expect(screen.getByLabelText("Tools (comma separated)")).toBeInTheDocument();
+});
+
+it("editor_permissions_non_claude_runtime_disables_ask_first", async () => {
+  renderNew("/editor/new?kronbot=bot1");
+  await waitFor(() => expect(choice("Full access, ask first")).toHaveAttribute("aria-checked", "true"));
+  fireEvent.click(screen.getByRole("radio", { name: "Codex" }));
+  expect(choice("Full access, ask first")).toBeDisabled();
+  expect(choice("Full access, ask first")).toHaveAttribute("aria-checked", "false");
+  expect(screen.getByText("Needs Claude Code")).toBeInTheDocument();
+});
+
+it("editor_permissions_notifier_none_hint_links_to_alerts", async () => {
+  renderNew("/editor/new?kronbot=bot1", "none");
+  const hint = await screen.findByRole("note", { name: "No alerts" });
+  expect(hint).toHaveTextContent("You won't be told when a job asks — turn on desktop alerts");
+  expect(within(hint).getByRole("link", { name: "Owner → Alerts" })).toHaveAttribute("href", "/owner");
+  fireEvent.click(choice("Tool list"));
+  expect(screen.queryByRole("note", { name: "No alerts" })).not.toBeInTheDocument();
+});
+
+it("editor_permissions_no_hint_with_desktop_alerts", async () => {
+  renderNew("/editor/new?kronbot=bot1", "desktop");
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("memory_get_notifier"));
+  await waitFor(() => expect(choice("Full access, ask first")).toHaveAttribute("aria-checked", "true"));
+  expect(screen.queryByRole("note", { name: "No alerts" })).not.toBeInTheDocument();
+});
+
+it("editor_permissions_skip_all_checks_saves_dangerously_skip_permissions", async () => {
+  const job = {
+    id: "j1", name: "Morning scan", cron: "0 9 * * *", prompt_path: "", enabled: true, model: null, cwd: null, allowed_tools: null, mcp: null, env: null,
+    timeout_sec: 3600, dangerously_skip_permissions: false, post_run_hook: null, secret_keys: [], deleted_at: null, created_at: 0, updated_at: 0,
+    runtime: null, kronbot_id: "bot1", kind: "user", memory_access: "write", env_mode: "inherit", ask_first: true,
+  };
+  routeInvoke(invoke, {
+    get_job: () => job, get_prompt: () => "Scan", list_kronbots: () => [fakeBot()], list_jobs: () => [job], list_secret_names: () => [],
+    memory_get_notifier: () => ({ notifier: "desktop" }), memory_job_collisions: () => [], update_job: () => job,
+  });
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <MemoryRouter initialEntries={["/editor/j1"]}><Routes><Route path="/editor/:id" element={<Editor />} /></Routes></MemoryRouter>
+  </QueryClientProvider>);
+  await waitFor(() => expect(choice("Full access, ask first")).toHaveAttribute("aria-checked", "true"));
+  fireEvent.click(choice("Skip all checks"));
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_job", { id: "j1", patch: expect.objectContaining({ dangerously_skip_permissions: true, ask_first: false }) }));
 });

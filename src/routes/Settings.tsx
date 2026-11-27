@@ -6,6 +6,7 @@ import { Loader2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { SecretsPanel } from "@/components/SecretsPanel";
+import { AskFirstSettings } from "@/components/AskFirstSettings";
 import { useClaudeBinary } from "@/lib/queries";
 import { ipc } from "@/lib/ipc";
 
@@ -54,6 +55,7 @@ export default function Settings() {
           <p className="text-destructive text-sm">Claude not detected on PATH.</p>
         )}
       </section>
+      <AskFirstSettings />
       <section className="space-y-2">
         <h2 className="font-semibold">Scheduler</h2>
         <Button onClick={onRepair} disabled={repairing}>
