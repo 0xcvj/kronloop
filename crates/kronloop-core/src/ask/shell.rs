@@ -355,16 +355,22 @@ fn split_with(s: &[char], heredocs_on: bool) -> Vec<Vec<String>> {
                 // Never closed: read the rest as unquoted text.
                 None => i += 2,
             },
-            '$' if next == Some('[') => {
-                // `$[ … ]` arithmetic: only its substitutions run.
-                let end = bracket_end(s, i + 2);
-                sp.subs.extend(body_substitutions(&s[..end], i + 2));
-                let after = (end + 1).min(s.len());
-                for &ch in &s[i..after] {
-                    sp.push(ch);
+            '$' if next == Some('[') => match bracket_end(s, i + 2) {
+                // `$[ … ]` arithmetic. Its body is still read as commands
+                // (like `((`), so nothing in it can hide a separator.
+                Some(end) => {
+                    sp.subs.extend(split_with(&s[i + 2..end], false));
+                    for &ch in &s[i..=end] {
+                        sp.push(ch);
+                    }
+                    i = end + 1;
                 }
-                i = after;
-            }
+                // Never closed: ordinary text, the rest is read normally.
+                None => {
+                    sp.push('$');
+                    i += 1;
+                }
+            },
             '$' if next == Some('(') => i = sp.substitution(s, i),
             '`' => i = sp.substitution(s, i),
             ch => {
@@ -377,19 +383,44 @@ fn split_with(s: &[char], heredocs_on: bool) -> Vec<Vec<String>> {
     sp.out
 }
 
-/// Index of the `]` closing a `$[` whose body starts at `from` (or the end
-/// of input).
-fn bracket_end(s: &[char], from: usize) -> usize {
+/// Index of the `]` closing a `$[` whose body starts at `from`, stepping
+/// over quotes, backslash escapes, `$(…)` and backticks. `None` when it is
+/// never closed (or something inside it is not).
+fn bracket_end(s: &[char], from: usize) -> Option<usize> {
     let mut depth = 0usize;
-    for (j, &c) in s.iter().enumerate().skip(from) {
-        match c {
-            '[' => depth += 1,
-            ']' if depth == 0 => return j,
-            ']' => depth -= 1,
-            _ => {}
+    let mut j = from;
+    while j < s.len() {
+        match s[j] {
+            '\\' => j += 2,
+            '\'' => j += s[j + 1..].iter().position(|&c| c == '\'')? + 2,
+            '"' => j = double_quote_end(s, j)? + 1,
+            '$' if s.get(j + 1) == Some(&'(') => {
+                let end = matching_paren(s, j + 2, s.get(j + 2) == Some(&'('));
+                if end >= s.len() {
+                    return None;
+                }
+                j = end + 1;
+            }
+            '`' => {
+                let end = backtick_end(s, j + 1);
+                if end >= s.len() {
+                    return None;
+                }
+                j = end + 1;
+            }
+            '[' => {
+                depth += 1;
+                j += 1;
+            }
+            ']' if depth == 0 => return Some(j),
+            ']' => {
+                depth -= 1;
+                j += 1;
+            }
+            _ => j += 1,
         }
     }
-    s.len()
+    None
 }
 
 #[derive(Default)]
@@ -912,6 +943,17 @@ mod tests {
         assert!(got.contains(&vec!["git", "push"]), "{got:?}");
         let got = cmds("echo $[1<<3]\ngit push");
         assert!(got.contains(&vec!["git", "push"]), "{got:?}");
+        // `$[ … ]` cannot hide a separator.
+        for (cmd, want) in [
+            (r#"echo $[ "]" ]; rm -rf x"#, vec!["rm", "-rf", "x"]),
+            ("echo $[1+2]; git push", vec!["git", "push"]),
+            ("echo $[1\nrm -rf x", vec!["rm", "-rf", "x"]),
+            ("echo $[1; rm -rf x]", vec!["rm", "-rf", "x"]),
+            ("echo $[ $(echo ]) ] && git push", vec!["git", "push"]),
+        ] {
+            let got = cmds(cmd);
+            assert!(got.contains(&want), "{cmd}: {got:?}");
+        }
         let got = cmds("x=$(echo $((1<<2))\nrm -rf y)");
         assert!(got.contains(&vec!["rm", "-rf", "y"]), "{got:?}");
     }
