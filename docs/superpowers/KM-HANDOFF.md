@@ -225,6 +225,8 @@ Not checked: whether an owner-rank fact line can exist without an id. The owner-
 
 ## Known confusions (what misled me or an agent this session, and the truth)
 
+- **2026-11-27, walk-through:** the coordinator thought `priming_recall` was never written, because a search for `test_scores` found no insert. The score table is `memory_test_runs`; `layer1.rs` writes `priming_recall` there (around line 280). Search for the column name, not a guessed table name.
+
 - **Which checkout:** the work is in `~/dev/relay-kronbot` (branch `feat/kronbot-memory`). `~/dev/relay` is a different worktree on the old `fix/export-prefix-keyring-bug` branch; do not build there.
 - **"Back to Codex for M1/M2"** in older notes is out of date. Opus (`opus-implementer`, medium effort) is the implementer; Codex only when Jace names it.
 - **The plan's lane rule 4 says "Do not commit".** It is overridden in every brief: agents commit early on their lane branch, the coordinator merges.
@@ -386,6 +388,16 @@ Item 2 of the list above. Done by reading code: every test the plan names for Ta
 **Other gate lines:** `rg -n "\.local/share/kronloop" crates/*/tests src-tauri` is empty (checked 2026-11-27). "The gate commands, all green": the full suite was green on `9e2c27b` but was not rerun after the heatmap merge `7458108`.
 
 **Result:** the M2 gate's test lists are covered except for the six partials (C4/C5 length, C27 owner message, C33 nightly storage, C43 caps, C84 mechanical nights, held-sleep apply success on CLI and desktop). None blocks Jace's hand checks. Small fix lanes could close C27, C33, C84 and the apply success test (quick tests only). C4/C5 at full length need Jace's go for longer tests.
+
+**Gaps closed the same morning (Jace: "close the gaps you can, list the ones you can't"), merged locally, not pushed:**
+- `ee6f94a` (lane `km/gap-apply`, `~/dev/relay-km-c`): `sleep_apply_held_goes_live_with_revisions` (CLI) and `sleep_apply_held_success_goes_live` (desktop). Tests only, no bug.
+- `7654323` (lane `km/gap-core`, `~/dev/relay-km-a`):
+  - **C27, code change:** a test revert now writes a plain line into the sleep row's `error` (`revert_words` in `crates/kronloop-run/src/consolidate.rs`), naming the failed questions by their text, for example `Undone because your question failed after the sleep: "Where does the office move?"`. `sleep show` and the Sleep part show it. Checked by `bad_sleep_reverted_by_test_files_equal_before_copies`.
+  - **C33:** `sleep_stores_priming_recall_every_night`. Test only: the recall was already stored (see "Known confusions").
+  - **C84:** `legacy_block_survives_mechanical_only_nights`. Test only, no bug.
+  - **C43:** `fix_pass_and_answer_each_hit_their_cap`, `judge_hits_its_cap` (scaled clock, about 1 s each). Test only.
+- **Rerun by the coordinator on the lane tips:** `cargo fmt --all -- --check` clean; `kronloopctl --test memory_sleep_cli` 18 passed; `kronloop --lib commands::memory` 25 passed; `kronloop-run --test sleep` 30 passed; the three frozen tests pass. The lanes reported clippy clean and `check-no-unknown-context.sh` OK. The full suite was NOT run.
+- **Still open, needs Jace:** (1) C4/C5 at full length (180 days, longer tests); (2) a full-suite run on the new tip; (3) **decision, new call 46:** when the fix pass times out, its scratch is checked anyway, so whatever the cut fix pass wrote that passes the per-file checks goes live. The spec says nothing on this; is a cut fix pass "half-live"? Not changed. (4) The CLI sleep *listing* may not print `error`; `sleep show` does.
 
 ### History: where Task 21 started (added 2026-11-24, first session; Task 21 is built)
 
