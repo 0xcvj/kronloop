@@ -146,6 +146,18 @@ pub fn month_of_time(t: &DateTime<Utc>) -> String {
     date_of(t).format("%Y-%m").to_string()
 }
 
+/// A local wall-time stamp for a folder name, `YYYYMMDD-HHMMSS`.
+pub fn folder_stamp(t: &DateTime<Utc>) -> String {
+    in_zone!(folder_stamp_in(t))
+}
+
+pub fn folder_stamp_in<Tz: TimeZone>(tz: &Tz, t: &DateTime<Utc>) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    t.with_timezone(tz).format("%Y%m%d-%H%M%S").to_string()
+}
+
 /// An instant in local time for people to read, RFC 3339 with the local
 /// offset and whole seconds (`2026-11-27T00:13:02+01:00`).
 pub fn rfc3339_local(ms: i64) -> Option<String> {
