@@ -49,6 +49,9 @@ impl AuditSink for SqliteAuditSink {
         let detail_str = event.detail.as_ref().map(|v| v.to_string());
         let (job_id, run_id) = match &event.context {
             AuditContext::JobRun { job_id, run_id } => (Some(job_id.clone()), Some(run_id.clone())),
+            AuditContext::SystemRun { run_id, .. } if !run_id.is_empty() => {
+                (None, Some(run_id.clone()))
+            }
             _ => (None, None),
         };
         let context_kind = event.context.kind_str().to_string();
@@ -118,5 +121,26 @@ mod tests {
         assert_eq!(row.0, "get");
         assert_eq!(row.1, "FOO");
         assert_eq!(row.2, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sqlite_sink_writes_system_run_id() {
+        let repo = crate::db::Repo::open_in_memory().await.unwrap();
+        let sink = SqliteAuditSink::new(repo.pool.clone());
+        let mut event = sample_event();
+        event.context = AuditContext::SystemRun {
+            run_id: "sleep-run-1".into(),
+            kronbot_id: Some("bot1".into()),
+            trigger: "sleep".into(),
+        };
+        sink.record(event).unwrap();
+        let row: (String, Option<String>, Option<String>) =
+            sqlx::query_as("SELECT context_kind, job_id, run_id FROM audit_log LIMIT 1")
+                .fetch_one(&repo.pool)
+                .await
+                .unwrap();
+        assert_eq!(row.0, "system_run");
+        assert_eq!(row.1, None);
+        assert_eq!(row.2.as_deref(), Some("sleep-run-1"));
     }
 }
