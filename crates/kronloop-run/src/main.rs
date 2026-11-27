@@ -522,6 +522,13 @@ async fn run(selector: &JobSelector) -> Result<i32> {
         };
         inject_secrets(&mut env, &invocation.secret_keys, &backend, &ctx);
     }
+    // Every injected secret value is masked in the run log (taken here, before
+    // layout 2 replaces the invocation).
+    let secret_masks: Vec<String> = invocation
+        .secret_keys
+        .iter()
+        .filter_map(|key| env.get(key).cloned())
+        .collect();
 
     // Layout 2: steps 1-5 (pins, recovery, manifest, block, invocation).
     let mut prepared = None;
@@ -556,7 +563,7 @@ async fn run(selector: &JobSelector) -> Result<i32> {
         .map(|bot| kronloop_core::kronbot::memory::snapshot(&dirs, &bot.id))
         .transpose()?;
 
-    let outcome = spawn::spawn_and_stream(spawn::SpawnSpec {
+    let spec = spawn::SpawnSpec {
         program,
         args: invocation.args,
         cwd: invocation.cwd.as_ref().map(PathBuf::from),
@@ -589,8 +596,8 @@ async fn run(selector: &JobSelector) -> Result<i32> {
                 }
             }) as Box<dyn FnOnce(i32) + Send>
         }),
-    })
-    .await;
+    };
+    let outcome = spawn::spawn_and_stream_masked(spec, secret_masks).await;
     // spawn_and_stream stops the group even on a stream/wait failure. Forget
     // its identity while still holding the bot lock, including error returns.
     if let Some(lock) = bot_lock.as_ref() {

@@ -30,9 +30,20 @@ pub struct SpawnOutcome {
 }
 
 pub async fn spawn_and_stream(spec: SpawnSpec) -> anyhow::Result<SpawnOutcome> {
+    spawn_and_stream_masked(spec, Vec::new()).await
+}
+
+/// [`spawn_and_stream`], with `masks` (the secret values injected into the
+/// child's env) written to the log as `***`.
+pub async fn spawn_and_stream_masked(
+    spec: SpawnSpec,
+    masks: Vec<String>,
+) -> anyhow::Result<SpawnOutcome> {
     let start = std::time::Instant::now();
     // Open the log and register signal listeners before creating the child.
-    let mut writer = TimestampingWriter::open(&spec.log_path).await?;
+    let mut writer = TimestampingWriter::open(&spec.log_path)
+        .await?
+        .with_masks(masks);
     #[cfg(unix)]
     if spec.manage_process_group {
         install_shutdown_handlers()?;
@@ -270,6 +281,23 @@ mod tests {
             assert!(log.contains(&format!("stdout-{i}\n")));
             assert!(log.contains(&format!("stderr-{i}\n")));
         }
+    }
+
+    #[tokio::test]
+    async fn injected_secret_printed_by_child_is_masked_in_log() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut spec = shell_spec(&tmp, "echo \"out $API_TOKEN\"; echo \"err $API_TOKEN\" >&2");
+        spec.timeout = Duration::from_secs(5);
+        spec.env
+            .insert("API_TOKEN".into(), "sk-live-0123456789abcdef".into());
+        let outcome = spawn_and_stream_masked(spec, vec!["sk-live-0123456789abcdef".into()])
+            .await
+            .unwrap();
+        assert_eq!(outcome.exit_code, 0);
+        let log = std::fs::read_to_string(tmp.path().join("run.log")).unwrap();
+        assert!(!log.contains("sk-live-0123456789abcdef"), "{log}");
+        assert!(log.contains("OUT out ***\n"), "{log}");
+        assert!(log.contains("ERR err ***\n"), "{log}");
     }
 
     #[tokio::test]
