@@ -127,6 +127,7 @@ pub fn run() {
             commands::memory::memory_upgrade,
             commands::memory::memory_downgrade,
             commands::memory::memory_dismiss_legacy,
+            commands::memory::memory_set_trust_policy,
             commands::memory::memory_quarantine,
             commands::memory::memory_release,
             commands::memory::memory_restore_at,
