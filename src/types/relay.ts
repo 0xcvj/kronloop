@@ -336,6 +336,8 @@ export interface RestoreReport {
 /** `memory_restore_at`: `undo_at` (RFC 3339) restores what was there before. */
 export interface MemoryRestoreResult { at: string; undo_at: string | null; report: RestoreReport }
 
+/** `standard`: skill and playbook edits go live (held when the instruction check fires or the run read web content). `strict`: they wait for review. */
+export type TrustPolicyName = "standard" | "strict";
 export interface BotMemoryHealth {
   bot_id: string;
   slug: string;
@@ -346,6 +348,8 @@ export interface BotMemoryHealth {
   review_items: number;
   quarantined: boolean;
   legacy_block: boolean;
+  /** "Edits by this bot" (`kronbots.memory_trust_policy`). */
+  trust_policy: TrustPolicyName;
   /** A layout 2 bot with no sleep job (or no due-check): it never sleeps on its own. */
   sleep_schedule_missing: boolean;
 }

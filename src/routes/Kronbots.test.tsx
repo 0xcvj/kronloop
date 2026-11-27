@@ -66,7 +66,7 @@ it("managing secrets does not submit the Kronbot form", async () => {
 it("card_shows_memory_health_dot_from_memory_health", async () => {
   api.listKronbots.mockResolvedValue([{ id: "b1", name: "Scout", role: "Research", avatar_color: "#CC3300" }, { id: "b2", name: "Writer", role: "Posts", avatar_color: "#2E4A6E" }]);
   api.listJobs.mockResolvedValue([]); api.listRuns.mockResolvedValue([]);
-  api.memoryHealth.mockResolvedValue([{ bot_id: "b1", slug: "scout", level: "error", lines: ["3 sleep failures in a row"], pending_notes: 0, over_limit_files: 0, review_items: 0, quarantined: false, legacy_block: false, sleep_schedule_missing: false }]);
+  api.memoryHealth.mockResolvedValue([{ bot_id: "b1", slug: "scout", level: "error", lines: ["3 sleep failures in a row"], pending_notes: 0, over_limit_files: 0, review_items: 0, quarantined: false, legacy_block: false, trust_policy: "standard", sleep_schedule_missing: false }]);
   api.memoryHealth.mockClear();
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<QueryClientProvider client={qc}><MemoryRouter><Kronbots /></MemoryRouter></QueryClientProvider>);

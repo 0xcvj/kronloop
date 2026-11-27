@@ -23,7 +23,7 @@ function sleep(over: Partial<SleepRow> = {}, figures: Partial<SleepRow["figures"
   };
 }
 function health(over: Partial<BotMemoryHealth> = {}): BotMemoryHealth[] {
-  return [{ bot_id: "bot1", slug: "scout", level: "ok", lines: [], pending_notes: 0, over_limit_files: 0, review_items: 0, quarantined: false, legacy_block: false, sleep_schedule_missing: false, ...over }];
+  return [{ bot_id: "bot1", slug: "scout", level: "ok", lines: [], pending_notes: 0, over_limit_files: 0, review_items: 0, quarantined: false, legacy_block: false, trust_policy: "standard", sleep_schedule_missing: false, ...over }];
 }
 function sleepJob(cron: string): Partial<Job> {
   return { id: "j-sleep", name: "scout-sleep", kronbot_id: "bot1", kind: "consolidation", cron, enabled: true };
