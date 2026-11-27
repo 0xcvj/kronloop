@@ -260,8 +260,6 @@ pub async fn before_spawn(
     }))
 }
 
-/// Step 4: build the block, point its rules at the real notes file, create
-/// `run/<id>/notes.md`, write `context.md` (0600) and record the ledger.
 /// The bot's trust policy, or `Strict` when its settings cannot be read:
 /// an error never loosens the gate (the default policy is `Standard`).
 fn policy_or_strict(
@@ -279,6 +277,8 @@ fn policy_or_strict(
     }
 }
 
+/// Step 4: build the block, point its rules at the real notes file, create
+/// `run/<id>/notes.md`, write `context.md` (0600) and record the ledger.
 async fn write_block(
     repo: &Repo,
     dirs: &Dirs,
