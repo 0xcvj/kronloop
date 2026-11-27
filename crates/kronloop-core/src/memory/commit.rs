@@ -2629,6 +2629,11 @@ mod tests {
     #[tokio::test]
     async fn hand_edit_between_runs_is_manual_external_not_owner_rank() {
         let f = Fixture::new().await;
+        // Under the standard policy a hand edit is `exposed`.
+        f.repo
+            .set_trust_policy(&f.bot.id, crate::memory::trust::TrustPolicy::Standard)
+            .await
+            .unwrap();
         seed(
             &f,
             &[(
@@ -3150,6 +3155,11 @@ mod tests {
     #[tokio::test]
     async fn hand_edit_of_owner_ranked_entry_is_flagged_override() {
         let f = Fixture::new().await;
+        // Under the standard policy a hand edit is `exposed`.
+        f.repo
+            .set_trust_policy(&f.bot.id, crate::memory::trust::TrustPolicy::Standard)
+            .await
+            .unwrap();
         let r = start(&f).await;
         w(
             &f,

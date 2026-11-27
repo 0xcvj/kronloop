@@ -543,6 +543,10 @@ fn review_trust_clears_label() {
     let b = bot.clone();
     core(&td, async move |repo, dirs| {
         let k = repo.get_kronbot(&b).await.unwrap();
+        // Standard policy: `exposed`. Under strict the skill edit is held.
+        repo.set_trust_policy(&k.id, kronloop_core::memory::trust::TrustPolicy::Standard)
+            .await
+            .unwrap();
         repo.commit_hand_edits(dirs, &k).await.unwrap();
     });
     let review = ok(&td, &["memory", "review", "--bot", "bot"]);

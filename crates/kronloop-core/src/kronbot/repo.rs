@@ -42,7 +42,8 @@ impl Repo {
             let result = sqlx::query(
                 "INSERT INTO kronbots (id,name,slug,role,instructions,working_style,avatar_color,
                  default_model,default_tools,default_secret_keys,default_cwd,memory_enabled,
-                 memory_char_limit,created_at,updated_at,default_runtime) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                 memory_char_limit,created_at,updated_at,default_runtime,memory_trust_policy)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             )
             .bind(&id)
             .bind(&new.name)
@@ -63,7 +64,13 @@ impl Repo {
             .bind(limit)
             .bind(now)
             .bind(now)
-            .bind(new.default_runtime.as_ref().map(|v| serde_json::to_string(v).unwrap()))
+            .bind(
+                new.default_runtime
+                    .as_ref()
+                    .map(|v| serde_json::to_string(v).unwrap()),
+            )
+            // Set here, not by the column's old `DEFAULT 'standard'` (VULN-003).
+            .bind(crate::memory::trust::TrustPolicy::default().as_str())
             .execute(&self.pool)
             .await;
             match result {
@@ -684,6 +691,41 @@ mod tests {
         assert!(std::fs::read_to_string(d.kronbot_agent_path(&b.id))
             .unwrap()
             .contains("New instructions"));
+    }
+    #[tokio::test]
+    async fn new_kronbot_gets_strict_trust_policy() {
+        use crate::memory::trust::TrustPolicy;
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = dirs(tmp.path());
+        // The second create takes the slug retry path.
+        let a = r.create_kronbot(&d, new("Writer")).await.unwrap();
+        let b = r.create_kronbot(&d, new("Writer")).await.unwrap();
+        for id in [&a.id, &b.id] {
+            let stored: String =
+                sqlx::query_scalar("SELECT memory_trust_policy FROM kronbots WHERE id = ?1")
+                    .bind(id)
+                    .fetch_one(&r.pool)
+                    .await
+                    .unwrap();
+            assert_eq!(stored, "strict");
+            assert_eq!(
+                r.memory_settings(id).await.unwrap().trust_policy,
+                TrustPolicy::Strict
+            );
+        }
+        // An explicit standard sticks.
+        r.set_trust_policy(&a.id, TrustPolicy::Standard)
+            .await
+            .unwrap();
+        assert_eq!(
+            r.memory_settings(&a.id).await.unwrap().trust_policy,
+            TrustPolicy::Standard
+        );
+        assert_eq!(
+            r.memory_settings(&b.id).await.unwrap().trust_policy,
+            TrustPolicy::Strict
+        );
     }
     #[tokio::test]
     async fn slug_is_unique_and_never_empty() {

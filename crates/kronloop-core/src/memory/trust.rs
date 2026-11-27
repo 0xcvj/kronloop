@@ -30,11 +30,13 @@ pub struct RunCapabilities {
     pub served_external: bool,
 }
 
-/// Per-bot switch (`kronbots.memory_trust_policy`, D19).
+/// Per-bot switch (`kronbots.memory_trust_policy`, D19). `Strict` is the
+/// default since migration 0013 (VULN-003); an owner can still set a bot to
+/// `Standard`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TrustPolicy {
-    #[default]
     Standard,
+    #[default]
     Strict,
 }
 
@@ -666,7 +668,7 @@ pub(crate) mod tests {
             Trust::Clean
         );
         assert_eq!(TrustPolicy::parse("strict"), Some(TrustPolicy::Strict));
-        assert_eq!(TrustPolicy::default().as_str(), "standard");
+        assert_eq!(TrustPolicy::default().as_str(), "strict");
     }
 
     #[tokio::test]
