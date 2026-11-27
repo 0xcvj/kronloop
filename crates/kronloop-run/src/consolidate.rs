@@ -671,7 +671,7 @@ async fn sleep_steps(
     }
 
     // The model part.
-    let scratch = build_scratch(dirs, bot, c, &work)?;
+    let scratch = build_scratch(dirs, bot, c, &work, up.pin_on)?;
     figures.work_dir = Some(scratch.dir.to_string_lossy().into_owned());
     let sleep_model = settings
         .consolidation_model
@@ -708,7 +708,7 @@ async fn sleep_steps(
         }
         Call::Done { .. } => {}
     }
-    let mut checked = check(up, &scratch)?;
+    let mut checked = check(up, &scratch).await?;
     if checked.0.nothing_out() {
         figures.error = Some("the model left nothing".into());
         return Ok(End::new(SleepState::FailedModel));
@@ -734,7 +734,7 @@ async fn sleep_steps(
         {
             Call::UsageLimit => return Ok(usage_limit(up, figures)),
             Call::NotStarted(why) => up.note(format!("fix pass not started: {why}")),
-            Call::Done { .. } => checked = check(up, &scratch)?,
+            Call::Done { .. } => checked = check(up, &scratch).await?,
         }
     }
     let (checked, live) = checked;
@@ -856,9 +856,10 @@ async fn revert_words(repo: &Repo, reason: &RevertReason) -> String {
     }
 }
 
-fn check(up: &Upkeep<'_>, scratch: &Scratch) -> anyhow::Result<(Checked, LiveState)> {
+async fn check(up: &Upkeep<'_>, scratch: &Scratch) -> anyhow::Result<(Checked, LiveState)> {
+    let known = up.repo.known_hosts(&up.bot.id).await?;
     let live = LiveState::read(up.dirs, up.bot)?;
-    let checked = check_scratch(up.dirs, up.bot, scratch, &live)?;
+    let checked = check_scratch(up.dirs, up.bot, scratch, &live, &known)?;
     Ok((checked, live))
 }
 

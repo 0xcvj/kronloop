@@ -250,7 +250,7 @@ mod tests {
                 .replace("[ ] n-1", "[x] n-1 -> fct-ci-0001")
                 .replace("[ ] n-2", "[drop] n-2"),
         );
-        let checked = check_scratch(&f.dirs, &f.bot, &s, &before).unwrap();
+        let checked = check_scratch(&f.dirs, &f.bot, &s, &before, &Default::default()).unwrap();
         assert_eq!(whole_run_guards(&checked, &before), None);
         assert_eq!(checked.accepted.len(), 2, "{:?}", checked.rejected);
         f.repo
@@ -367,7 +367,7 @@ mod tests {
             &srd(&s, "people/p1.md").replace("number 1", "one"),
         );
         let live = LiveState::read(&f.dirs, &f.bot).unwrap();
-        let checked = check_scratch(&f.dirs, &f.bot, &s, &live).unwrap();
+        let checked = check_scratch(&f.dirs, &f.bot, &s, &live, &Default::default()).unwrap();
         f.repo
             .go_live(&f.dirs, &f.bot, &c_row, &checked)
             .await

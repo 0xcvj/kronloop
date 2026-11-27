@@ -571,7 +571,8 @@ impl Repo {
             None
         } else {
             let scratch = Scratch::load(dirs, &bot.id, consolidation_id)?;
-            let checked = check_scratch(dirs, bot, &scratch, &live)?;
+            let known = self.known_hosts(&bot.id).await?;
+            let checked = check_scratch(dirs, bot, &scratch, &live, &known)?;
             let changed_since = checked
                 .rejected
                 .iter()
@@ -666,7 +667,7 @@ mod tests {
         );
         sdel(&s, "people/p2.md");
         let live = LiveState::read(&f.dirs, &f.bot).unwrap();
-        let checked = check_scratch(&f.dirs, &f.bot, &s, &live).unwrap();
+        let checked = check_scratch(&f.dirs, &f.bot, &s, &live, &Default::default()).unwrap();
         // 1 of 7 active removed: under 25%, so force the hold.
         assert_eq!(whole_run_guards(&checked, &live), None);
         f.repo
@@ -714,7 +715,7 @@ mod tests {
             &srd(&s, "people/p1.md").replace("number 1", "one"),
         );
         let live = LiveState::read(&f.dirs, &f.bot).unwrap();
-        let checked = check_scratch(&f.dirs, &f.bot, &s, &live).unwrap();
+        let checked = check_scratch(&f.dirs, &f.bot, &s, &live, &Default::default()).unwrap();
         f.repo
             .hold_consolidation(&c_row, Guard::ReadPathCollapses, &checked)
             .await
@@ -772,7 +773,7 @@ mod tests {
                 .replace("[ ] n-2", "[drop] n-2"),
         );
         let live = LiveState::read(&f.dirs, &f.bot).unwrap();
-        let checked = check_scratch(&f.dirs, &f.bot, &s, &live).unwrap();
+        let checked = check_scratch(&f.dirs, &f.bot, &s, &live, &Default::default()).unwrap();
         let report = f
             .repo
             .go_live(&f.dirs, &f.bot, &c_row, &checked)
@@ -871,7 +872,7 @@ mod tests {
             .map(|e| e.file_name())
             .collect();
         let live = LiveState::read(&f.dirs, &f.bot).unwrap();
-        let checked = check_scratch(&f.dirs, &f.bot, &s, &live).unwrap();
+        let checked = check_scratch(&f.dirs, &f.bot, &s, &live, &Default::default()).unwrap();
         assert_eq!(checked.decisions.len(), 4, "{:?}", checked.rejected);
         assert_eq!(whole_run_guards(&checked, &live), None);
         f.repo
@@ -947,7 +948,7 @@ mod tests {
         );
         sdel(&s, "skills/notes-for-release.md");
         let live = LiveState::read(&f.dirs, &f.bot).unwrap();
-        let checked = check_scratch(&f.dirs, &f.bot, &s, &live).unwrap();
+        let checked = check_scratch(&f.dirs, &f.bot, &s, &live, &Default::default()).unwrap();
         assert_eq!(checked.accepted.len(), 2, "{:?}", checked.rejected);
         assert_eq!(whole_run_guards(&checked, &live), None);
         f.repo
@@ -1000,7 +1001,7 @@ mod tests {
             ),
         );
         let live = LiveState::read(&f.dirs, &f.bot).unwrap();
-        let checked = check_scratch(&f.dirs, &f.bot, &s, &live).unwrap();
+        let checked = check_scratch(&f.dirs, &f.bot, &s, &live, &Default::default()).unwrap();
         assert_eq!(whole_run_guards(&checked, &live), None);
         let report = f
             .repo
@@ -1038,7 +1039,7 @@ mod tests {
         };
         sw(&s2, day, &format!("{}{}", srd(&s2, day), "z".repeat(700)));
         let live = LiveState::read(&f.dirs, &f.bot).unwrap();
-        let checked = check_scratch(&f.dirs, &f.bot, &s2, &live).unwrap();
+        let checked = check_scratch(&f.dirs, &f.bot, &s2, &live, &Default::default()).unwrap();
         assert_eq!(checked.rejected, vec![(day.to_string(), Reject::OverLimit)]);
         let _ = c2;
     }
@@ -1061,7 +1062,7 @@ mod tests {
             "---\nkind: decision\ntitle: Telegram first\nsupersedes: dec-old-0001\n---\n## Decision\nTelegram first.\n",
         );
         let live = LiveState::read(&f.dirs, &f.bot).unwrap();
-        let checked = check_scratch(&f.dirs, &f.bot, &s, &live).unwrap();
+        let checked = check_scratch(&f.dirs, &f.bot, &s, &live, &Default::default()).unwrap();
         assert!(checked
             .accepted
             .iter()
@@ -1088,12 +1089,13 @@ mod tests {
         let (c_row, s) = scratch_with(&f, ModelWork::default()).await;
         f.bot.memory_layout = 1;
         let live = LiveState::read(&f.dirs, &f.bot).unwrap();
-        assert!(check_scratch(&f.dirs, &f.bot, &s, &live).is_err());
+        assert!(check_scratch(&f.dirs, &f.bot, &s, &live, &Default::default()).is_err());
         assert!(crate::memory::sleep::scratch::build_scratch(
             &f.dirs,
             &f.bot,
             &c_row,
-            &ModelWork::default()
+            &ModelWork::default(),
+            true
         )
         .is_err());
         assert!(f.repo.apply_held(&f.dirs, &f.bot, &c_row.id).await.is_err());
