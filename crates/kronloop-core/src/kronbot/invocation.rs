@@ -41,12 +41,16 @@ fn shell_quote(text: &str) -> String {
 
 /// The Claude arguments of "Full access, ask first": full access, plus a
 /// `PreToolUse` hook on every tool that runs `<runner> --ask-first`.
+/// Only user settings load (`--setting-sources user`): a project or local
+/// settings file in the bot's folder could otherwise switch hooks off.
+/// The `--settings` JSON still applies and says `disableAllHooks: false`.
 pub fn ask_first_args(runner_path: &Path, hook_timeout_s: u64) -> Vec<String> {
     let command = format!(
         "{} --ask-first",
         shell_quote(&runner_path.to_string_lossy())
     );
     let settings = serde_json::json!({
+        "disableAllHooks": false,
         "hooks": {
             "PreToolUse": [{
                 "matcher": "*",
@@ -61,6 +65,8 @@ pub fn ask_first_args(runner_path: &Path, hook_timeout_s: u64) -> Vec<String> {
     vec![
         "--permission-mode".into(),
         "bypassPermissions".into(),
+        "--setting-sources".into(),
+        "user".into(),
         "--settings".into(),
         settings.to_string(),
     ]
@@ -1581,9 +1587,17 @@ mod tests {
     }
 
     fn assert_ask_first_args(args: &[String]) {
-        assert!(args.windows(2).any(|w| w == ["--permission-mode", "bypassPermissions"]));
-        let at = args.iter().position(|a| a == "--settings").expect("--settings");
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--permission-mode", "bypassPermissions"]));
+        let at = args
+            .iter()
+            .position(|a| a == "--settings")
+            .expect("--settings");
         let settings: serde_json::Value = serde_json::from_str(&args[at + 1]).unwrap();
+        assert_eq!(settings["disableAllHooks"], false);
+        assert!(args.windows(2).any(|w| w == ["--setting-sources", "user"]));
+        assert_eq!(args.iter().filter(|a| *a == "--setting-sources").count(), 1);
         let hook = &settings["hooks"]["PreToolUse"][0];
         assert_eq!(hook["matcher"], "*");
         assert_eq!(hook["hooks"][0]["type"], "command");
@@ -1641,7 +1655,7 @@ mod tests {
         assert_eq!(&i.args[i.args.len() - 2..], ["-p", "Do the round"]);
         // A runner path with a quote stays one shell word.
         let args = ask_first_args(Path::new("/x/it's/kronloop-run"), 60);
-        let settings: serde_json::Value = serde_json::from_str(&args[3]).unwrap();
+        let settings: serde_json::Value = serde_json::from_str(&args[5]).unwrap();
         assert_eq!(
             settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
             "'/x/it'\\''s/kronloop-run' --ask-first"

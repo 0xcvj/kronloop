@@ -78,7 +78,11 @@ impl Watch {
     }
 }
 
-async fn watch_loop(repo: Repo, config: WatchConfig, mut stopped: tokio::sync::watch::Receiver<bool>) {
+async fn watch_loop(
+    repo: Repo,
+    config: WatchConfig,
+    mut stopped: tokio::sync::watch::Receiver<bool>,
+) {
     let mut seen: HashSet<String> = HashSet::new();
     let mut live: HashMap<String, JoinHandle<()>> = HashMap::new();
     loop {
@@ -113,7 +117,12 @@ async fn watch_loop(repo: Repo, config: WatchConfig, mut stopped: tokio::sync::w
 }
 
 /// Title, body and give-up time of one request's notification.
-pub fn texts(bot_name: &str, row: &AskRequest, pattern: Option<&str>, now: i64) -> (String, String, u64) {
+pub fn texts(
+    bot_name: &str,
+    row: &AskRequest,
+    pattern: Option<&str>,
+    now: i64,
+) -> (String, String, u64) {
     let verb = RuleKey::parse(&row.rule_key)
         .map(|key| rule_verb(&key, pattern))
         .unwrap_or_else(|| "do something that needs your answer".into());

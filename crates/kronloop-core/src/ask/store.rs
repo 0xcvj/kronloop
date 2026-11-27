@@ -365,37 +365,71 @@ impl Repo {
         Ok(rows.len() as u64)
     }
 
-    /// "Run again, allow this once" (spec §4.6): the run may allow, once, the
-    /// call of `ask_id`. Only a `denied` or `timed_out` request of the same
-    /// job qualifies.
-    pub async fn set_run_preallowed(&self, run_id: &str, ask_id: &str) -> CoreResult<()> {
-        let found: Option<(AskState, Option<String>)> = sqlx::query_as(
-            "SELECT a.state, r.job_id FROM ask_requests a LEFT JOIN runs r ON r.id = a.run_id \
-             WHERE a.id = ?",
+    /// May `ask_id` start a "Run again, allow this once" of `job_id`
+    /// (spec §4.6)? Only a `denied` or `timed_out` request of that job that
+    /// has not been used for a redo yet. Used means: a run carries it as
+    /// `preallowed_ask_id` (a redo not consumed yet), or a request of the
+    /// same job with the same input hash, created at or after it, was
+    /// allowed by `preallowed` (the redo used it; `take_preallowed` clears
+    /// the column). The second test may also refuse an identical earlier
+    /// request; it never allows a second use.
+    pub async fn ask_check_preallow(&self, ask_id: &str, job_id: &str) -> CoreResult<()> {
+        let found: Option<(AskState, Option<String>, String, i64)> = sqlx::query_as(
+            "SELECT a.state, r.job_id, a.input_hash, a.created_at FROM ask_requests a \
+             LEFT JOIN runs r ON r.id = a.run_id WHERE a.id = ?",
         )
         .bind(ask_id)
         .fetch_optional(&self.pool)
         .await?;
-        let Some((state, job_id)) = found else {
+        let Some((state, ask_job, hash, created_at)) = found else {
             return Err(invalid("preallow", "no such request"));
         };
+        if ask_job.as_deref() != Some(job_id) {
+            return Err(invalid("preallow", "the request belongs to another job"));
+        }
         if !matches!(state, AskState::Denied | AskState::TimedOut) {
             return Err(invalid(
                 "preallow",
                 "only a refused or unanswered request can be allowed once",
             ));
         }
-        let done = sqlx::query(
-            "UPDATE runs SET preallowed_ask_id = ? WHERE id = ? AND job_id IS ?",
+        let used: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM runs WHERE preallowed_ask_id = ?1) \
+             OR EXISTS (SELECT 1 FROM ask_requests a JOIN runs r ON r.id = a.run_id \
+               WHERE a.decided_by = 'preallowed' AND a.input_hash = ?2 \
+               AND a.created_at >= ?3 AND r.job_id = ?4)",
         )
         .bind(ask_id)
-        .bind(run_id)
+        .bind(&hash)
+        .bind(created_at)
         .bind(job_id)
-        .execute(&self.pool)
+        .fetch_one(&self.pool)
         .await?;
-        if done.rows_affected() == 0 {
-            return Err(invalid("preallow", "the request belongs to another job"));
+        if used {
+            return Err(invalid(
+                "preallow",
+                "this request was already allowed once in a run again",
+            ));
         }
+        Ok(())
+    }
+
+    /// Sets `runs.preallowed_ask_id` after [`Repo::ask_check_preallow`].
+    pub async fn set_run_preallowed(&self, run_id: &str, ask_id: &str) -> CoreResult<()> {
+        let job_id: Option<String> = sqlx::query_scalar("SELECT job_id FROM runs WHERE id = ?")
+            .bind(run_id)
+            .fetch_optional(&self.pool)
+            .await?
+            .flatten();
+        let Some(job_id) = job_id else {
+            return Err(invalid("preallow", "no such job run"));
+        };
+        self.ask_check_preallow(ask_id, &job_id).await?;
+        sqlx::query("UPDATE runs SET preallowed_ask_id = ? WHERE id = ?")
+            .bind(ask_id)
+            .bind(run_id)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 

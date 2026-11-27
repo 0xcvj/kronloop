@@ -282,7 +282,11 @@ fn secret_values(
         .map(|j| j.secret_keys.iter())
         .into_iter()
         .flatten()
-        .chain(bot.map(|b| b.default_secret_keys.iter()).into_iter().flatten())
+        .chain(
+            bot.map(|b| b.default_secret_keys.iter())
+                .into_iter()
+                .flatten(),
+        )
     {
         if !keys.contains(&key) {
             keys.push(key);

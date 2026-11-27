@@ -360,7 +360,8 @@ mod tests {
 
     #[test]
     fn ask_command_linux_has_two_actions() {
-        let (program, args) = ask_command("linux", "Writer wants to push", "git push", 540).unwrap();
+        let (program, args) =
+            ask_command("linux", "Writer wants to push", "git push", 540).unwrap();
         assert_eq!(program, "notify-send");
         assert_eq!(
             args,
@@ -392,7 +393,9 @@ mod tests {
 
     #[test]
     fn ask_command_windows_refused() {
-        let err = ask_command("windows", "t", "b", 60).unwrap_err().to_string();
+        let err = ask_command("windows", "t", "b", 60)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("not supported yet"), "{err}");
     }
 

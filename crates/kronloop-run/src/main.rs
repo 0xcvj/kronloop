@@ -17,6 +17,9 @@ const EXIT_LOG_UNWRITABLE: u8 = 4;
 const EXIT_ALREADY_RUNNING: u8 = 5;
 /// Layout 2: the identity row does not match its pin; no CLI was started.
 const EXIT_IDENTITY_REFUSED: u8 = 6;
+/// `--preallow` refused (started inside a run, or a request that cannot be
+/// allowed once); no run row was written.
+const EXIT_PREALLOW_REFUSED: u8 = 7;
 const EXIT_CLAUDE_NOT_FOUND: u8 = 127;
 
 fn usage() -> ! {
@@ -234,6 +237,14 @@ async fn run_system_job(
 }
 
 async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
+    // A bot must not start its own "run again, allow this once" (a
+    // consistency check, not a wall: same OS user, spec §8).
+    if preallow.is_some()
+        && std::env::var(kronloop_core::env_mode::RUN_ID_VAR).is_ok_and(|id| !id.trim().is_empty())
+    {
+        eprintln!("kronloop-run: --preallow is refused inside a run");
+        return Ok(EXIT_PREALLOW_REFUSED as i32);
+    }
     let dirs = Dirs::resolve().context("resolve data dir")?;
     dirs.ensure().context("create data dirs")?;
 
@@ -262,6 +273,13 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
             return Ok(EXIT_JOB_NOT_FOUND as i32);
         }
     };
+
+    if let Some(ask_id) = preallow {
+        if let Err(error) = repo.ask_check_preallow(ask_id, &job.id).await {
+            eprintln!("kronloop-run: --preallow {ask_id} refused: {error}");
+            return Ok(EXIT_PREALLOW_REFUSED as i32);
+        }
+    }
 
     if let Some(code) = run_system_job(&repo, &dirs, &job).await? {
         return Ok(code);
@@ -437,7 +455,9 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
     let log_path = PathBuf::from(&run_row.log_path);
     if let Some(ask_id) = preallow {
         if let Err(error) = repo.set_run_preallowed(&run_row.id, ask_id).await {
-            warnings.push(format!("ask first: run again, allow this once not set: {error}"));
+            warnings.push(format!(
+                "ask first: run again, allow this once not set: {error}"
+            ));
         }
     }
     if !warnings.is_empty() {
@@ -730,7 +750,12 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
 
 /// The run ended: its pending ask-first requests become `cancelled`, one log
 /// line each. Bookkeeping errors are logged, never returned.
-async fn cancel_pending_asks(repo: &Repo, run_id: &str, log_path: &std::path::Path, masks: &[String]) {
+async fn cancel_pending_asks(
+    repo: &Repo,
+    run_id: &str,
+    log_path: &std::path::Path,
+    masks: &[String],
+) {
     let pending: Vec<_> = match repo.ask_list_for_run(run_id).await {
         Ok(rows) => rows
             .into_iter()
