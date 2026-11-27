@@ -1232,12 +1232,12 @@ mod tests {
             over_limit: vec![rel.into()],
             ..ModelWork::default()
         };
-        let s = build_scratch(&f.dirs, &bot, &c, &work).unwrap();
+        let s = build_scratch(&f.dirs, &bot, &c, &work, true).unwrap();
         let copy = scratch_path(&s, rel);
         let text = std::fs::read_to_string(&copy).unwrap();
         std::fs::write(&copy, text.replace("Rotterdam", "Amsterdam")).unwrap();
         let live = LiveState::read(&f.dirs, &bot).unwrap();
-        let checked = check_scratch(&f.dirs, &bot, &s, &live).unwrap();
+        let checked = check_scratch(&f.dirs, &bot, &s, &live, &Default::default()).unwrap();
         assert!(checked.accepted.iter().any(|a| a.rel == rel));
         f.repo
             .hold_consolidation(&c, Guard::ReadPathCollapses, &checked)
