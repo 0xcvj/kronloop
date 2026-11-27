@@ -201,7 +201,8 @@ pub(crate) async fn add_note(repo: &Repo, bot: &str, text: &str, in_run: bool) -
         .ok_or_else(|| memory_ops::invalid("note", "the note was not stored"))
 }
 
-/// A stale proposal comes back with state `superseded` (nothing written).
+/// A stale proposal is an error here (field `superseded`, nothing written),
+/// never a success: the same as the CLI and a stale held sleep.
 pub(crate) async fn approve_proposal(
     repo: &Repo,
     dirs: &Dirs,
@@ -209,7 +210,16 @@ pub(crate) async fn approve_proposal(
     in_run: bool,
 ) -> CoreResult<Proposal> {
     memory_ops::refuse_in_run(in_run, "approving a proposal")?;
-    repo.approve_proposal(dirs, id, "gui").await
+    let after = repo.approve_proposal(dirs, id, "gui").await?;
+    if after.state == ProposalState::Superseded {
+        return Err(memory_ops::invalid(
+            "superseded",
+            format!(
+                "proposal {id} is superseded: a file changed since it was held; nothing was written"
+            ),
+        ));
+    }
+    Ok(after)
 }
 
 pub(crate) async fn reject_proposal(repo: &Repo, id: &str, in_run: bool) -> CoreResult<Proposal> {
@@ -1939,11 +1949,20 @@ mod tests {
             "mine",
         )
         .unwrap();
-        let out = approve_proposal(&f.repo, &f.dirs, &stale, false)
+        let err = approve_proposal(&f.repo, &f.dirs, &stale, false)
             .await
-            .unwrap();
-        assert_eq!(out.state, ProposalState::Superseded);
+            .unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if field == "superseded"),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("superseded"));
         assert_eq!(read(&f, "skills/late.md").as_deref(), Some("mine"));
+        let stored = f.repo.list_proposals(None, None).await.unwrap();
+        assert_eq!(
+            stored.iter().find(|p| p.id == stale).unwrap().state,
+            ProposalState::Superseded
+        );
     }
 
     #[tokio::test]

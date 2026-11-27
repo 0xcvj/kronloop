@@ -58,7 +58,7 @@ it("stale_proposal_shows_superseded_with_current_text", async () => {
   let open = [proposal()];
   routeInvoke(invoke, {
     memory_review_list: () => ({ revisions: [], proposals: open }),
-    memory_approve_proposal: () => { open = []; return proposal({ state: "superseded" }); },
+    memory_approve_proposal: () => { open = []; throw { kind: "validation", field: "superseded", message: "proposal p1 is superseded: a file changed since it was held; nothing was written" }; },
     memory_get_entity: () => ({ path: "skills/deploy.md", text: "# Deploy\nThe owner's newer text", entity: null }),
   });
   renderWithClient(<ReviewPart bot={fakeBot()} />);
@@ -69,6 +69,7 @@ it("stale_proposal_shows_superseded_with_current_text", async () => {
   expect(within(box).getByText(/The owner's newer text/)).toBeInTheDocument();
   expect(invoke).toHaveBeenCalledWith("memory_get_entity", { bot: "bot1", target: "skills/deploy.md" });
   expect(screen.queryByText(/^Approved/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
 it("reject_calls_ipc_and_shows_backend_state", async () => {
