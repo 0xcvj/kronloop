@@ -170,7 +170,11 @@ fn ask_allow_then_deny_says_already_answered() {
 
     let out = run(&td, &["ask", "deny", &id]);
     assert!(out.status.success(), "{:?}", text(&out));
-    assert!(text(&out).0.contains("Already answered"), "{:?}", text(&out));
+    assert!(
+        text(&out).0.contains("Already answered"),
+        "{:?}",
+        text(&out)
+    );
     assert_eq!(state_of(&td, &id).0, AskState::Allowed);
 
     let v = ok(&td, &["ask", "deny", &id]);

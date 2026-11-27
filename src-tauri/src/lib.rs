@@ -37,6 +37,9 @@ pub fn run() {
             let state = handle
                 .block_on(AppState::initialize(handle_for_state))
                 .expect("init app state");
+            // Requests left waiting by a run that is gone (crash, Stop,
+            // reboot) become `cancelled`. Logged only; never blocks start-up.
+            handle.block_on(commands::ask::cancel_orphans_at_start(&state.repo));
             // Self-heal: drift-aware reconcile of scheduler entries for every
             // enabled job. Recovers from DB-restore-from-backup, fresh installs
             // that imported jobs via SQL, or units left pointing at a stale
@@ -153,6 +156,14 @@ pub fn run() {
             commands::memory_notifier::memory_get_notifier,
             commands::memory_notifier::memory_set_notifier,
             commands::memory_notifier::memory_notify_test,
+            commands::ask::ask_list_pending,
+            commands::ask::ask_list_for_run,
+            commands::ask::ask_decide,
+            commands::ask::ask_rules_list,
+            commands::ask::ask_rule_set_enabled,
+            commands::ask::ask_rule_add_pattern,
+            commands::ask::ask_rule_remove,
+            commands::ask::ask_run_again,
         ])
         .run(tauri::generate_context!())
         .expect("tauri run");

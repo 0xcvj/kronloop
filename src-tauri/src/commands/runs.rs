@@ -18,6 +18,20 @@ pub async fn run_now(
     id: String,
 ) -> Result<(), ApiError> {
     let job = state.repo.get_job(&id).await?;
+    let args = vec![job.name.clone()];
+    spawn_manual_run(app, &state, job, args);
+    Ok(())
+}
+
+/// Starts the runner for `job` as a manual run with `args`, in the
+/// background, and emits `run_started` / `run_finished`. Shared by
+/// `run_now` and `ask_run_again`.
+pub(crate) fn spawn_manual_run(
+    app: tauri::AppHandle,
+    state: &AppState,
+    job: kronloop_core::job::Job,
+    args: Vec<String>,
+) {
     let runner = state.runner_path.clone();
     let data_dir = state.dirs.data.clone();
     // The runner owns the run row; after it exits we read back the disposition so
@@ -26,7 +40,7 @@ pub async fn run_now(
     let _ = app.emit("run_started", serde_json::json!({ "job_id": job.id }));
     tokio::spawn(async move {
         let mut cmd = tokio::process::Command::new(&runner);
-        cmd.arg(&job.name)
+        cmd.args(&args)
             .env("KRONLOOP_RUN_TRIGGER", "manual")
             .env("KRONLOOP_DATA_DIR", &data_dir);
         let status = cmd.status().await;
@@ -49,7 +63,6 @@ pub async fn run_now(
             }),
         );
     });
-    Ok(())
 }
 
 #[tauri::command]
