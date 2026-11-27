@@ -759,6 +759,28 @@ pub async fn memory_set_sleep_time(
     .await)
 }
 
+/// Installs a layout 2 bot's missing sleep job (and the host's due-check);
+/// both there is a no-op that says so. A failed install leaves nothing.
+#[tauri::command]
+pub async fn memory_sleep_install(state: tauri::State<'_, AppState>, bot: String) -> Res<Value> {
+    let ctx = ui_ctx(&state);
+    let audit = memory_ops::Audit {
+        sink: &*state.audit_sink,
+        ctx: &ctx,
+    };
+    let installer = SchedulerInstaller(state.scheduler.as_ref());
+    api(memory_ops::install_sleep_schedule(
+        &state.repo,
+        &state.dirs,
+        &bot,
+        &installer,
+        &state.runner_path,
+        in_run(),
+        &audit,
+    )
+    .await)
+}
+
 #[tauri::command]
 pub async fn memory_test_history(
     state: tauri::State<'_, AppState>,
@@ -1304,6 +1326,108 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(job.cron, "15 3 * * *");
+    }
+
+    #[tokio::test]
+    async fn sleep_install_installs_missing_and_refusals_change_nothing() {
+        let f = fx(false).await;
+        let ui = Ui::new();
+        // Layout 1: refused, nothing installed.
+        let rec = RecInstaller::default();
+        let err = memory_ops::install_sleep_schedule(
+            &f.repo,
+            &f.dirs,
+            "bot",
+            &rec,
+            rp(),
+            false,
+            &ui.audit(),
+        )
+        .await
+        .unwrap_err();
+        assert!(msg(err).contains("layout 1"));
+        // Upgraded the old way: no schedules yet.
+        let bot = f.repo.get_kronbot(&f.bot).await.unwrap();
+        f.repo.upgrade_to_layout2(&f.dirs, &bot).await.unwrap();
+        let h = &health(&f.repo, &f.dirs, Some("bot")).await.unwrap()[0];
+        assert!(h.sleep_schedule_missing);
+        // Inside a run: refused.
+        assert!(memory_ops::install_sleep_schedule(
+            &f.repo,
+            &f.dirs,
+            "bot",
+            &rec,
+            rp(),
+            true,
+            &ui.audit()
+        )
+        .await
+        .is_err());
+        // A failing installer: refused with the reason, nothing left.
+        let failing = RecInstaller {
+            fail: true,
+            ..RecInstaller::default()
+        };
+        let err = memory_ops::install_sleep_schedule(
+            &f.repo,
+            &f.dirs,
+            "bot",
+            &failing,
+            rp(),
+            false,
+            &ui.audit(),
+        )
+        .await
+        .unwrap_err();
+        assert!(msg(err).contains("scheduler install"));
+        assert!(f
+            .repo
+            .get_job_by_name("kronloop-sleep-bot")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(rec.names.lock().unwrap().is_empty());
+        // Success, then a no-op.
+        let v = memory_ops::install_sleep_schedule(
+            &f.repo,
+            &f.dirs,
+            "bot",
+            &rec,
+            rp(),
+            false,
+            &ui.audit(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(v["already_installed"], false);
+        assert_eq!(
+            *rec.names.lock().unwrap(),
+            vec![
+                "kronloop-sleep-bot".to_string(),
+                "kronloop-due-check".to_string()
+            ]
+        );
+        let h = &health(&f.repo, &f.dirs, Some("bot")).await.unwrap()[0];
+        assert!(!h.sleep_schedule_missing);
+        let v = memory_ops::install_sleep_schedule(
+            &f.repo,
+            &f.dirs,
+            "bot",
+            &rec,
+            rp(),
+            false,
+            &ui.audit(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(v["already_installed"], true);
+        assert_eq!(rec.names.lock().unwrap().len(), 2);
+        let rows = ui.rows();
+        assert!(
+            rows.iter().all(|(a, _)| a == "memory_sleep_install"),
+            "{rows:?}"
+        );
+        assert_eq!(rows.iter().filter(|(_, ok)| *ok).count(), 2);
     }
 
     #[tokio::test]
