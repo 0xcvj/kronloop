@@ -6,6 +6,7 @@
 use kronloop_core::db::Repo;
 use kronloop_core::job::NewJob;
 use kronloop_core::kronbot::{Kronbot, NewKronbot};
+use kronloop_core::memory::trust::TrustPolicy;
 use kronloop_core::paths::Dirs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -94,6 +95,10 @@ impl H {
             ))
             .unwrap();
         rt.block_on(repo.upgrade_to_layout2(&dirs, &bot)).unwrap();
+        // These cases describe the standard policy (non-clean runs are
+        // `exposed`); new bots are strict, and C48 switches to strict itself.
+        rt.block_on(repo.set_trust_policy(&bot.id, TrustPolicy::Standard))
+            .unwrap();
         let bot = rt.block_on(repo.get_kronbot(&bot.id)).unwrap();
         assert_eq!(bot.memory_layout, 2);
         let bin_dir = root.join("bin");
