@@ -105,6 +105,7 @@ Rules live in the database (`ask_rules`), global for all bots. Defaults are writ
 - **Task 0, 2026-11-28 00:10–00:20 CET (haiku, $0.005 for both):**
   - A hold of **10 minutes** with `timeout: 900` was waited out; the deny was obeyed (00:10:07 → 00:20:07).
   - **A hook that runs past its `timeout` is FAIL-OPEN:** with `timeout: 60` and a hook holding 120 s, Claude gave up on the hook after 60 s and **ran the command** (`DENYME.txt` was created). Hence the plan's rule: the hook answers deny by itself before its own timeout, and every hook error answers deny.
+  - **A bot-writable project file can switch the hook off (checked 2026-11-28 ~01:20 CET):** with `.claude/settings.json` + `settings.local.json` holding `"disableAllHooks": true` in the cwd and our hook only in `--settings`, the hook did not run and the command ran. With `--setting-sources user` and `"disableAllHooks": false` inside the `--settings` JSON, the hook ran and its deny was obeyed. Ask-first runs therefore always use both (Task 4).
   - MCP tool names in the hook input: not tried (no MCP server under `--setting-sources ""`); the matcher `*` is documented to cover them; checked in Jace's hand check.
 - Side effect to handle: the CLI writes its session file under `~/.claude/projects/`, as every run does today.
 
