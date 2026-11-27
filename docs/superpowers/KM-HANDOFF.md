@@ -2,6 +2,20 @@
 
 Written 2026-11-20 at the end of the M1 build session. Updated 2026-11-22 after the first M2 task. Updated 2026-11-24 after M2 wave 2.2 (Tasks 18–20 merged); the session stopped there on Jace's instruction. Updated 2026-11-24 in a second session after M2 waves 2.3–2.5: Tasks 21–24 are merged, so every M2 task is built. Updated 2026-11-27: the full suite ran on the M2 code, and the memory code moved from UTC days to device time (Jace's decision). **Start reading at "Session 2026-11-27 (day)" just below; older state follows.**
 
+## Update 2026-11-27 (afternoon): strict default, full suite, merged to main — READ FIRST
+
+Jace's words: "Default trust is strict , merge push. Full test suite go. Send me the 5 questions in the p3".
+
+- `4b9431d` (merge of `km/strict-default`) **VULN-003 closed:** `TrustPolicy::Strict` is the default; `Repo::create_kronbot` writes `memory_trust_policy` explicitly; migration `0013_trust_policy_strict.sql` turns every `'standard'` into `'strict'` (no owner had chosen one) and sets `schema_version` 13. The column default stays `'standard'` (changing it needs a table rebuild; only raw test INSERTs hit it). Tests that describe standard behaviour now set standard explicitly (8 tests). Bots whose runs are clean are not affected (`classify` returns Clean before the policy applies).
+- **Full suite** `cargo test --workspace --offline --no-fail-fast` on `4b9431d`: 40 test binaries, **860 passed, 0 failed**. fmt and clippy `-D warnings` clean.
+- `main` fast-forwarded to this branch and pushed with `feat/kronbot-memory` (Jace: "merge push"). Pushing `main` runs CI only; releases come from `v*` tags.
+- **P3 chat:** the 5 questions of spec §7 were sent to Jace with recommendations (in-app first; 60 s then busy; stop the turn when the app closes; chat facts stay bot rank; delete keeps usage rows and revisions). No answer yet, no plan, no code. **The chat spec's migration number is now 0014** (0013 is taken).
+
+**New open points for Jace:**
+1. On a strict bot, his own hand edits made outside Kronloop are labelled `external`, so a hand edit to a skill or playbook is held for review. This was already how strict worked; now it applies to every non-clean bot.
+2. There is **no setter for the trust policy** in the app or CLI (only `Repo::set_trust_policy`, used by tests). A bot can't be switched back to standard. Coordinator proposes `kronloopctl memory config --trust-policy` plus a setting in the app (end-to-end rule).
+3. Still open from below: the v0.7.1 release run, mingw-w64 for the Windows check, quarantined hand edits, the 5 chat answers.
+
 ## Session 2026-11-27 (day): follow-ups, alerts, security audit and fixes — START HERE
 
 Jace's words: "Lets do 2), 3), 4) . end to end" (2 = what the pilot needs, 3 = small follow-ups, 4 = older Kronloop items). Local `feat/kronbot-memory` tip `cfa4e97` (plus this handoff commit), **74 commits ahead of `origin/feat/kronbot-memory` (`392198c`), NOT pushed; `main` untouched** (v0.7.1 `8cd7565`).
