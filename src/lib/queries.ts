@@ -187,6 +187,7 @@ export const memoryKeys = {
   testFailing: (bot: string) => ["memory", "test-failing", bot] as const,
   testQuestions: (bot: string, status: TestQuestionStatus | null) => ["memory", "test-questions", bot, status] as const,
   ownerProfile: ["owner-profile"] as const,
+  notifier: ["memory-notifier"] as const,
 };
 
 export function useMemoryContext(bot: string | undefined, job: string | null = null) {
@@ -221,6 +222,9 @@ export function useJobCollisions(job: string | undefined) {
 }
 export function useOwnerProfile() {
   return useQuery({ queryKey: memoryKeys.ownerProfile, queryFn: ipc.ownerProfileGet });
+}
+export function useMemoryNotifier() {
+  return useQuery({ queryKey: memoryKeys.notifier, queryFn: ipc.memoryGetNotifier });
 }
 export function useSaveOwnerProfile() {
   const qc = useQueryClient();

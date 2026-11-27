@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 
-export type ActionKind = "job-saved" | "job-toggled" | "job-deleted" | "run-started" | "run-finished" | "kronbot-saved" | "kronbot-deleted" | "memory-changed" | "secret-changed" | "memory-review-changed" | "owner-profile-changed" | "memory-sleep-changed";
+export type ActionKind = "job-saved" | "job-toggled" | "job-deleted" | "run-started" | "run-finished" | "kronbot-saved" | "kronbot-deleted" | "memory-changed" | "secret-changed" | "memory-review-changed" | "owner-profile-changed" | "memory-sleep-changed" | "notifier-changed";
 
 /** Prefixes include every active filter and every Kronbot memory subquery. */
 export async function invalidateAfter(qc: QueryClient, kind: ActionKind) {
@@ -18,6 +18,9 @@ export async function invalidateAfter(qc: QueryClient, kind: ActionKind) {
       break;
     case "owner-profile-changed":
       keys.push(["owner-profile"], ["memory", "context"]);
+      break;
+    case "notifier-changed":
+      keys.push(["memory-notifier"]);
       break;
     case "secret-changed":
       keys.push(["secret-names"]);

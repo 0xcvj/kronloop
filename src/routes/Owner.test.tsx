@@ -8,6 +8,9 @@ const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 afterEach(() => { cleanup(); vi.restoreAllMocks(); invoke.mockReset(); });
 
+/** The alert setting every Owner render loads. */
+const alertsOff = { memory_get_notifier: () => ({ notifier: "none" }) };
+
 function profile(text: string) {
   return { text, chars: Array.from(text).length, limit: 1500, revision: null };
 }
@@ -18,6 +21,7 @@ function proposal(over: Partial<MemoryProposal> = {}): MemoryProposal {
 it("save_owner_profile_calls_ipc_and_shows_backend_state", async () => {
   let stored = "Lives in the Netherlands";
   routeInvoke(invoke, {
+    ...alertsOff,
     owner_profile_get: () => profile(stored),
     memory_list_proposals: () => [],
     owner_profile_save: (args) => { stored = String(args.text).trim(); return { id: "rev", after_text: stored }; },
@@ -38,6 +42,7 @@ it("save_owner_profile_calls_ipc_and_shows_backend_state", async () => {
 
 it("save_owner_profile_failure_shows_reason_and_restores", async () => {
   routeInvoke(invoke, {
+    ...alertsOff,
     owner_profile_get: () => profile("Lives in the Netherlands"),
     memory_list_proposals: () => [],
     owner_profile_save: () => { throw refused("the owner profile is at most 1500 characters (this is 1600)"); },
@@ -59,6 +64,7 @@ it("owner_approve_calls_ipc_and_shows_backend_state", async () => {
   let stored = "Lives in the Netherlands";
   let open = [proposal(), proposal({ id: "x", kind: "held_edit", payload: { files: [] } })];
   routeInvoke(invoke, {
+    ...alertsOff,
     owner_profile_get: () => profile(stored),
     memory_list_proposals: () => open,
     memory_approve_proposal: () => { stored = `${stored}\nWorks four days a week`; open = open.filter(p => p.id !== "op1"); return proposal({ state: "approved" }); },
@@ -76,6 +82,7 @@ it("owner_approve_calls_ipc_and_shows_backend_state", async () => {
 
 it("owner_approve_failure_shows_reason_and_restores", async () => {
   routeInvoke(invoke, {
+    ...alertsOff,
     owner_profile_get: () => profile("Lives in the Netherlands"),
     memory_list_proposals: () => [proposal()],
     memory_approve_proposal: () => { throw refused("with this addition the owner profile would be 1620 characters (limit 1500)"); },
@@ -89,6 +96,7 @@ it("owner_approve_failure_shows_reason_and_restores", async () => {
 it("owner_reject_calls_ipc_and_shows_backend_state", async () => {
   let open = [proposal()];
   routeInvoke(invoke, {
+    ...alertsOff,
     owner_profile_get: () => profile("Lives in the Netherlands"),
     memory_list_proposals: () => open,
     memory_reject_proposal: () => { open = []; return proposal({ state: "rejected" }); },
@@ -102,6 +110,7 @@ it("owner_reject_calls_ipc_and_shows_backend_state", async () => {
 
 it("owner_reject_failure_shows_reason_and_restores", async () => {
   routeInvoke(invoke, {
+    ...alertsOff,
     owner_profile_get: () => profile("Lives in the Netherlands"),
     memory_list_proposals: () => [proposal()],
     memory_reject_proposal: () => { throw refused("no proposal `op1`"); },
@@ -115,6 +124,7 @@ it("owner_reject_failure_shows_reason_and_restores", async () => {
 it("stale_owner_proposal_shows_superseded_with_current_profile", async () => {
   let open = [proposal()];
   routeInvoke(invoke, {
+    ...alertsOff,
     owner_profile_get: () => profile("Changed meanwhile"),
     memory_list_proposals: () => open,
     memory_approve_proposal: () => { open = []; return proposal({ state: "superseded" }); },
@@ -124,4 +134,71 @@ it("stale_owner_proposal_shows_superseded_with_current_profile", async () => {
   const box = await screen.findByRole("region", { name: "Superseded proposal" });
   expect(within(box).getByText("Changed meanwhile")).toBeInTheDocument();
   expect(within(box).getByText(/Nothing was written/)).toBeInTheDocument();
+});
+
+it("set_notifier_calls_ipc_and_shows_backend_state", async () => {
+  let stored = "none";
+  routeInvoke(invoke, {
+    owner_profile_get: () => profile("Lives in the Netherlands"),
+    memory_list_proposals: () => [],
+    memory_get_notifier: () => ({ notifier: stored }),
+    memory_set_notifier: (args) => { stored = String(args.notifier); return { notifier: stored }; },
+    memory_notify_test: () => ({ sent: true, notifier: stored }),
+  });
+  renderWithClient(<Owner />);
+  const group = await screen.findByRole("radiogroup", { name: "Alerts" });
+  expect(within(group).getByRole("radio", { name: "Off" })).toHaveAttribute("aria-checked", "true");
+  expect(screen.getByRole("button", { name: "Send test alert" })).toBeDisabled();
+  fireEvent.click(within(group).getByRole("radio", { name: "Desktop notification" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("memory_set_notifier", { notifier: "desktop" }));
+  expect(await screen.findByRole("status")).toHaveTextContent("Alerts now show as a desktop notification.");
+  await waitFor(() => expect(within(group).getByRole("radio", { name: "Desktop notification" })).toHaveAttribute("aria-checked", "true"));
+  expect(screen.getByRole("button", { name: "Send test alert" })).toBeEnabled();
+});
+
+it("set_notifier_failure_shows_reason_and_restores", async () => {
+  routeInvoke(invoke, {
+    owner_profile_get: () => profile("Lives in the Netherlands"),
+    memory_list_proposals: () => [],
+    memory_get_notifier: () => ({ notifier: "none" }),
+    memory_set_notifier: () => { throw refused("changing the alert channel is refused inside a run; the owner does this"); },
+  });
+  renderWithClient(<Owner />);
+  const group = await screen.findByRole("radiogroup", { name: "Alerts" });
+  fireEvent.click(within(group).getByRole("radio", { name: "Desktop notification" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not change alerts: changing the alert channel is refused inside a run; the owner does this");
+  expect(within(group).getByRole("radio", { name: "Off" })).toHaveAttribute("aria-checked", "true");
+  expect(screen.getByRole("button", { name: "Send test alert" })).toBeDisabled();
+});
+
+it("notify_test_calls_ipc_and_shows_backend_state", async () => {
+  routeInvoke(invoke, {
+    owner_profile_get: () => profile("Lives in the Netherlands"),
+    memory_list_proposals: () => [],
+    memory_get_notifier: () => ({ notifier: "desktop" }),
+    memory_notify_test: () => ({ sent: true, notifier: "desktop" }),
+  });
+  renderWithClient(<Owner />);
+  const button = await screen.findByRole("button", { name: "Send test alert" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("memory_notify_test"));
+  expect(await screen.findByRole("status")).toHaveTextContent("Test alert sent.");
+  expect(screen.getByRole("button", { name: "Send test alert" })).toBeEnabled();
+});
+
+it("notify_test_failure_shows_reason_and_restores", async () => {
+  routeInvoke(invoke, {
+    owner_profile_get: () => profile("Lives in the Netherlands"),
+    memory_list_proposals: () => [],
+    memory_get_notifier: () => ({ notifier: "desktop" }),
+    memory_notify_test: () => { throw refused("`notify-send` was not found: install it to get desktop alerts"); },
+  });
+  renderWithClient(<Owner />);
+  const button = await screen.findByRole("button", { name: "Send test alert" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not send the test alert: `notify-send` was not found: install it to get desktop alerts");
+  expect(screen.getByRole("button", { name: "Send test alert" })).toBeEnabled();
+  expect(within(screen.getByRole("radiogroup", { name: "Alerts" })).getByRole("radio", { name: "Desktop notification" })).toHaveAttribute("aria-checked", "true");
 });

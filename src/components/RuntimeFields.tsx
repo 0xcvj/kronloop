@@ -15,7 +15,7 @@ export function modelPlaceholder(value?: RuntimeSpec | null) {
 }
 
 /** Design 02: a segmented control. Selected = ink with light text (never accent). Arrow keys move, like radios. */
-function Segmented<T extends string>({ label, options, value, onSelect }: { label: string; options: { value: T; label: string }[]; value: T; onSelect: (v: T) => void }) {
+export function Segmented<T extends string>({ label, options, value, onSelect }: { label: string; options: { value: T; label: string }[]; value: T; onSelect: (v: T) => void }) {
   return <div role="radiogroup" aria-label={label} className="flex h-[42px] gap-[3px] rounded-md border bg-muted p-[3px]">
     {options.map((option, index) => <button type="button" role="radio" key={option.value} tabIndex={value === option.value ? 0 : -1} aria-checked={value === option.value}
       onKeyDown={event => {

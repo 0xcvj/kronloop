@@ -245,4 +245,15 @@ export const ipc = {
   /** `path` from a save dialog, or null for <data dir>/owner/test-drafts/. */
   memoryTestExport: (bot: string, path?: string | null) =>
     invoke<TestExportResult>("memory_test_export", { bot, path: path ?? null }),
+
+  // Owner alerts. A refusal (unknown channel, inside a run, alerts off, the
+  // OS tool missing or failing) rejects with the reason.
+  memoryGetNotifier: () => invoke<NotifierSetting>("memory_get_notifier"),
+  memorySetNotifier: (notifier: NotifierChannel) => invoke<NotifierSetting>("memory_set_notifier", { notifier }),
+  memoryNotifyTest: () => invoke<NotifyTestResult>("memory_notify_test"),
 };
+
+/** Where owner alerts go: nowhere but the status bar, or a desktop notification. */
+export type NotifierChannel = "none" | "desktop";
+export interface NotifierSetting { notifier: NotifierChannel }
+export interface NotifyTestResult { sent: boolean; notifier: NotifierChannel }
