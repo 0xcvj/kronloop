@@ -488,6 +488,57 @@ async fn day_with_changes_one_sleep_at_most_four_invocations() {
     );
 }
 
+/// The layer 2 answer never runs inside memory: its cwd is a fresh,
+/// empty per-call folder (gone afterwards), and memory is named in the
+/// prompt and readable through the scoped Read rule.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn layer2_answer_runs_outside_the_memory_folder() {
+    let h = H::new().await;
+    h.note(&h.bot, "The CI runs on Fridays.", None).await;
+    h.abstention_question().await;
+    h.hook("sleep", DROP_ALL);
+    h.hook(
+        "answer",
+        &format!(
+            "pwd -P > \"$HOOKS/answer-cwd\"\nls -A > \"$HOOKS/answer-ls\"\nprintf '%s\\n' \"$@\" > \"$HOOKS/answer-args\"\n{ANSWER_DONT_KNOW}"
+        ),
+    );
+    let runner = FakeRunner::default();
+    h.due_check(&runner, h.base).await;
+    h.sleep(&h.bot, SleepTrigger::DueCheck).await;
+    let hooks = h.root().join("hooks");
+    let cwd = std::fs::read_to_string(hooks.join("answer-cwd")).unwrap();
+    let cwd = PathBuf::from(cwd.trim());
+    let memory = std::fs::canonicalize(h.dirs.kronbot_memory_dir(&h.bot.id)).unwrap();
+    let upkeep = std::fs::canonicalize(h.dirs.kronbot_dir(&h.bot.id))
+        .unwrap()
+        .join("upkeep");
+    assert_ne!(cwd, memory);
+    assert!(!cwd.starts_with(&memory), "{}", cwd.display());
+    assert!(cwd.starts_with(&upkeep), "{}", cwd.display());
+    assert_eq!(
+        std::fs::read_to_string(hooks.join("answer-ls")).unwrap(),
+        ""
+    );
+    assert!(
+        !cwd.exists(),
+        "the per-call folder is removed after the call"
+    );
+    let args = std::fs::read_to_string(hooks.join("answer-args")).unwrap();
+    let mem = h.dirs.kronbot_memory_dir(&h.bot.id);
+    assert!(
+        args.contains(&format!(
+            "Your memory folder (read only): {}",
+            mem.display()
+        )),
+        "{args}"
+    );
+    assert!(
+        args.contains(&format!("Read(/{}/**)", mem.display())),
+        "{args}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn consolidation_model_used_for_sleep_not_for_answering() {
     let h = H::new().await;
@@ -1604,13 +1655,15 @@ async fn answering_run_cannot_change_memory() {
     h.note(&h.bot, "The CI runs on Fridays.", None).await;
     h.abstention_question().await;
     h.hook("sleep", DROP_ALL);
-    // The answering run (cwd = memory/) copies the folder as it finds it,
-    // then edits, deletes and adds files.
+    // The answering run (its cwd is an empty upkeep folder; it goes to
+    // memory/ by path) copies the folder as it finds it, then edits,
+    // deletes and adds files.
     let snap = h.root().join("snap");
     h.hook(
         "answer",
         &format!(
-            "cp -a . '{}'\necho changed >> playbook.md\nrm -f projects/keep.md\necho new > projects/new.md\n{ANSWER_DONT_KNOW}",
+            "cd '{}'\ncp -a . '{}'\necho changed >> playbook.md\nrm -f projects/keep.md\necho new > projects/new.md\n{ANSWER_DONT_KNOW}",
+            memory.display(),
             snap.display()
         ),
     );
