@@ -945,11 +945,6 @@ fn test_history_prints_per_category() {
         &["memory", "test", "run", "--bot", "bot", "--layer", "1"],
     );
     assert_eq!(r["per_category"]["single_fact"], serde_json::json!([1, 1]));
-    let err = refused(
-        &td,
-        &["memory", "test", "run", "--bot", "bot", "--layer", "2"],
-    );
-    assert!(err.contains("layer 2"), "{err}");
     let out = run(&td, &["memory", "test", "history", "--bot", "bot"]);
     let (stdout, _) = text(&out);
     assert!(out.status.success());
@@ -962,6 +957,85 @@ fn test_history_prints_per_category() {
             .len(),
         1
     );
+}
+
+#[test]
+fn test_run_layer2_starts_its_own_unit_and_returns_at_once() {
+    let td = tempfile::tempdir().unwrap();
+    let (bot, entity) = bot_with_project(&td);
+    let path = file(&td, "questions.md", &questions(&entity));
+    ok(&td, &["memory", "test", "import", "--bot", "bot", &path]);
+    let v = ok(
+        &td,
+        &["memory", "test", "run", "--bot", "bot", "--layer", "2"],
+    );
+    let unit = v["unit"].as_str().unwrap();
+    assert!(unit.starts_with("kronloop-test-bot-"), "{unit}");
+    let runs = sleep_runs(&td);
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert!(runs[0].contains(&format!("--unit {unit}")), "{runs:?}");
+    assert!(
+        runs[0].ends_with(&format!("--memory-test {bot}")),
+        "{runs:?}"
+    );
+    // Nothing ran here: no test row, no model call, no budget used.
+    assert_eq!(one(&td, "SELECT count(*) FROM memory_test_runs"), "0");
+    assert_eq!(
+        one(&td, "SELECT count(*) FROM memory_upkeep_invocations"),
+        "0"
+    );
+    assert_eq!(model_calls(&td), 0);
+    assert_eq!(
+        one(
+            &td,
+            "SELECT count(*) FROM audit_log WHERE action='memory_test_run' AND context_kind='cli' AND success=1"
+        ),
+        "1"
+    );
+}
+
+#[test]
+fn test_run_layer2_refused_when_budget_used_up_or_no_question() {
+    let td = tempfile::tempdir().unwrap();
+    let (bot, entity) = bot_with_project(&td);
+    let err = refused(
+        &td,
+        &["memory", "test", "run", "--bot", "bot", "--layer", "2"],
+    );
+    assert!(err.contains("no active test question"), "{err}");
+    let path = file(&td, "questions.md", &questions(&entity));
+    ok(&td, &["memory", "test", "import", "--bot", "bot", &path]);
+    let now = chrono::Utc::now().timestamp_millis();
+    for i in 1..=4 {
+        sql(
+            &td,
+            &format!(
+                "INSERT INTO memory_upkeep_invocations(bot_id,kind,reserved_seconds,started_at) \
+                 VALUES('{bot}','judge',1,{})",
+                now - i * 60_000
+            ),
+        );
+    }
+    let err = refused(
+        &td,
+        &["memory", "test", "run", "--bot", "bot", "--layer", "2"],
+    );
+    assert!(err.contains("upkeep runs for `bot` are used up"), "{err}");
+    assert!(sleep_runs(&td).is_empty(), "nothing was started");
+    // Layer 1 still runs now, in this process, and uses no budget.
+    ok(
+        &td,
+        &["memory", "test", "run", "--bot", "bot", "--layer", "1"],
+    );
+    assert_eq!(one(&td, "SELECT count(*) FROM memory_test_runs"), "1");
+    // Layout 1: a clear refusal.
+    let td2 = tempfile::tempdir().unwrap();
+    layout1_bot(&td2);
+    let err = refused(
+        &td2,
+        &["memory", "test", "run", "--bot", "bot", "--layer", "2"],
+    );
+    assert!(err.contains("upgrade it first"), "{err}");
 }
 
 #[test]
