@@ -32,8 +32,9 @@ pub fn simple_commands(cmd: &str) -> Vec<Vec<String>> {
 
 /// Where the command word of a simple command is, past leading
 /// `VAR=value` words, shell grammar words (`if`, `then`, `!`, `{`, …) and
-/// the prefixes `env nice nohup time command xargs sudo doas` with their
-/// options. The flag is true when a `sudo` or `doas` prefix was skipped.
+/// the prefixes `env nice nohup time command xargs sudo doas pkexec timeout
+/// exec stdbuf ionice setsid chrt` with their options and values. The flag
+/// is true when a `sudo`, `doas` or `pkexec` prefix was skipped.
 pub(crate) fn command_start(words: &[String]) -> (usize, bool) {
     let mut i = 0;
     let mut admin = false;
@@ -44,10 +45,10 @@ pub(crate) fn command_start(words: &[String]) -> (usize, bool) {
             continue;
         }
         let name = basename(w);
-        let Some(arg_opts) = prefix_arg_options(name) else {
+        let Some((arg_opts, positionals)) = prefix_arg_options(name) else {
             break;
         };
-        admin |= matches!(name, "sudo" | "doas");
+        admin |= matches!(name, "sudo" | "doas" | "pkexec");
         i += 1;
         while i < words.len() {
             let o = words[i].as_str();
@@ -63,6 +64,8 @@ pub(crate) fn command_start(words: &[String]) -> (usize, bool) {
                 i += 1;
             }
         }
+        // `timeout 10 …`, `chrt 50 …`: the prefix's own value words.
+        i += positionals;
     }
     (i.min(words.len()), admin)
 }
@@ -76,20 +79,28 @@ const GRAMMAR: &[&str] = &[
     "!", "{", "}", "if", "then", "else", "elif", "do", "while", "until",
 ];
 
-/// Prefix commands that run the next word, with the options of each that
-/// take a separate value.
-fn prefix_arg_options(name: &str) -> Option<&'static [&'static str]> {
-    Some(match name {
+/// Prefix commands that run the next word: the options of each that take
+/// a separate value, and how many value words follow the options
+/// (`timeout <duration>`, `chrt <priority>`).
+fn prefix_arg_options(name: &str) -> Option<(&'static [&'static str], usize)> {
+    let opts: &'static [&'static str] = match name {
         "env" => &["-u", "-C", "-S"],
         "nice" => &["-n"],
-        "nohup" => &[],
+        "nohup" | "command" | "setsid" => &[],
         "time" => &["-f", "-o"],
-        "command" => &[],
         "xargs" => &["-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s"],
         "sudo" => &["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T"],
         "doas" => &["-u", "-C"],
+        "pkexec" => &["--user"],
+        "timeout" => &["-s", "--signal", "-k", "--kill-after"],
+        "exec" => &["-a"],
+        "stdbuf" => &["-i", "-o", "-e", "--input", "--output", "--error"],
+        "ionice" => &["-c", "-n", "--class", "--classdata"],
+        "chrt" => &[],
         _ => return None,
-    })
+    };
+    let positionals = usize::from(matches!(name, "timeout" | "chrt"));
+    Some((opts, positionals))
 }
 
 fn is_assignment(w: &str) -> bool {

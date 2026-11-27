@@ -381,7 +381,7 @@ fn bash_matches(rule: &Rule, c: &Cmd) -> bool {
                         (Some("repo"), Some("delete")) | (Some("release"), Some("create"))
                     ))
         }
-        RuleKey::SendMessages => matches!(c.name(), "mail" | "sendmail" | "mutt"),
+        RuleKey::SendMessages => matches!(c.name(), "mail" | "mailx" | "sendmail" | "mutt"),
         RuleKey::SpendMoney => false,
         RuleKey::RunAsAdmin => c.admin || matches!(c.name(), "sudo" | "doas" | "su" | "pkexec"),
         RuleKey::InstallSoftware => installs_software(c),
@@ -527,6 +527,21 @@ fn installs_software(c: &Cmd) -> bool {
                     .is_some_and(|w| matches!(w.as_str(), "add" | "remove" | "upgrade"))
         }
         "pip" | "pip3" => sub_in(&[], &["install"]) && has(&["--user"]),
+        "python" | "python3" => {
+            // `python -m pip install --user x`
+            args.windows(2)
+                .position(|w| w[0] == "-m" && matches!(w[1].as_str(), "pip" | "pip3"))
+                .is_some_and(|at| {
+                    let rest = &args[at + 2..];
+                    first_word(rest, &[]) == Some("install") && rest.iter().any(|a| a == "--user")
+                })
+        }
+        "pipx" => sub_in(&[], &["install", "uninstall", "upgrade"]),
+        "uv" => {
+            let mut words = args.iter().filter(|a| !a.starts_with('-'));
+            words.next().is_some_and(|w| w == "tool")
+                && words.next().is_some_and(|w| w == "install")
+        }
         "cargo" => sub_in(&[], &["install", "uninstall"]),
         _ => false,
     }
@@ -660,6 +675,12 @@ mod tests {
                 "nohup rm -r x &",
                 "env A=1 rm -r x",
                 "xargs rm -r",
+                "timeout 10 rm -rf x",
+                "timeout -s KILL --kill-after 5 1m rm -rf x",
+                "setsid rm -r x",
+                "ionice -c 3 rm -rf x",
+                "chrt 50 rm -rf x",
+                "pkexec rm -rf x",
             ],
             Some(RuleKey::DeleteFolders),
         );
@@ -691,6 +712,10 @@ mod tests {
                 "git push --delete origin b",
                 "gh repo delete x",
                 "gh release create v1",
+                "exec git push",
+                "exec -a name git push",
+                "stdbuf -oL git push",
+                "stdbuf -o L git push",
             ],
             Some(RuleKey::PushGit),
         );
@@ -700,7 +725,7 @@ mod tests {
     #[test]
     fn send_messages_matches() {
         assert_bash(
-            &["mail -s x a@b", "sendmail a@b", "mutt a@b"],
+            &["mail -s x a@b", "mailx a@b", "sendmail a@b", "mutt a@b"],
             Some(RuleKey::SendMessages),
         );
         assert_mcp(
@@ -780,13 +805,25 @@ mod tests {
                 "yarn global add x",
                 "pip install --user x",
                 "cargo install x",
+                "pipx install x",
+                "pipx upgrade x",
+                "python3 -m pip install --user x",
+                "uv tool install x",
             ],
             Some(RuleKey::InstallSoftware),
         );
         // `pip install x` passes: the hook cannot see whether a virtual env
         // is active (spec §4.2).
         assert_bash(
-            &["npm install", "pnpm add x", "apt list", "pip install x"],
+            &[
+                "npm install",
+                "pnpm add x",
+                "apt list",
+                "pip install x",
+                "python3 -m pip install x",
+                "pipx list",
+                "uv pip install x",
+            ],
             None,
         );
     }
