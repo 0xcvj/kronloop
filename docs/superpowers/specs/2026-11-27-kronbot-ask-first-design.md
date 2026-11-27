@@ -1,6 +1,6 @@
 # Kronbot "Ask me first" — design
 
-**Status:** DRAFT for Jace, 2026-11-27. Not approved for build. No code until Jace approves this design and its plan.
+**Status:** APPROVED by Jace 2026-11-28 ("go"). Plan: [`../plans/2026-11-28-kronbot-ask-first.md`](../plans/2026-11-28-kronbot-ask-first.md), waiting for his review.
 **Asked for:** Jace, 2026-11-27, after the PYA audit's VULN-005 ("separate OS user"): "I'm not asking to restrict the bots. It should be a normal AI agent with access to everything. It just needs approval for ultra risky things." He picked the approach "checker in the hook, ask and wait" and approved the screens in `design/approvals/` (git-ignored; `build.py` rebuilds them).
 **Replaces:** the separate-OS-user plan as the answer to VULN-005 on the laptop. VULN-005 is marked "not wanted" for now; the grndlab plan (memory spec §12.2, Appendix H) stays as written for a later headless box.
 **Changes:** chat spec `2026-11-27-kronbot-chat-design.md` §2 "Permissions" (see §9).
@@ -82,7 +82,7 @@ Built-in rules, each with an on/off switch in Settings → "Ask me first" (scree
 | Send messages or mail | `mail`, `sendmail`, `mutt`; MCP tools whose name holds `send`, `post`, `reply`, `publish` or `create_message` (for example a Gmail, Slack or Telegram server) |
 | Spend money | MCP tools of known payment servers (Stripe, RevenueCat write calls) with `create`, `charge`, `refund`, `pay`, `purchase` in the name |
 | Run as admin | `sudo`, `su`, `doas`, `pkexec`; writing a file under `/etc`, `/usr`, `/boot`, `/var/lib` with a file tool |
-| Install or remove software | `apt`/`apt-get`/`dpkg`/`snap`/`flatpak`/`brew` install, remove or upgrade; `npm`/`pnpm`/`yarn` with `-g`/`--global`; `pip install` with `--user` or outside an active virtual env; `cargo install` |
+| Install or remove software | `apt`/`apt-get`/`dpkg`/`snap`/`flatpak`/`brew` install, remove or upgrade; `npm`/`pnpm`/`yarn` with `-g`/`--global`; `pip install --user`; `cargo install` (plain `pip install` passes: the hook cannot see a virtual env) |
 
 Plus **your own patterns** (Settings, a short list): a command prefix such as `terraform apply` or `kubectl delete`. Matching is on the command's leading words after the prefixes above are skipped. *[Claude's call: small and useful; full regex is not needed.]*
 
@@ -117,7 +117,7 @@ A new job field **Permissions** with three choices (job editor; Kronbot default 
 | Tool list | Today's behaviour (`allowed_tools`, pinning and path-scoped file tools for clean runs) |
 | Skip all checks | Today's `dangerously_skip_permissions` |
 
-- **New Kronbot jobs and every chat:** "Full access, ask first".
+- **New Kronbot jobs and every chat:** "Full access, ask first". No separate default on the bot for v1 *[changed while planning: YAGNI]*.
 - **Existing jobs:** unchanged. Plain jobs and layout 1 bots are frozen; the golden tests (`plain_job_args_unchanged_golden`, `kronbot_inherits_model_and_tools_job_wins`, `memory_contract_exact_text`) stay green untouched. The owner switches a job by hand.
 - **Maintenance runs** (sleep, memory test, priming check) ignore this setting: always clean tool list, pinned, no hook.
 
@@ -183,7 +183,7 @@ CREATE INDEX idx_ask_pending ON ask_requests(state, created_at);
 | Status bar | Segment "N waiting for you" (amber), click opens Home |
 | Run page | Status "Finished, N actions refused", amber log lines, "Run again, allow this once" and "Dismiss" (04) |
 | Settings → Ask me first | Built-in rules with switches, own patterns, the wait times (05) |
-| Notification | Jobs only. Title "<bot> wants to <rule verb>", body the command and the deadline, **buttons Deny and Allow once** (A12). Sent and held by the waiting hook itself, so it works when the app is closed. **Linux:** `notify-send --action=deny=Deny --action=allow=Allow\ once` (libnotify 0.8.3 on Jace's laptop; the chosen action is printed on stdout); the hook writes the decision through the same compare-and-swap; clicking the body opens Home; a decision made elsewhere closes it. **macOS:** banner notifications from `osascript` cannot carry buttons, so the hook shows a small dialog with the two buttons and a give-up time (`display dialog … buttons {"Deny","Allow once"} giving up after <seconds>`) *[Claude's call; a signed helper with real notification actions is the later upgrade]*. **Windows:** not supported (as the notifier today). If the notifier is `none`, asks still show in the app and the status bar, and the job editor says "You won't be told when a job asks — turn on desktop alerts" |
+| Notification | Jobs only. Title "<bot> wants to <rule verb>", body the command and the deadline, **buttons Deny and Allow once** (A12). Sent by the **runner** (not the hook): the hook runs inside the clean environment, which has no desktop session bus, while the runner keeps the real environment. The runner watches its own run's pending requests, so it works when the app is closed. *[Changed while planning, 2026-11-28.]* **Linux:** `notify-send --action=deny=Deny --action=allow=Allow\ once` (libnotify 0.8.3 on Jace's laptop; the chosen action is printed on stdout); the hook writes the decision through the same compare-and-swap; clicking the body opens Home; a decision made elsewhere closes it. **macOS:** banner notifications from `osascript` cannot carry buttons, so the hook shows a small dialog with the two buttons and a give-up time (`display dialog … buttons {"Deny","Allow once"} giving up after <seconds>`) *[Claude's call; a signed helper with real notification actions is the later upgrade]*. **Windows:** not supported (as the notifier today). If the notifier is `none`, asks still show in the app and the status bar, and the job editor says "You won't be told when a job asks — turn on desktop alerts" |
 | CLI | `kronloopctl ask list`, `ask allow <id>`, `ask deny <id>`, `ask rules [--enable/--disable <key>] [--add-pattern <p>] [--remove <key>]`. Text output in device time |
 
 UI rules as in `design/runtimes/UX-RULES.md`: orange only on the card (the one place to act), selected = ink, one primary button.
