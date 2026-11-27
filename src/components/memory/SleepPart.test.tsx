@@ -274,3 +274,36 @@ it("apply_superseded_is_said_once_in_the_row", async () => {
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(screen.queryByText("Held for you")).not.toBeInTheDocument();
 });
+
+const work = {
+  needs_model: true, pending_notes: [{ id: "n-1", text: "The CI runs on Fridays." }], candidates: [],
+  duplicate_skills: [["skills/a.md", "skills/b.md"]], over_limit: [], overrides: [], review_skills: [], digests_to_polish: [],
+};
+
+it("preview_sleep_calls_ipc_and_shows_backend_state", async () => {
+  setup({ rows: [] }, { memory_sleep_dry_run: () => work });
+  fireEvent.click(await screen.findByRole("button", { name: "Preview tonight's sleep" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("memory_sleep_dry_run", { bot: "bot1" }));
+  expect(await screen.findByRole("status")).toHaveTextContent("Preview ready. Nothing was started or changed.");
+  const list = screen.getByRole("list", { name: "Sleep preview" });
+  expect(list).toHaveTextContent("Note: The CI runs on Fridays.");
+  expect(list).toHaveTextContent("Skills that look alike: skills/a.md and skills/b.md");
+  expect(screen.getByText("The sleep would ask the model about this work.")).toBeInTheDocument();
+  expect(invoke).not.toHaveBeenCalledWith("memory_sleep_now", expect.anything());
+  expect(screen.getByText("No sleeps yet.")).toBeInTheDocument();
+});
+
+it("preview_sleep_failure_shows_reason_and_restores", async () => {
+  setup({ rows: [] }, { memory_sleep_dry_run: () => { throw refused("previewing a sleep is refused inside a run"); } });
+  fireEvent.click(await screen.findByRole("button", { name: "Preview tonight's sleep" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not preview the sleep: previewing a sleep is refused inside a run");
+  expect(screen.queryByRole("list", { name: "Sleep preview" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Preview tonight's sleep" })).toBeEnabled();
+});
+
+it("preview_sleep_with_no_work_says_so", async () => {
+  setup({ rows: [] }, { memory_sleep_dry_run: () => ({ ...work, needs_model: false, pending_notes: [], duplicate_skills: [] }) });
+  fireEvent.click(await screen.findByRole("button", { name: "Preview tonight's sleep" }));
+  expect(await screen.findByText("Nothing for the sleep to do now.")).toBeInTheDocument();
+  expect(screen.getByText("No model work: the sleep would run without the model.")).toBeInTheDocument();
+});
