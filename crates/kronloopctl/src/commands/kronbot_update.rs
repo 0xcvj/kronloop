@@ -1,4 +1,4 @@
-use super::kronbot_settings::{clearable, list, memory_flag, read_text};
+use super::kronbot_settings::{clearable, list, memory_flag, read_text, trust_policy};
 use crate::{cli::KronbotUpdate, runtime::Runtime};
 use kronloop_core::audit::kronbot_events;
 use kronloop_core::kronbot::KronbotPatch;
@@ -34,8 +34,17 @@ pub async fn run(rt: &Runtime, args: KronbotUpdate, json: bool) -> anyhow::Resul
         }
         .into());
     }
+    // Nor loosen its own memory trust policy.
+    let policy = trust_policy(st)?;
+    if policy.is_some() {
+        crate::memory_ops::refuse_in_run(
+            kronloop_core::env_mode::in_run(),
+            "changing the trust policy",
+        )?;
+    }
 
     let bot = rt.repo.get_kronbot(&args.slug).await?;
+    let policy_before = rt.repo.memory_settings(&bot.id).await?.trust_policy;
     let patch = KronbotPatch {
         name: args.name,
         role: args.role,
@@ -65,7 +74,14 @@ pub async fn run(rt: &Runtime, args: KronbotUpdate, json: bool) -> anyhow::Resul
         .repo
         .update_kronbot(&rt.dirs, &bot.id, patch, "cli")
         .await?;
-    kronbot_events::emit_kronbot_update(&*rt.audit_sink, &bot, &b, &rt.ctx);
+    let mut fields = kronbot_events::changed_fields(&bot, &b);
+    if let Some(policy) = policy {
+        rt.repo.set_trust_policy(&b.id, policy).await?;
+        if policy != policy_before {
+            fields.push("memory_trust_policy");
+        }
+    }
+    kronbot_events::emit_kronbot_fields(&*rt.audit_sink, &b.id, &fields, &rt.ctx);
     if json {
         println!("{}", serde_json::to_string(&b)?);
     } else {

@@ -236,6 +236,11 @@ pub struct KronbotSettings {
     /// Size budget for MEMORY.md in characters, 500–20000 (default: 4000). Over budget is flagged, never cut.
     #[arg(long, value_name = "CHARS")]
     pub memory_limit: Option<i64>,
+    /// Memory edits by the bot (default: standard). `standard`: skill and playbook edits go live,
+    /// held when the instruction check fires or the run read web content. `strict`: skill,
+    /// playbook and instruction edits wait for your review.
+    #[arg(long, value_parser = ["standard", "strict"])]
+    pub trust_policy: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -263,7 +268,8 @@ pub struct KronbotCreate {
 #[derive(Debug, clap::Args)]
 #[command(after_help = "Examples:\n  \
 kronloopctl kronbot update threads-writer --instructions-file writer-v2.md\n  \
-kronloopctl kronbot update threads-writer --model none --memory-limit 6000")]
+kronloopctl kronbot update threads-writer --model none --memory-limit 6000\n  \
+kronloopctl kronbot update threads-writer --trust-policy strict")]
 pub struct KronbotUpdate {
     /// Kronbot slug (from `kronbot list`) or id.
     pub slug: String,

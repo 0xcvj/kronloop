@@ -1133,3 +1133,70 @@ fn kronbot_update_of_tools_runtime_cwd_secrets_refused_inside_run() {
     }
     assert_eq!(ok(&td, &["kronbot", "show", "bot"]), before);
 }
+
+/// The bot's stored trust policy, read through the core.
+fn trust_policy(td: &TempDir, bot: &str) -> kronloop_core::memory::trust::TrustPolicy {
+    core(td, async |repo, _| {
+        repo.memory_settings(bot).await.unwrap().trust_policy
+    })
+}
+
+/// `(context_kind, detail)` of every `kronbot_update` audit row, oldest first.
+fn kronbot_update_rows(td: &TempDir) -> Vec<(String, Value)> {
+    let conn = rusqlite::Connection::open(td.path().join("kronloop.db")).unwrap();
+    let mut stmt = conn
+        .prepare(
+            "SELECT context_kind, detail FROM audit_log WHERE action = 'kronbot_update' ORDER BY id",
+        )
+        .unwrap();
+    stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .unwrap()
+        .map(|r| {
+            let (kind, detail) = r.unwrap();
+            (kind, serde_json::from_str(&detail).unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn kronbot_update_trust_policy_strict_round_trips() {
+    use kronloop_core::memory::trust::TrustPolicy;
+    let td = tempfile::tempdir().unwrap();
+    let bot = layout1_bot(&td);
+    assert_eq!(trust_policy(&td, &bot), TrustPolicy::Standard);
+
+    ok(&td, &["kronbot", "update", "bot", "--trust-policy", "strict"]);
+    assert_eq!(trust_policy(&td, &bot), TrustPolicy::Strict);
+    let rows = kronbot_update_rows(&td);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].0, "cli");
+    assert_eq!(rows[0].1["kronbot_id"], bot.as_str());
+    assert_eq!(rows[0].1["extra"]["fields"], json!(["memory_trust_policy"]));
+
+    // The same value again changes nothing and writes no row.
+    ok(&td, &["kronbot", "update", "bot", "--trust-policy", "strict"]);
+    assert_eq!(kronbot_update_rows(&td).len(), 1);
+
+    ok(&td, &["kronbot", "update", "bot", "--trust-policy", "standard"]);
+    assert_eq!(trust_policy(&td, &bot), TrustPolicy::Standard);
+    assert_eq!(kronbot_update_rows(&td).len(), 2);
+
+    refused(&td, &["kronbot", "update", "bot", "--trust-policy", "loose"]);
+    assert_eq!(trust_policy(&td, &bot), TrustPolicy::Standard);
+}
+
+#[test]
+fn kronbot_update_trust_policy_refused_in_run() {
+    use kronloop_core::memory::trust::TrustPolicy;
+    let td = tempfile::tempdir().unwrap();
+    let bot = layout1_bot(&td);
+    let out = cmd(&td)
+        .env("KRONLOOP_RUN_ID", "run-1")
+        .args(["kronbot", "update", "bot", "--trust-policy", "strict"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out).0);
+    assert!(text(&out).1.contains("inside a run"), "{}", text(&out).1);
+    assert_eq!(trust_policy(&td, &bot), TrustPolicy::Standard);
+    assert!(kronbot_update_rows(&td).is_empty());
+}

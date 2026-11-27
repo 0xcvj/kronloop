@@ -37,6 +37,19 @@ pub fn memory_flag(s: &KronbotSettings) -> Option<bool> {
     s.memory.as_deref().map(|v| v == "on")
 }
 
+/// `--trust-policy` (clap already limits it to `standard` / `strict`).
+pub fn trust_policy(
+    s: &KronbotSettings,
+) -> anyhow::Result<Option<kronloop_core::memory::trust::TrustPolicy>> {
+    s.trust_policy
+        .as_deref()
+        .map(|v| {
+            kronloop_core::memory::trust::TrustPolicy::parse(v)
+                .ok_or_else(|| anyhow::anyhow!("--trust-policy must be standard or strict"))
+        })
+        .transpose()
+}
+
 /// Resolve only explicitly supplied flags; update retains the existing Codex options.
 pub fn runtime_patch(
     args: &crate::cli::RuntimeArgs,
