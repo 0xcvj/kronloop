@@ -1312,6 +1312,87 @@ async fn first_good_sleep_with_no_migration_notes_left_drops_legacy_block() {
     );
 }
 
+/// C84: with the upgrade's notes still pending, mechanical-only nights keep
+/// the legacy block on and loaded (capped, with the cut line).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn legacy_block_survives_mechanical_only_nights() {
+    use kronloop_core::memory::loader::{CUT_LEGACY, LEGACY, LEGACY_CAP};
+    let paragraphs: Vec<String> = (0..11)
+        .map(|i| format!("Paragraph {i}: {}", "remember this detail. ".repeat(40)))
+        .collect();
+    let memory_md = paragraphs.join("\n\n");
+    assert!(memory_md.chars().count() >= 9_000);
+    let h = H::with_memory(Some(&memory_md)).await;
+    let migration_pending = || async {
+        h.repo
+            .list_notes(&h.bot.id, Some(NoteState::Pending))
+            .await
+            .unwrap()
+            .iter()
+            .filter(|n| n.origin == NoteOrigin::Migration)
+            .count()
+    };
+    let pending = migration_pending().await;
+    assert!(pending > 0);
+    h.hook("sleep", DROP_ALL);
+
+    // Night 1: the bot's consolidation mode is mechanical.
+    h.sql(&format!(
+        "UPDATE kronbots SET consolidation_mode='mechanical' WHERE id='{}'",
+        h.bot.id
+    ));
+    h.sleep(&h.bot, SleepTrigger::Schedule).await;
+    // Night 2: the owner's mechanical-only sleep, a day later.
+    h.sql(&format!(
+        "UPDATE kronbots SET consolidation_mode='full' WHERE id='{}'",
+        h.bot.id
+    ));
+    h.set_now(h.base + 24 * 3_600_000);
+    run_consolidation_with(
+        &h.repo,
+        &h.dirs,
+        &h.bot.id,
+        SleepTrigger::Manual,
+        None,
+        ConsolidateOpts {
+            mechanical_only: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        h.states(&h.bot),
+        ["completed_mechanical", "completed_mechanical"]
+    );
+    assert!(h.calls().is_empty(), "no model call: {:?}", h.calls());
+    assert_eq!(migration_pending().await, pending);
+
+    assert!(
+        h.repo
+            .memory_settings(&h.bot.id)
+            .await
+            .unwrap()
+            .legacy_block,
+        "the legacy block is still on"
+    );
+    let bot = h.repo.get_kronbot(&h.bot.id).await.unwrap();
+    let ctx = h
+        .repo
+        .build_context(&h.dirs, &bot, None, "Write the weekly notes.")
+        .await
+        .unwrap();
+    let legacy = &ctx
+        .blocks
+        .iter()
+        .find(|b| b.name == LEGACY)
+        .expect("legacy block")
+        .text;
+    assert!(legacy.contains("Paragraph 0"), "still loaded: {legacy}");
+    assert!(legacy.chars().count() <= LEGACY_CAP);
+    assert!(legacy.contains(CUT_LEGACY), "{legacy}");
+    assert!(ctx.total_chars <= 16_000, "{}", ctx.total_chars);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn answering_run_cannot_change_memory() {
     let h = H::new().await;
