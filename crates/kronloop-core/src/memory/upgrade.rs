@@ -61,6 +61,20 @@ pub struct UpgradeReport {
     pub next_steps: Vec<String>,
 }
 
+/// What [`Repo::install_sleep_schedule`] did, for the owner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SleepInstallReport {
+    /// Names of the jobs installed now (sleep job first); empty when both
+    /// were already there.
+    pub installed: Vec<String>,
+    /// Both schedules existed; nothing was changed.
+    pub already_installed: bool,
+    /// The bot's sleep job name.
+    pub sleep_job: String,
+    /// The bot's sleep time as a cron expression.
+    pub cron: String,
+}
+
 fn invalid(field: &str, message: impl Into<String>) -> CoreError {
     CoreError::Validation {
         field: field.into(),
@@ -723,6 +737,103 @@ impl Repo {
         }
     }
 
+    /// Whether a layout 2 bot lacks its sleep job, or the host its due-check
+    /// job (no row, or a row switched off). Always `false` for layout 1.
+    /// Reads only.
+    pub async fn sleep_schedule_missing(&self, bot: &Kronbot) -> CoreResult<bool> {
+        if bot.memory_layout != 2 {
+            return Ok(false);
+        }
+        Ok(self.missing_schedules(bot).await?.iter().any(|m| *m))
+    }
+
+    /// (sleep job missing, due-check missing).
+    async fn missing_schedules(&self, bot: &Kronbot) -> CoreResult<[bool; 2]> {
+        let off = |j: Option<crate::job::Job>| j.is_none_or(|j| !j.enabled);
+        Ok([
+            off(self.get_job_by_name(&sleep_job_name(bot)).await?),
+            off(self.get_job_by_name(DUE_CHECK_JOB).await?),
+        ])
+    }
+
+    /// Gives a layout 2 bot the schedules an upgrade installs, for a bot
+    /// upgraded before the upgrade installed them: its sleep job (at the
+    /// bot's stored sleep time) and the host's due-check job, each only when
+    /// it is missing, with the same steps as the upgrade. When both exist
+    /// nothing changes and the report says so. Refused for a layout 1 bot
+    /// and inside a run. A failed install removes what this call installed,
+    /// so nothing is left half-installed.
+    pub async fn install_sleep_schedule(
+        &self,
+        dirs: &Dirs,
+        bot: &Kronbot,
+        installer: &dyn JobInstaller,
+        runner_path: &Path,
+    ) -> CoreResult<SleepInstallReport> {
+        refuse_in_run(crate::env_mode::in_run(), "installing the sleep schedule")?;
+        let bot = self.get_kronbot(&bot.id).await?;
+        if bot.memory_layout != 2 {
+            return Err(invalid(
+                "memory_layout",
+                "the bot is not on layout 2; upgrading it installs the sleep schedule",
+            ));
+        }
+        let sleep_job = sleep_job_name(&bot);
+        let cron = self.sleep_settings(&bot.id).await?.consolidation_cron;
+        let [sleep_missing, due_missing] = self.missing_schedules(&bot).await?;
+        let mut installed: Vec<(String, bool)> = Vec::new();
+        let mut names = Vec::new();
+        let result: CoreResult<()> = async {
+            if sleep_missing {
+                installed.push(
+                    self.install_system_job(
+                        dirs,
+                        &sleep_job,
+                        &cron,
+                        SLEEP_JOB_TIMEOUT,
+                        JobKind::Consolidation,
+                        Some(&bot.id),
+                        installer,
+                        runner_path,
+                    )
+                    .await?,
+                );
+                names.push(sleep_job.clone());
+            }
+            if due_missing {
+                installed.push(
+                    self.install_system_job(
+                        dirs,
+                        DUE_CHECK_JOB,
+                        DUE_CHECK_CRON,
+                        DUE_CHECK_TIMEOUT,
+                        JobKind::DueCheck,
+                        None,
+                        installer,
+                        runner_path,
+                    )
+                    .await?,
+                );
+                names.push(DUE_CHECK_JOB.to_string());
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(e) = result {
+            for (id, created) in installed.iter().rev() {
+                let _ = installer.uninstall(id);
+                let _ = self.remove_system_job_row(id, *created).await;
+            }
+            return Err(e);
+        }
+        Ok(SleepInstallReport {
+            already_installed: names.is_empty(),
+            installed: names,
+            sleep_job,
+            cron,
+        })
+    }
+
     /// Creates (or switches back on) one system job and installs it. The row
     /// is created disabled through `create_job_with_schedule`, gets its kind
     /// and bot, and only then is enabled and installed, so the scheduler
@@ -1145,6 +1256,112 @@ mod tests {
                 .legacy_block
         );
         assert!(f.repo.dismiss_legacy_block(&f.bot.id).await.is_err());
+    }
+
+    /// Installs all but the job named `fail`; records installs and uninstalls.
+    #[derive(Default)]
+    struct NameInstaller {
+        fail: Option<&'static str>,
+        installed: std::sync::Mutex<Vec<String>>,
+        uninstalled: std::sync::Mutex<Vec<String>>,
+    }
+    impl JobInstaller for NameInstaller {
+        fn install(&self, job: &crate::job::Job, _: &Path) -> anyhow::Result<()> {
+            if self.fail == Some(job.name.as_str()) {
+                anyhow::bail!("fake install failure");
+            }
+            self.installed.lock().unwrap().push(job.name.clone());
+            Ok(())
+        }
+        fn uninstall(&self, id: &str) -> anyhow::Result<()> {
+            self.uninstalled.lock().unwrap().push(id.to_string());
+            Ok(())
+        }
+    }
+
+    async fn enabled_system_jobs(f: &Fixture) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM jobs WHERE enabled = 1 AND kind != 'job'")
+            .fetch_one(&f.repo.pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn install_sleep_schedule_installs_missing_then_is_a_no_op() {
+        let f = Fixture::new().await;
+        let runner = Path::new("/opt/kronloop-run");
+        // Upgraded without schedules, as before plan Task 21.
+        upgrade(&f).await.unwrap();
+        let bot = f.repo.get_kronbot(&f.bot.id).await.unwrap();
+        assert!(f.repo.sleep_schedule_missing(&bot).await.unwrap());
+        f.repo
+            .set_consolidation_cron(&bot.id, "15 3 * * *")
+            .await
+            .unwrap();
+        let rec = NameInstaller::default();
+        let r = f
+            .repo
+            .install_sleep_schedule(&f.dirs, &bot, &rec, runner)
+            .await
+            .unwrap();
+        let name = sleep_job_name(&bot);
+        assert!(!r.already_installed);
+        assert_eq!(r.installed, vec![name.clone(), DUE_CHECK_JOB.to_string()]);
+        assert_eq!(*rec.installed.lock().unwrap(), r.installed);
+        let job = f.repo.get_job_by_name(&name).await.unwrap().unwrap();
+        assert_eq!(
+            (job.kind, job.cron.as_str(), job.enabled),
+            (JobKind::Consolidation, "15 3 * * *", true)
+        );
+        assert_eq!(job.kronbot_id.as_deref(), Some(bot.id.as_str()));
+        assert!(!f.repo.sleep_schedule_missing(&bot).await.unwrap());
+
+        // Both there: nothing changes, and it says so.
+        let again = NameInstaller::default();
+        let r = f
+            .repo
+            .install_sleep_schedule(&f.dirs, &bot, &again, runner)
+            .await
+            .unwrap();
+        assert!(r.already_installed && r.installed.is_empty());
+        assert!(again.installed.lock().unwrap().is_empty());
+        assert_eq!(enabled_system_jobs(&f).await, 2);
+    }
+
+    #[tokio::test]
+    async fn install_sleep_schedule_refused_on_layout1_and_failure_leaves_nothing() {
+        let f = Fixture::new().await;
+        let runner = Path::new("/opt/kronloop-run");
+        let err = f
+            .repo
+            .install_sleep_schedule(&f.dirs, &f.bot, &NameInstaller::default(), runner)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("not on layout 2"), "{err}");
+        assert!(!f.repo.sleep_schedule_missing(&f.bot).await.unwrap());
+
+        upgrade(&f).await.unwrap();
+        // The sleep job installs, the due-check fails: the sleep job goes too.
+        let rec = NameInstaller {
+            fail: Some(DUE_CHECK_JOB),
+            ..NameInstaller::default()
+        };
+        let err = f
+            .repo
+            .install_sleep_schedule(&f.dirs, &f.bot, &rec, runner)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("scheduler install"), "{err}");
+        assert_eq!(rec.uninstalled.lock().unwrap().len(), 1);
+        assert_eq!(enabled_system_jobs(&f).await, 0);
+        let bot = f.repo.get_kronbot(&f.bot.id).await.unwrap();
+        assert!(f
+            .repo
+            .get_job_by_name(&sleep_job_name(&bot))
+            .await
+            .unwrap()
+            .is_none());
+        assert!(f.repo.sleep_schedule_missing(&bot).await.unwrap());
     }
 
     #[test]
