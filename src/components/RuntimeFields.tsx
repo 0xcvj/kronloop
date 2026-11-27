@@ -15,18 +15,21 @@ export function modelPlaceholder(value?: RuntimeSpec | null) {
 }
 
 /** Design 02: a segmented control. Selected = ink with light text (never accent). Arrow keys move, like radios. */
-export function Segmented<T extends string>({ label, options, value, onSelect }: { label: string; options: { value: T; label: string }[]; value: T; onSelect: (v: T) => void }) {
+/** An option with `disabled` stays visible but cannot be chosen; arrow keys skip it. */
+export function Segmented<T extends string>({ label, options, value, onSelect }: { label: string; options: { value: T; label: string; disabled?: boolean }[]; value: T; onSelect: (v: T) => void }) {
   return <div role="radiogroup" aria-label={label} className="flex h-[42px] gap-[3px] rounded-md border bg-muted p-[3px]">
-    {options.map((option, index) => <button type="button" role="radio" key={option.value} tabIndex={value === option.value ? 0 : -1} aria-checked={value === option.value}
+    {options.map((option, index) => <button type="button" role="radio" key={option.value} tabIndex={value === option.value ? 0 : -1} aria-checked={value === option.value} disabled={option.disabled}
       onKeyDown={event => {
         if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
         event.preventDefault();
         const n = options.length;
-        const next = event.key === "Home" ? 0 : event.key === "End" ? n - 1 : (index + (event.key === "ArrowLeft" || event.key === "ArrowUp" ? n - 1 : 1)) % n;
+        const back = event.key === "ArrowLeft" || event.key === "ArrowUp" || event.key === "End";
+        let next = event.key === "Home" ? 0 : event.key === "End" ? n - 1 : (index + (back ? n - 1 : 1)) % n;
+        for (let step = 0; step < n && options[next].disabled; step++) next = (next + (back ? n - 1 : 1)) % n;
         const button = event.currentTarget.parentElement?.children[next] as HTMLButtonElement | undefined;
         button?.focus(); button?.click();
       }}
-      className={`flex-1 rounded-[4px] text-sm transition-colors duration-150 motion-reduce:transition-none ${value === option.value ? "bg-foreground font-semibold text-background" : "font-medium text-foreground hover:bg-background/70"}`}
+      className={`flex-1 rounded-[4px] text-sm transition-colors duration-150 motion-reduce:transition-none disabled:cursor-not-allowed disabled:opacity-50 ${value === option.value ? "bg-foreground font-semibold text-background" : "font-medium text-foreground hover:bg-background/70"}`}
       onClick={() => { if (value !== option.value) onSelect(option.value); }}>{option.label}</button>)}
   </div>;
 }

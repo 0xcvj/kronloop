@@ -1,6 +1,6 @@
 import { invalidateAfter } from "@/lib/invalidate";
-import { Loader2Icon } from "lucide-react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { BellOffIcon, Loader2Icon } from "lucide-react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useEffect, useRef, useState, useCallback } from "react";
 import { useGSAP } from "@gsap/react";
 import { gsap, withMotion, DUR } from "@/lib/motion";
@@ -9,11 +9,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
-import { useCreateJob, useJob, usePrompt, useUpdateJob, useDeleteJob, useSecretNames, useKronbots, useJobCollisions, useJobs } from "@/lib/queries";
+import { useCreateJob, useJob, usePrompt, useUpdateJob, useDeleteJob, useSecretNames, useKronbots, useJobCollisions, useJobs, useMemoryNotifier } from "@/lib/queries";
 import { ipc } from "@/lib/ipc";
 import { useQueryClient } from "@tanstack/react-query";
 import { useHealth } from "@/lib/queries";
-import { RuntimeFields, modelPlaceholder, runtimeLabel } from "@/components/RuntimeFields";
+import { RuntimeFields, Segmented, modelPlaceholder, runtimeLabel } from "@/components/RuntimeFields";
 import type { EnvMode, MemoryAccess, RuntimeSpec } from "@/types/relay";
 import type { NewJob } from "@/types/relay";
 import { SchedulePicker } from "@/components/SchedulePicker";
@@ -34,7 +34,11 @@ const defaultForm: NewJob = {
   dangerously_skip_permissions: false,
   post_run_hook: null,
   secret_keys: [],
+  ask_first: null,
 };
+
+/** The job's "Permissions" (spec §4.4). "skip" is the old `dangerously_skip_permissions`. */
+type Permission = "ask" | "tools" | "skip";
 
 export default function Editor() {
   const { id } = useParams();
@@ -93,6 +97,7 @@ export default function Editor() {
       dangerously_skip_permissions: job.dangerously_skip_permissions,
       post_run_hook: job.post_run_hook,
       secret_keys: job.secret_keys,
+      ask_first: job.ask_first ?? false,
     });
   }, [job?.id]);
 
@@ -100,6 +105,16 @@ export default function Editor() {
     if (savedPrompt === undefined) return;
     setForm((prev) => ({ ...prev, prompt_body: savedPrompt }));
   }, [savedPrompt]);
+
+  // "Full access, ask first" needs Claude Code. A new Kronbot job starts with it;
+  // an unanswered choice on another runtime falls back to the tool list.
+  const isClaude = (effectiveRuntime?.kind ?? "claude") === "claude";
+  const permission: Permission = form.dangerously_skip_permissions ? "skip"
+    : isClaude && (form.ask_first ?? (isNew && !!kronbotId)) ? "ask" : "tools";
+  const { data: notifier } = useMemoryNotifier();
+  function choosePermission(next: Permission) {
+    setForm(prev => ({ ...prev, ask_first: next === "ask", dangerously_skip_permissions: next === "skip" }));
+  }
 
   const create = useCreateJob();
   const update = useUpdateJob(id || "");
@@ -110,9 +125,9 @@ export default function Editor() {
     try {
       if (isNew) {
         // Retain the created id if assignment fails, so retry never creates a duplicate.
-        const newId = createdId ?? (await create.mutateAsync(form)).id;
+        const newId = createdId ?? (await create.mutateAsync({ ...form, ask_first: null })).id;
         setCreatedId(newId);
-        await ipc.updateJob(newId, { ...form, timeout_sec: form.timeout_sec ?? undefined, kronbot_id: kronbotId || null, runtime });
+        await ipc.updateJob(newId, { ...form, timeout_sec: form.timeout_sec ?? undefined, kronbot_id: kronbotId || null, runtime, ask_first: permission === "ask" });
       } else {
         await update.mutateAsync({
           name: form.name, cron: form.cron,
@@ -124,6 +139,7 @@ export default function Editor() {
           post_run_hook: form.post_run_hook,
           secret_keys: form.secret_keys,
           kronbot_id: kronbotId || null, runtime,
+          ask_first: permission === "ask",
         });
       }
       sessionStorage.removeItem(DRAFT_KEY);
@@ -166,7 +182,7 @@ export default function Editor() {
       <RuntimeFields
         ollamaDown={(health?.runtimes ?? []).some(r => r.segment.level !== "ok" && r.segment.label.toLowerCase().includes("ollama"))}
         modelField={<div className="space-y-2"><Label htmlFor="job-model">Model</Label><Input id="job-model" className="font-mono" value={form.model ?? ""} placeholder={((effectiveRuntime?.kind ?? "claude") === (selectedKronbot?.default_runtime?.kind ?? "claude") ? selectedKronbot?.default_model : null) ?? modelPlaceholder(effectiveRuntime)} onChange={e => setForm({ ...form, model: e.target.value || null })} /></div>}
-        toolsField={<div className="space-y-2"><Label htmlFor="job-tools">Tools (comma separated)</Label><Input id="job-tools" value={form.allowed_tools?.join(", ") ?? ""} placeholder={selectedKronbot?.default_tools?.join(", ") ?? "Claude Code default"} onChange={e => setForm({ ...form, allowed_tools: e.target.value ? e.target.value.split(",").map(tool => tool.trim()) : null })} /></div>}
+        toolsField={permission === "tools" && <div className="space-y-2"><Label htmlFor="job-tools">Tools (comma separated)</Label><Input id="job-tools" value={form.allowed_tools?.join(", ") ?? ""} placeholder={selectedKronbot?.default_tools?.join(", ") ?? "Claude Code default"} onChange={e => setForm({ ...form, allowed_tools: e.target.value ? e.target.value.split(",").map(tool => tool.trim()) : null })} /></div>}
         value={effectiveRuntime} onChange={next => setRuntime(next ?? (selectedKronbot?.default_runtime && selectedKronbot.default_runtime.kind !== "claude" ? { kind: "claude" } : null))} />
       {runtime && selectedKronbot && <button type="button" className="text-xs underline text-muted-foreground" onClick={() => setRuntime(null)}>Use Kronbot runtime ({runtimeLabel(selectedKronbot.default_runtime)})</button>}
         {effectiveRuntime && effectiveRuntime.kind !== "claude" && (form.allowed_tools?.length ?? 0) > 0 && (
@@ -191,17 +207,25 @@ export default function Editor() {
         <Label className="text-sm font-semibold normal-case tracking-normal text-foreground">Enabled</Label>
       </div>
 
-      <div className="flex items-start gap-3">
-        <Switch
-          checked={form.dangerously_skip_permissions}
-          onCheckedChange={v => setForm({ ...form, dangerously_skip_permissions: v })}
-        />
-        <div>
-          <Label className="text-sm font-semibold normal-case tracking-normal text-foreground">Skip permission prompts</Label>
-          <p className="text-xs text-muted-foreground mt-1 max-w-md">
-            {effectiveRuntime?.kind === "gemini" ? "Gemini runs with --yolo: every tool and shell command is allowed. Off: file edits only." : effectiveRuntime?.kind === "codex" ? "Codex bypasses approvals and its sandbox. Off: workspace writes only." : "Claude Code runs with --dangerously-skip-permissions so scheduled jobs can use tools without human approval."}
-          </p>
-        </div>
+      <div className="space-y-2">
+        <Label asChild><span>Permissions</span></Label>
+        <Segmented label="Permissions" value={permission} onSelect={choosePermission} options={[
+          { value: "ask", label: "Full access, ask first", disabled: !isClaude },
+          { value: "tools", label: "Tool list" },
+          { value: "skip", label: "Skip all checks" },
+        ]} />
+        {!isClaude && <p className="text-[12.5px] font-medium text-muted-foreground">Needs Claude Code</p>}
+        <p className="text-[12.5px] text-muted-foreground max-w-md">
+          {permission === "ask" ? "Claude Code can do anything you can. Actions on your Ask me first list (Settings) wait for your OK."
+            : permission === "skip" ? (effectiveRuntime?.kind === "gemini" ? "Gemini runs with --yolo: every tool and shell command is allowed." : effectiveRuntime?.kind === "codex" ? "Codex runs without approvals or file limits." : "Claude Code runs with --dangerously-skip-permissions: every tool is allowed, nothing asks.")
+            : effectiveRuntime?.kind === "gemini" ? "File edits only." : effectiveRuntime?.kind === "codex" ? "Workspace writes only." : "Only the tools in the list. Empty: Claude Code's default."}
+        </p>
+        {permission === "ask" && notifier?.notifier === "none" && (
+          <div role="note" aria-label="No alerts" className="flex items-center gap-2.5 rounded-md border-l-[3px] border-amber-500 bg-amber-100 px-3.5 py-2.5 text-[13px] font-medium text-amber-800">
+            <BellOffIcon aria-hidden="true" className="size-4 shrink-0 text-amber-500" />
+            <span>You won't be told when a job asks — turn on desktop alerts in <Link to="/owner" className="underline">Owner → Alerts</Link>.</span>
+          </div>
+        )}
       </div>
 
       {kronbotId && (isNew ? createdId : id) && <CollisionWarning jobId={(isNew ? createdId : id)!} />}

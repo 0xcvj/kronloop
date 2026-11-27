@@ -130,7 +130,7 @@ it("editor_permissions_notifier_none_hint_links_to_alerts", async () => {
 
 it("editor_permissions_no_hint_with_desktop_alerts", async () => {
   renderNew("/editor/new?kronbot=bot1", "desktop");
-  await waitFor(() => expect(invoke).toHaveBeenCalledWith("memory_get_notifier", expect.anything()));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("memory_get_notifier"));
   await waitFor(() => expect(choice("Full access, ask first")).toHaveAttribute("aria-checked", "true"));
   expect(screen.queryByRole("note", { name: "No alerts" })).not.toBeInTheDocument();
 });

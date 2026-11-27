@@ -44,6 +44,8 @@ it("Editor prefills Kronbot and assigns after creating the job", async () => {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<QueryClientProvider client={qc}><MemoryRouter initialEntries={["/editor/new?kronbot=b1"]}><Routes><Route path="/editor/:id" element={<Editor />} /><Route path="/" element={<p>Saved</p>} /></Routes></MemoryRouter></QueryClientProvider>);
   expect(await screen.findByPlaceholderText("haiku")).toHaveValue("");
+  // A new Kronbot job starts on "Full access, ask first"; the tools field belongs to "Tool list".
+  fireEvent.click(screen.getByRole("radio", { name: "Tool list" }));
   expect(screen.getByPlaceholderText("Read")).toHaveValue("");
   expect(screen.getByLabelText("Kronbot")).toHaveValue("b1");
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
