@@ -1,6 +1,49 @@
 # Kronbot memory — handoff after M2 (all tasks merged, full suite green, hand checks open)
 
-Written 2026-11-20 at the end of the M1 build session. Updated 2026-11-22 after the first M2 task. Updated 2026-11-24 after M2 wave 2.2 (Tasks 18–20 merged); the session stopped there on Jace's instruction. Updated 2026-11-24 in a second session after M2 waves 2.3–2.5: Tasks 21–24 are merged, so every M2 task is built. Updated 2026-11-27: the full suite ran on the M2 code, and the memory code moved from UTC days to device time (Jace's decision). **Start reading at "Where the next session starts (after M2)" near the end.**
+Written 2026-11-20 at the end of the M1 build session. Updated 2026-11-22 after the first M2 task. Updated 2026-11-24 after M2 wave 2.2 (Tasks 18–20 merged); the session stopped there on Jace's instruction. Updated 2026-11-24 in a second session after M2 waves 2.3–2.5: Tasks 21–24 are merged, so every M2 task is built. Updated 2026-11-27: the full suite ran on the M2 code, and the memory code moved from UTC days to device time (Jace's decision). **Start reading at "Session 2026-11-27 (day)" just below; older state follows.**
+
+## Session 2026-11-27 (day): follow-ups, alerts, security audit and fixes — START HERE
+
+Jace's words: "Lets do 2), 3), 4) . end to end" (2 = what the pilot needs, 3 = small follow-ups, 4 = older Kronloop items). Local `feat/kronbot-memory` tip `cfa4e97` (plus this handoff commit), **74 commits ahead of `origin/feat/kronbot-memory` (`392198c`), NOT pushed; `main` untouched** (v0.7.1 `8cd7565`).
+
+**Rules that held this session (still in force):** quick tests only, by filter; no `cargo test --workspace` without Jace's go (it was NOT run today); no model calls; never `~/.local/share/kronloop/`; no real scheduler; no preview without his OK; device time; `opus-implementer` lanes at medium effort, coordinator reviews and merges `--no-ff`.
+
+**Done by Jace's go:** tag `v0.7.1` on `main` `8cd7565` pushed at ~09:40 CET. At 12:50 no `v0.7.1` draft release exists (`gh release list`); the token cannot read Actions (403). **Jace must check the Actions tab** for the release run.
+
+**Merged today (each: coordinator reran fmt, clippy and the lane's test groups by filter, all green):**
+- `e1e2366` sleep-schedule install end to end: core `install_sleep_schedule`, health Warn "no sleep schedule — install it", `kronloopctl memory sleep-install`, Tauri `memory_sleep_install`, Sleep part button.
+- `d00baaa` desktop alert channel (Jace chose desktop notifications): `notify-send` (Linux) / `osascript` argv (macOS) / Windows refused "not supported yet"; `memory config --notifier none|desktop`, `memory notify-test`, Tauri `memory_get/set_notifier`, `memory_notify_test`, Owner page "Alerts" section. Default stays `none`. Unverified on a real desktop session: `notify-send` from a systemd user unit needs the session D-Bus address.
+- `265e56d` run log lines in device time with offset (`2026-11-27 09:41:03.123 +01:00`, `localtime::log_stamp`); clock-change days tested in real zones (Amsterdam, Azores) through `localtime::in_real_zone` (child process with `TZ`, skipped when zoneinfo is missing).
+- `52616a6` `memory test run --layer 2` through the runner (`kronloop-run --memory-test`, counts against the upkeep budget, takes both locks), Tauri `memory_test_run` / `memory_sleep_dry_run`, Test part "Run test now" and Sleep part "Preview tonight's sleep".
+- `9a1cd9a` audit rows for Kronbot create/update/delete/memory set/revert from CLI and desktop (`audit/kronbot_events.rs`), Audit Log words for them.
+- `3e2a7b0` tidy-ups: desktop treats a stale proposal approve as `superseded` refusal; `memory health` Error now exits **3** (command failure stays 2; coordinator call); CLI/desktop revert keeps the old `updated_at`; `SystemRun.run_id` written to the audit log; `memory_seen_hosts` + `kronloopctl memory hosts` + Review part uses it; put-back cap (3 failures) + `kronloopctl memory recover` + Tauri `memory_recover` + Safety part "Try again" (coordinator call: Safety part, not Sleep part); flaky `judge_hits_its_cap` / `fix_pass_and_answer_each_hit_their_cap` made deterministic with the debug-only `KRONLOOP_SLEEP_DEADLINE_MS` (20/20 under load).
+- Security audit (PYA, report given in the session at 12:0x; score 84.9, grade C because coverage was 39%). Fixed and merged:
+  - `0d04a5c` **VULN-001 (HIGH):** sleep output is shape-checked (body and frontmatter, new reject `instruction_check`), carries exposed taint (`Scratch.had_exposed`), and is `clean` only when the upkeep run was pinned (`Scratch.pinned`).
+  - `cfa4e97` **VULN-002 (HIGH):** odd files never stay in `memory/` (run mode: put back; hand edits: moved to `kronbots/<id>/set-aside/<stamp>/`, fail closed to removal; allowlist `.obsidian/`, `.trash/`, `.DS_Store`, `Thumbs.db`); upkeep answer and priming calls run with cwd = an empty per-call folder, memory read by path.
+  - `6e05924` CI: actions pinned by SHA, Dependabot, `permissions: contents: read`, no persisted checkout credentials, Apple secrets only on the build step, `SHA256SUMS` on releases, provenance only when the repo is public (it is private), `.gitignore` key files, `shadcn` moved to devDependencies.
+  - `f8428bf` small fixes: injected secrets masked in run logs and logs 0600; cron normalized and control characters refused; runner path quoted in systemd/cron; every job and Kronbot write refused inside a run (consistency, not a boundary); layout 2 lock error defers instead of running without the lock; strict policy applies to hand edits.
+
+**Open for Jace (decisions):**
+1. **VULN-003:** keep `standard` as the default trust policy, or default to `strict` for bots whose jobs can use a shell or the web (spec rev-4 question 2). Coordinator recommends strict for those bots.
+2. **Quarantined bot + hand edits:** should hand edits to a quarantined bot be put back? Today the owner's text wins; the risk is a write from another bot or a background process counted as his. Not changed.
+3. **P3 chat spec** `docs/superpowers/specs/2026-11-27-kronbot-chat-design.md` (draft, Jace said "Build it now", spec + plan before code): five open questions in §7, first: in-app first vs Telegram first. Plan not written yet; no chat code.
+4. **Windows check:** needs `sudo apt install -y mingw-w64` (Jace runs it); the Rust target `x86_64-pc-windows-gnu` is already added. Then a lane runs `cargo check --target x86_64-pc-windows-gnu` and fixes what breaks.
+5. **Full suite** (`cargo test --workspace --offline --no-fail-fast`, ~5 min): not run since 9e2c27b; needs his go.
+6. Calls made by the coordinator today (for his review): health Error exit 3; put-back "Try again" in the Safety part; set-aside instead of deletion for hand-dropped files; provenance only on public builds; call 46 (a cut fix pass's partial output still goes live if it passes checks) still open.
+
+**Security findings still open** (from the audit; not fixed): VULN-003 (decision above); VULN-005 hard boundary (separate OS user, planned); VULN-006 clean env keeps `XDG_RUNTIME_DIR` (keyring reachable); VULN-007 Claude `--allowed-tools` only additive on unpinned runs; VULN-008 Codex/Gemini config not isolated (`CODEX_HOME`; part 3 of the VULN-002 lane, skipped); VULN-009 instruction check bypasses (confusables, multi-line, download-then-run); VULN-010 clean runs can read external-labelled files; VULN-011 removals/supersedes never gated; VULN-013 digests written outside a run keep their own trust label; VULN-014 run can write its own `manifest.json` / suppress strikes; VULN-015 held-sleep apply re-reads bot-writable scratch; VULN-019 Tauri `csp: null` (needs a preview check, so not changed blind); VULN-025 unit file modes / hardening; VULN-026 unsigned installers (SHA256SUMS now added); VULN-027 emptying files bypasses the removal guard; VULN-030 post-run hook gets the full runner env; VULN-031 `Task` counted as clean tool. Also: Gemini `--include-directories` may load `GEMINI.md` from memory (lowered by the odd-file fix, not verified).
+
+**Not verified by anyone:** the app was not built or opened on any of today's code; no notification was ever shown on a real desktop; no workflow ran with the new CI files; nothing on macOS or Windows; no real CLI call.
+
+**Known confusions today:**
+- The coordinator said `priming_recall` was never written (searched the wrong table name); it is written in `memory_test_runs`.
+- Lanes that report "waiting on its own background work" were running their own tests; SendMessage to a running lane is queued until its next tool round and worked.
+- The automated security-guidance review fired twice on lane commits (frontmatter not checked in sleep; denylist / fail-open in set-aside). Both were real and fixed in the same lane before merge.
+- `in_run()` refusals are consistency only; a verifier showed a shell-capable run gains nothing new from them. Do not describe them as a security boundary.
+
+**How the lanes ran:** worktrees `~/dev/relay-km-{a,b,c,d,e}` (d and e added today; a, b, d have real `node_modules`; all have `src-tauri/binaries`). `km-c` still on `km/wave1-c` (merged). Branches `km/wave1-*`, `km/wave2-*`, `km/sec-*`, `km/ci-hardening` are all merged and can be deleted. PYA audit: 9 read-only reviewers, 6 verifiers; trufflehog timed out (scans `node_modules`).
+
+**Where the next session starts:** ask Jace for the six open points above; with his answers either write the P3 chat plan, run the Windows lane, or take the next security items (VULN-006/011/014/015 are small and contained; VULN-008 needs a check of Codex sign-in with an isolated `CODEX_HOME`). Push only on his word.
 
 ## Rules that hold in every session (read first)
 
