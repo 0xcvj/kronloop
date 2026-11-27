@@ -154,6 +154,9 @@ mod tests {
         assert!(err.contains("`notify-send` was not found"), "{err}");
         fake_tool(&f.root, 2);
         let err = notify_test(&f.repo, &make).await.unwrap_err().to_string();
-        assert!(err.contains("exit 2") && err.contains("no session bus"), "{err}");
+        assert!(
+            err.contains("exit 2") && err.contains("no session bus"),
+            "{err}"
+        );
     }
 }

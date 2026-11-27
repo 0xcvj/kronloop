@@ -808,7 +808,10 @@ fn notify_test_reports_why_it_failed() {
     // The tool fails: its exit code and message come back.
     fake_notify_send(&td, 1);
     let err = refused(&td, &["memory", "notify-test"]);
-    assert!(err.contains("exit 1") && err.contains("no session bus"), "{err}");
+    assert!(
+        err.contains("exit 1") && err.contains("no session bus"),
+        "{err}"
+    );
 }
 
 #[test]
