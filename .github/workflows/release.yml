@@ -60,27 +60,10 @@ jobs:
       #            APPLE_TEAM_ID   → signed + notarized .dmg
       #   Windows: WINDOWS_CERTIFICATE (base64 .pfx), WINDOWS_CERTIFICATE_PASSWORD
       #            → signed .msi/.exe (also set bundle.windows.certificateThumbprint)
-      # Values are only exported when present, because Tauri treats an empty
+      # The APPLE_* secrets go only to the `Build Tauri` step's env (not to
+      # GITHUB_ENV, which every later step would see). That step unsets them
+      # when APPLE_CERTIFICATE is empty, because Tauri treats an empty
       # APPLE_CERTIFICATE as "sign with this" and fails.
-      - name: Enable macOS signing (only if secrets are set)
-        if: runner.os == 'macOS'
-        shell: bash
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          if [ -n "$APPLE_CERTIFICATE" ]; then
-            for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
-              echo "$v=${!v}" >> "$GITHUB_ENV"
-            done
-            echo "macOS signing: on"
-          else
-            echo "macOS signing: off (no APPLE_CERTIFICATE secret)"
-          fi
       - name: Import Windows signing certificate (only if secrets are set)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -105,7 +88,23 @@ jobs:
         # them. Must run BEFORE `tauri build` so bundling picks them up.
         run: node scripts/stage-sidecar.mjs --release --target=${{ matrix.target }}
       - name: Build Tauri
-        run: pnpm tauri build --target ${{ matrix.target }}
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE" ]; then
+            echo "macOS signing: on"
+          else
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+            if [ "$RUNNER_OS" = "macOS" ]; then echo "macOS signing: off (no APPLE_CERTIFICATE secret)"; fi
+          fi
+          pnpm tauri build --target "$TARGET"
       - name: List bundle output (debug)
         # If this tree is empty the upload glob silently uploads nothing and
         # the `release` job fails with "pattern does not match".
