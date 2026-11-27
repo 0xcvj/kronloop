@@ -60,7 +60,10 @@ pub enum RunFlag {
     SecretSuspect(String),
     /// A symlink, FIFO, folder named like a file, file over the size cap,
     /// non-UTF-8 file or name, BOM / CRLF / missing frontmatter (repaired),
-    /// or a changed file outside the knowledge layout.
+    /// or a changed file outside the knowledge layout. Such a file never
+    /// stays: a new one is removed (with its new empty folders), a changed
+    /// one restored from its before-copy. That includes a file the owner
+    /// dropped by hand: only knowledge files are supported memory files.
     OddFile(String),
     /// A read-only or quarantined run changed this file; it was put back.
     ReadOnlyRestored(String),
