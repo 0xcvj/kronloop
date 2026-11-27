@@ -335,5 +335,7 @@ export interface BotMemoryHealth {
   review_items: number;
   quarantined: boolean;
   legacy_block: boolean;
+  /** A layout 2 bot with no sleep job (or no due-check): it never sleeps on its own. */
+  sleep_schedule_missing: boolean;
 }
 export interface JobCollision { other_job: string; at: number; overlap_sec: number }

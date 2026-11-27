@@ -967,6 +967,42 @@ pub async fn set_sleep_time(
     result
 }
 
+/// `memory sleep-install` / `memory_sleep_install`: gives a layout 2 bot
+/// the sleep job (and the host the due-check job) when missing, at the
+/// bot's stored sleep time. Both there: nothing changes, `already_installed`.
+/// A failed install leaves nothing installed and says why.
+pub async fn install_sleep_schedule(
+    repo: &Repo,
+    dirs: &kronloop_core::paths::Dirs,
+    bot_ident: &str,
+    installer: &dyn kronloop_core::job_install::JobInstaller,
+    runner_path: &Path,
+    in_run: bool,
+    audit: &Audit<'_>,
+) -> CoreResult<serde_json::Value> {
+    let mut bot_id = None;
+    let result = async {
+        refuse_in_run(in_run, "installing the sleep schedule")?;
+        let bot = layout2_bot(repo, bot_ident).await?;
+        bot_id = Some(bot.id.clone());
+        let r = repo
+            .install_sleep_schedule(dirs, &bot, installer, runner_path)
+            .await?;
+        Ok(serde_json::json!({
+            "installed": r.installed, "already_installed": r.already_installed,
+            "job": r.sleep_job, "cron": r.cron, "time": cron_time(&r.cron),
+        }))
+    }
+    .await;
+    audit.record(
+        "memory_sleep_install",
+        bot_id.as_deref(),
+        bot_ident,
+        &result,
+    );
+    result
+}
+
 /// `memory test list` / `memory_test_list`: `status` `None` = every status.
 pub async fn test_list(
     repo: &Repo,

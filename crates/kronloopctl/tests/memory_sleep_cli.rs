@@ -302,6 +302,129 @@ fn upgrade_install_failure_leaves_bot_on_layout1() {
     );
 }
 
+// ---- sleep-install (a bot upgraded before upgrades installed its schedule) ----
+
+/// A layout 2 bot upgraded the old way: no sleep job, no due-check.
+fn bot_without_schedule(td: &TempDir) -> String {
+    let id = layout1_bot(td);
+    let bot_id = id.clone();
+    core(td, async move |repo, dirs| {
+        let b = repo.get_kronbot(&bot_id).await.unwrap();
+        repo.upgrade_to_layout2(dirs, &b).await.unwrap();
+    });
+    id
+}
+
+fn system_jobs(td: &TempDir) -> String {
+    one(
+        td,
+        "SELECT count(*) FROM jobs WHERE enabled=1 AND kind!='job'",
+    )
+}
+
+#[test]
+fn sleep_install_installs_missing_schedule_and_health_clears() {
+    let td = tempfile::tempdir().unwrap();
+    bot_without_schedule(&td);
+    assert_eq!(system_jobs(&td), "0");
+    let health = run(&td, &["memory", "health", "--bot", "bot"]);
+    assert_eq!(health.status.code(), Some(1));
+    assert!(
+        text(&health).0.contains("no sleep schedule — install it"),
+        "{:?}",
+        text(&health)
+    );
+    let v = ok(&td, &["memory", "sleep-install", "--bot", "bot"]);
+    assert_eq!(v["already_installed"], false);
+    assert_eq!(
+        v["installed"],
+        serde_json::json!(["kronloop-sleep-bot", "kronloop-due-check"])
+    );
+    assert_eq!(v["time"], "22:00");
+    let log = support::systemd_log(&td);
+    for name in ["kronloop-sleep-bot", "kronloop-due-check"] {
+        assert!(
+            log.iter()
+                .any(|l| l.starts_with("systemctl --user enable --now") && l.contains(name)),
+            "{name}: {log:?}"
+        );
+    }
+    assert_eq!(system_jobs(&td), "2");
+    assert_eq!(
+        one(&td, "SELECT cron FROM jobs WHERE kind='consolidation'"),
+        "0 22 * * *"
+    );
+    let health = run(&td, &["memory", "health", "--bot", "bot"]);
+    assert!(
+        !text(&health).0.contains("no sleep schedule"),
+        "{:?}",
+        text(&health)
+    );
+    assert_eq!(
+        one(
+            &td,
+            "SELECT count(*) FROM audit_log WHERE action='memory_sleep_install' AND context_kind='cli' AND success=1"
+        ),
+        "1"
+    );
+}
+
+#[test]
+fn sleep_install_when_installed_changes_nothing() {
+    let td = tempfile::tempdir().unwrap();
+    layout2_bot(&td);
+    let before = support::systemd_log(&td).len();
+    let out = run(&td, &["memory", "sleep-install", "--bot", "bot"]);
+    assert!(out.status.success(), "{:?}", text(&out));
+    assert!(
+        text(&out).0.contains("already installed"),
+        "{:?}",
+        text(&out)
+    );
+    let v = ok(&td, &["memory", "sleep-install", "--bot", "bot"]);
+    assert_eq!(v["already_installed"], true);
+    assert_eq!(v["installed"], serde_json::json!([]));
+    assert_eq!(support::systemd_log(&td).len(), before, "nothing installed");
+    assert_eq!(system_jobs(&td), "2");
+}
+
+#[test]
+fn sleep_install_refused_for_layout1() {
+    let td = tempfile::tempdir().unwrap();
+    layout1_bot(&td);
+    let err = refused(&td, &["memory", "sleep-install", "--bot", "bot"]);
+    assert!(err.contains("layout 1"), "{err}");
+    assert!(support::systemd_log(&td).is_empty());
+    assert_eq!(system_jobs(&td), "0");
+}
+
+#[test]
+fn sleep_install_failure_leaves_nothing_installed() {
+    let td = tempfile::tempdir().unwrap();
+    bot_without_schedule(&td);
+    let out = cmd(&td)
+        .env("FAKE_SYSTEMD_FAIL", "1")
+        .args(["memory", "sleep-install", "--bot", "bot"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        text(&out).1.contains("scheduler install"),
+        "{:?}",
+        text(&out)
+    );
+    assert_eq!(system_jobs(&td), "0");
+    assert_eq!(
+        one(&td, "SELECT count(*) FROM jobs WHERE kind!='job'"),
+        "0",
+        "no row left behind"
+    );
+    assert_eq!(
+        one(&td, "SELECT memory_layout FROM kronbots WHERE slug='bot'"),
+        "2"
+    );
+}
+
 // ---- memory sleep ----
 
 #[test]

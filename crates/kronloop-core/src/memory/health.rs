@@ -30,6 +30,8 @@ pub const PENDING_NOTES_WARN: i64 = 40;
 pub const REVIEW_ITEM_WARN_MS: i64 = 7 * DAY_MS;
 /// A run manifest open longer than this is a warning.
 pub const OPEN_MANIFEST_WARN_MS: i64 = DAY_MS;
+/// The health line of a layout 2 bot without its sleep schedule.
+pub const SLEEP_SCHEDULE_MISSING: &str = "no sleep schedule — install it";
 /// How far ahead `job_collisions` looks.
 pub const COLLISION_WINDOW_MS: i64 = 7 * DAY_MS;
 
@@ -46,6 +48,9 @@ pub struct BotMemoryHealth {
     pub review_items: i64,
     pub quarantined: bool,
     pub legacy_block: bool,
+    /// A layout 2 bot with memory on has no sleep job (or the host no
+    /// due-check job): it never sleeps on its own until it is installed.
+    pub sleep_schedule_missing: bool,
 }
 
 /// Two fire times of the same bot that start inside each other's timeout.
@@ -472,6 +477,10 @@ impl Repo {
         if stale > 0 {
             warns.push(format!("{stale} run manifests open for more than a day"));
         }
+        let sleep_schedule_missing = bot.memory_enabled && self.sleep_schedule_missing(bot).await?;
+        if sleep_schedule_missing {
+            warns.push(SLEEP_SCHEDULE_MISSING.into());
+        }
         // Sleep and test pause while a bot is quarantined, so overdue and
         // failure counts would only repeat the quarantine.
         let mut notes = Vec::new();
@@ -500,6 +509,7 @@ impl Repo {
             review_items,
             quarantined,
             legacy_block,
+            sleep_schedule_missing,
         })
     }
 
@@ -580,6 +590,7 @@ mod tests {
             review_items: 0,
             quarantined,
             legacy_block: false,
+            sleep_schedule_missing: false,
         }
     }
 
@@ -827,13 +838,50 @@ mod tests {
             .unwrap()
             .is_empty());
     }
+    /// A layout 2 bot with memory on and its sleep schedule installed.
     async fn layout2(f: &Fixture) -> Kronbot {
         sqlx::query("UPDATE kronbots SET memory_layout = 2, memory_enabled = 1 WHERE id = ?1")
             .bind(&f.bot.id)
             .execute(&f.repo.pool)
             .await
             .unwrap();
-        f.repo.get_kronbot(&f.bot.id).await.unwrap()
+        let bot = f.repo.get_kronbot(&f.bot.id).await.unwrap();
+        f.repo
+            .install_sleep_schedule(
+                &f.dirs,
+                &bot,
+                &FakeInstaller,
+                std::path::Path::new("/opt/kronloop-run"),
+            )
+            .await
+            .unwrap();
+        bot
+    }
+
+    #[tokio::test]
+    async fn layout2_bot_without_sleep_job_warns_with_the_fix() {
+        let f = Fixture::new().await;
+        sqlx::query("UPDATE kronbots SET memory_layout = 2, memory_enabled = 1 WHERE id = ?1")
+            .bind(&f.bot.id)
+            .execute(&f.repo.pool)
+            .await
+            .unwrap();
+        let h = &f
+            .repo
+            .memory_health(&f.dirs, Some(&f.bot.id), NOW)
+            .await
+            .unwrap()[0];
+        assert_eq!(h.level, Level::Warn);
+        assert!(h.sleep_schedule_missing);
+        assert_eq!(h.lines, vec![SLEEP_SCHEDULE_MISSING]);
+        let bot = layout2(&f).await;
+        let h = &f
+            .repo
+            .memory_health(&f.dirs, Some(&bot.id), NOW)
+            .await
+            .unwrap()[0];
+        assert_eq!(h.level, Level::Ok, "{:?}", h.lines);
+        assert!(!h.sleep_schedule_missing);
     }
 
     async fn sleep_row(f: &Fixture, id: &str, state: &str, started_at: i64) {

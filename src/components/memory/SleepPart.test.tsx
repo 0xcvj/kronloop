@@ -23,7 +23,7 @@ function sleep(over: Partial<SleepRow> = {}, figures: Partial<SleepRow["figures"
   };
 }
 function health(over: Partial<BotMemoryHealth> = {}): BotMemoryHealth[] {
-  return [{ bot_id: "bot1", slug: "scout", level: "ok", lines: [], pending_notes: 0, over_limit_files: 0, review_items: 0, quarantined: false, legacy_block: false, ...over }];
+  return [{ bot_id: "bot1", slug: "scout", level: "ok", lines: [], pending_notes: 0, over_limit_files: 0, review_items: 0, quarantined: false, legacy_block: false, sleep_schedule_missing: false, ...over }];
 }
 function sleepJob(cron: string): Partial<Job> {
   return { id: "j-sleep", name: "scout-sleep", kronbot_id: "bot1", kind: "consolidation", cron, enabled: true };
@@ -98,6 +98,44 @@ it("change_time_failure_shows_reason_and_restores", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Change time" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Could not change the sleep time: the scheduler could not install the new sleep time: denied; the sleep time stays 03:00");
   expect(input.value).toBe("03:00");
+});
+
+it("install_sleep_calls_ipc_and_shows_backend_state", async () => {
+  const state = { missing: true };
+  routeInvoke(invoke, {
+    memory_list_sleeps: () => [],
+    memory_health: () => state.missing
+      ? health({ level: "warn", lines: ["no sleep schedule — install it"], sleep_schedule_missing: true })
+      : health(),
+    list_jobs: () => state.missing ? [] : [sleepJob("0 22 * * *")],
+    memory_sleep_install: () => {
+      state.missing = false;
+      return { installed: ["kronloop-sleep-scout", "kronloop-due-check"], already_installed: false, job: "kronloop-sleep-scout", cron: "0 22 * * *", time: "22:00" };
+    },
+  });
+  renderWithClient(<SleepPart bot={fakeBot()} />);
+  expect(await screen.findByText("No sleep schedule: this bot never sleeps on its own until it is installed.")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Install sleep schedule" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("memory_sleep_install", { bot: "bot1" }));
+  expect(await screen.findByRole("status")).toHaveTextContent("Sleep schedule installed. This bot now sleeps each night at 22:00.");
+  // Refetched from the backend in place: the block is gone, the time is filled in.
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Install sleep schedule" })).not.toBeInTheDocument());
+  expect(await screen.findByText("Nothing needs a look.")).toBeInTheDocument();
+  await waitFor(() => expect((screen.getByLabelText("Sleep time") as HTMLInputElement).value).toBe("22:00"));
+});
+
+it("install_sleep_failure_shows_reason_and_restores", async () => {
+  routeInvoke(invoke, {
+    memory_list_sleeps: () => [],
+    memory_health: () => health({ level: "warn", lines: ["no sleep schedule — install it"], sleep_schedule_missing: true }),
+    list_jobs: () => [],
+    memory_sleep_install: () => { throw refused("scheduler install of kronloop-sleep-scout failed: denied"); },
+  });
+  renderWithClient(<SleepPart bot={fakeBot()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Install sleep schedule" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not install the sleep schedule: scheduler install of kronloop-sleep-scout failed: denied");
+  expect(screen.getByRole("button", { name: "Install sleep schedule" })).toBeEnabled();
+  expect(screen.getByText("No sleep schedule: this bot never sleeps on its own until it is installed.")).toBeInTheDocument();
 });
 
 it("revert_calls_ipc_and_shows_backend_state", async () => {

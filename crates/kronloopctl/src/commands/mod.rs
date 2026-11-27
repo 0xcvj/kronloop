@@ -87,6 +87,7 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
             MemoryCmd::SleepApply(a) => memory_sleep::apply(&rt, a, json).await,
             MemoryCmd::SleepDiscard(a) => memory_sleep::discard(&rt, a, json).await,
             MemoryCmd::SleepTime(a) => memory_sleep::time_cmd(&rt, a, json).await,
+            MemoryCmd::SleepInstall(a) => memory_sleep::install_cmd(&rt, a, json).await,
             MemoryCmd::Test { cmd } => memory_test::run(&rt, cmd, json).await,
         },
         Cmd::Reconcile => reconcile::run(&rt, json).await,

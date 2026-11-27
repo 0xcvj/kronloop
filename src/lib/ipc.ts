@@ -77,6 +77,16 @@ export interface SleepTimeResult {
   /** False when the bot has no sleep schedule installed. */
   installed: boolean;
 }
+/** `memory_sleep_install`: what was installed now, or that both were there. */
+export interface SleepInstallResult {
+  /** Job names installed now (sleep job first); empty when already installed. */
+  installed: string[];
+  already_installed: boolean;
+  job: string;
+  cron: string;
+  /** "HH:MM". */
+  time: string;
+}
 export type TestCategory = "single_fact" | "multi_source" | "temporal" | "update" | "abstention";
 export interface TestQuestion {
   id: string;
@@ -227,6 +237,8 @@ export const ipc = {
   /** `time`: "HH:MM", 24 hours. */
   memorySetSleepTime: (bot: string, time: string) =>
     invoke<SleepTimeResult>("memory_set_sleep_time", { bot, time }),
+  /** Installs the bot's missing sleep job (and the due-check); a no-op when both exist. */
+  memorySleepInstall: (bot: string) => invoke<SleepInstallResult>("memory_sleep_install", { bot }),
 
   // The memory test.
   memoryTestHistory: (bot: string, limit?: number | null) =>

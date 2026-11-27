@@ -368,6 +368,8 @@ pub enum MemoryCmd {
     SleepDiscard(MemSleepId),
     /// Set the bot's nightly sleep time (HH:MM, 24 h) and install its schedule again.
     SleepTime(MemSleepTime),
+    /// Install the bot's missing sleep schedule (for a bot upgraded before upgrades installed it).
+    SleepInstall(MemBot),
     /// The memory test: questions, import and export, runs and history.
     Test {
         #[command(subcommand)]
