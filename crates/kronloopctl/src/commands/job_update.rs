@@ -34,12 +34,8 @@ pub(crate) fn apply_env_access(
 }
 
 pub async fn run(rt: &Runtime, args: JobUpdate, json: bool) -> anyhow::Result<()> {
+    crate::memory_ops::refuse_here("changing a job")?;
     let j = job_by_ident(&rt.repo, &args.ident).await?;
-    crate::memory_ops::refuse_bot_job_here(
-        j.kronbot_id.as_deref(),
-        None,
-        "changing a Kronbot's job",
-    )?;
     let mut changed: BTreeSet<&'static str> = BTreeSet::new();
     let mut patch = JobPatch::default();
 

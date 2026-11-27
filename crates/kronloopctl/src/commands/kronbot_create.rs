@@ -4,6 +4,7 @@ use kronloop_core::audit::kronbot_events;
 use kronloop_core::kronbot::NewKronbot;
 
 pub async fn run(rt: &Runtime, args: KronbotCreate, json: bool) -> anyhow::Result<()> {
+    crate::memory_ops::refuse_here("creating a Kronbot")?;
     let instructions = args
         .instructions_file
         .as_deref()

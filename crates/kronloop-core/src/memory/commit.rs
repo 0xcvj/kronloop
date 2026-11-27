@@ -708,9 +708,10 @@ impl Repo {
 
     /// A difference between the folder and `memory_entities.content_hash`
     /// with no open manifest: a hand edit (`manual_external`). The entry
-    /// keeps its rank and author, the revision gets trust `exposed`, and
-    /// the owner's text wins (nothing is held). Refused while a manifest is
-    /// open: call [`Repo::recover_open_manifests`] first.
+    /// keeps its rank and author, the revision gets trust `exposed`
+    /// (`external` under the strict policy), and goes through the same gate
+    /// as a run. Refused while a manifest is open: call
+    /// [`Repo::recover_open_manifests`] first.
     pub async fn commit_hand_edits(&self, dirs: &Dirs, bot: &Kronbot) -> CoreResult<CommitReport> {
         if !manifest::list_open(dirs, &bot.id)?.is_empty() {
             return Err(CoreError::Validation {
@@ -725,6 +726,11 @@ impl Repo {
             .collect();
         let fallback: BTreeMap<String, Entity> =
             entities.into_iter().map(|e| (e.path.clone(), e)).collect();
+        // `exposed`, which the strict policy turns into `external`, as for a run.
+        let trust = match self.memory_settings(&bot.id).await?.trust_policy {
+            crate::memory::trust::TrustPolicy::Standard => Trust::Exposed,
+            crate::memory::trust::TrustPolicy::Strict => Trust::External,
+        };
         let ctx = Ctx {
             dirs,
             bot,
@@ -733,7 +739,7 @@ impl Repo {
             manifest_run: None,
             source: RevisionSource::ManualExternal,
             author: Author::Bot,
-            trust: Trust::Exposed,
+            trust,
             rank: Rank::Bot,
             orphaned: false,
             mode: Mode::HandEdit,
@@ -2961,6 +2967,32 @@ mod tests {
         assert_eq!(rd(&f, "skills/s.md"), before);
         let p = f.repo.list_proposals(Some(&f.bot.id), None).await.unwrap();
         assert_eq!(p[0].kind, ProposalKind::HeldEdit);
+    }
+
+    #[tokio::test]
+    async fn strict_bot_hand_edited_skill_is_held() {
+        // A plain skill edit (no instruction hit): the strict policy turns
+        // the hand edit's `exposed` into `external`, as it does for a run.
+        let f = Fixture::new().await;
+        f.repo
+            .set_trust_policy(&f.bot.id, crate::memory::trust::TrustPolicy::Strict)
+            .await
+            .unwrap();
+        seed(
+            &f,
+            &[("skills/s.md", &proj("skl-s-0001", "## Steps\n1. Build.\n"))],
+        )
+        .await;
+        let before = rd(&f, "skills/s.md");
+        w(
+            &f,
+            "skills/s.md",
+            &before.replace("1. Build.", "1. Build.\n2. Test."),
+        );
+        let rep = f.repo.commit_hand_edits(&f.dirs, &f.bot).await.unwrap();
+        assert_eq!(rep.held.len(), 1);
+        assert!(rep.revisions.is_empty());
+        assert_eq!(rd(&f, "skills/s.md"), before);
     }
 
     #[tokio::test]

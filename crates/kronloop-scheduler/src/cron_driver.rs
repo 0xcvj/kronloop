@@ -70,8 +70,24 @@ fn build_block(job: &Job, runner_path: &Path) -> String {
         end = end_marker(&job.id),
         name = job.name,
         cron = job.cron,
-        runner = runner_path.display(),
+        runner = cron_command_path(runner_path),
     )
+}
+
+/// The runner path as one shell word on the crontab line: single-quoted when
+/// it holds anything but plain path characters, and `%` → `\\%` always (cron
+/// turns a bare `%` into a newline). A plain path renders as before.
+fn cron_command_path(runner_path: &Path) -> String {
+    let raw = runner_path.display().to_string();
+    let plain = raw
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/._-+,:@=%".contains(c));
+    let word = if plain {
+        raw
+    } else {
+        format!("'{}'", raw.replace('\'', "'\\''"))
+    };
+    word.replace('%', "\\%")
 }
 
 impl<R: CommandRunner> SchedulerDriver for CronDriver<R> {
@@ -202,6 +218,23 @@ mod tests {
             created_at: 0,
             updated_at: 0,
         }
+    }
+
+    #[test]
+    fn runner_path_with_space_and_percent_is_quoted_and_escaped() {
+        let job = sample_job("abc-123", "nightly", "0 3 * * *");
+        let block = build_block(&job, Path::new("/home/a b/50%/kronloop-run"));
+        assert!(
+            block.contains(
+                "0 3 * * * KRONLOOP_RUN_TRIGGER=scheduled '/home/a b/50\\%/kronloop-run' nightly\n"
+            ),
+            "{block}"
+        );
+        let block = build_block(&job, Path::new("/opt/it's/kronloop-run"));
+        assert!(
+            block.contains("scheduled '/opt/it'\\''s/kronloop-run' nightly"),
+            "{block}"
+        );
     }
 
     #[test]

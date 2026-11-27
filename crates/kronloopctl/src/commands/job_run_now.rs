@@ -5,6 +5,7 @@ use kronloop_core::audit::job_events;
 use std::process::{Command, Stdio};
 
 pub async fn run(rt: &Runtime, args: JobRunNow) -> anyhow::Result<()> {
+    crate::memory_ops::refuse_here("running a job now")?;
     let j = job_by_ident(&rt.repo, &args.ident).await?;
     job_events::emit_job_run_manual(&*rt.audit_sink, &j.id, &j.name, &rt.ctx);
     // `--job-id` is first-class in kronloop-run (ids are stable where names

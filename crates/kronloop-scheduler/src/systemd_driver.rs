@@ -363,6 +363,23 @@ fn read_to_string_or_empty(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
 
+/// The runner path as one `ExecStart=` word: `%` → `%%` (specifiers) and
+/// `$` → `$$` (variable expansion) always; double-quoted, with `\\` and `"`
+/// escaped, when it holds a blank, a quote, a backslash or `;`. A plain path
+/// renders as before, so installed units do not drift.
+fn exec_start_path(runner_path: &Path) -> String {
+    let raw = runner_path.display().to_string();
+    let escaped = raw.replace('%', "%%").replace('$', "$$");
+    if raw
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | ';'))
+    {
+        format!("\"{}\"", escaped.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        escaped
+    }
+}
+
 // Safe to interpolate `job.name` unquoted: schema::check_name in kronloop-core
 // constrains it to [a-zA-Z0-9\-_].
 pub(crate) fn render_service(job: &Job, runner_path: &Path) -> String {
@@ -390,7 +407,7 @@ pub(crate) fn render_service(job: &Job, runner_path: &Path) -> String {
          Environment=KRONLOOP_RUN_TRIGGER=scheduled\n\
          ExecStart={runner} {name}\n",
         name = job.name,
-        runner = runner_path.display(),
+        runner = exec_start_path(runner_path),
     )
 }
 
@@ -408,7 +425,7 @@ pub(crate) fn render_failure_handler_service(runner_path: &Path) -> String {
          Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/snap/bin\n\
          Environment=HOME=%h\n\
          ExecStart={runner} --record-failure %i\n",
-        runner = runner_path.display(),
+        runner = exec_start_path(runner_path),
     )
 }
 
@@ -514,6 +531,27 @@ mod tests {
             created_at: 0,
             updated_at: 0,
         }
+    }
+
+    #[test]
+    fn runner_path_with_space_and_percent_is_quoted_and_escaped() {
+        let job = sample("abc-123", "metrics-daily", "30 6 * * *");
+        let s = render_service(&job, Path::new("/home/a b/50%/kronloop-run"));
+        assert!(
+            s.contains("ExecStart=\"/home/a b/50%%/kronloop-run\" metrics-daily\n"),
+            "{s}"
+        );
+        let t = render_failure_handler_service(Path::new("/home/a b/50%/kronloop-run"));
+        assert!(
+            t.contains("ExecStart=\"/home/a b/50%%/kronloop-run\" --record-failure %i\n"),
+            "{t}"
+        );
+        // No blank: no quotes, `%` and `$` still escaped.
+        let s = render_service(&job, Path::new("/opt/50%/$x/kronloop-run"));
+        assert!(
+            s.contains("ExecStart=/opt/50%%/$$x/kronloop-run metrics-daily\n"),
+            "{s}"
+        );
     }
 
     #[test]

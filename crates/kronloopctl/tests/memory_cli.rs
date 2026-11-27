@@ -1052,17 +1052,13 @@ fn job_add_with_kronbot_refused_inside_run() {
 }
 
 #[test]
-fn plain_job_update_inside_run_still_works() {
+fn plain_job_and_kronbot_writes_refused_inside_run() {
+    // Consistency, not a security boundary: the check reads an env var the
+    // child controls. Every job and Kronbot write refuses inside a run.
     let td = tempfile::tempdir().unwrap();
+    layout1_bot(&td);
     let prompt = file(&td, "p.md", "body");
-    let inside = |args: &[&str]| {
-        cmd(&td)
-            .env("KRONLOOP_RUN_ID", "run-1")
-            .args(args)
-            .output()
-            .unwrap()
-    };
-    let out = inside(&[
+    let add = [
         "job",
         "add",
         "--name",
@@ -1070,17 +1066,41 @@ fn plain_job_update_inside_run_still_works() {
         "--cron",
         "0 9 * * *",
         "--prompt-file",
-        &prompt,
+        prompt.as_str(),
         "--enabled",
         "false",
-    ]);
-    assert!(out.status.success(), "{}", text(&out).1);
-    let out = inside(&["job", "update", "plain", "--cron", "15 9 * * *"]);
-    assert!(out.status.success(), "{}", text(&out).1);
-    assert_eq!(ok(&td, &["job", "get", "plain"])["cron"], "15 9 * * *");
-    assert!(inside(&["job", "delete", "plain", "--yes"])
-        .status
-        .success());
+    ];
+    ok(&td, &add);
+    let before = ok(&td, &["job", "get", "plain"]);
+    let bots = ok(&td, &["kronbot", "list"]);
+    let mut add2 = add.to_vec();
+    add2[3] = "plain2";
+    for args in [
+        add2,
+        vec!["job", "update", "plain", "--cron", "15 9 * * *"],
+        vec!["job", "update", "plain", "--kronbot", "none"],
+        vec!["job", "enable", "plain"],
+        vec!["job", "disable", "plain"],
+        vec!["job", "run-now", "plain"],
+        vec!["job", "delete", "plain", "--yes"],
+        vec!["kronbot", "create", "--name", "Other", "--role", "r"],
+        vec!["kronbot", "delete", "bot"],
+    ] {
+        let out = cmd(&td)
+            .env("KRONLOOP_RUN_ID", "run-1")
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(64), "{args:?}: {}", text(&out).1);
+        assert!(
+            text(&out).1.contains("refused inside a run"),
+            "{args:?}: {}",
+            text(&out).1
+        );
+    }
+    assert_eq!(ok(&td, &["job", "get", "plain"]), before);
+    assert_eq!(ok(&td, &["kronbot", "list"]), bots);
+    assert_eq!(ok(&td, &["job", "list"]).as_array().map(Vec::len), Some(1));
 }
 
 #[test]

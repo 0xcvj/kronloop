@@ -98,8 +98,9 @@ impl Repo {
         Ok(())
     }
 
-    pub async fn create_job(&self, dirs: &Dirs, new: NewJob) -> CoreResult<Job> {
+    pub async fn create_job(&self, dirs: &Dirs, mut new: NewJob) -> CoreResult<Job> {
         crate::schema::validate_new(&new)?;
+        new.cron = crate::cron::normalize_expression(&new.cron)?;
         let id = uuid::Uuid::now_v7().to_string();
         let now = chrono::Utc::now().timestamp_millis();
         let prompt_path = dirs.prompt_path(&id);
@@ -209,7 +210,10 @@ impl Repo {
         let now = chrono::Utc::now().timestamp_millis();
 
         let name = patch.name.unwrap_or(current.name.clone());
-        let cron = patch.cron.unwrap_or(current.cron.clone());
+        let cron = match patch.cron {
+            Some(cron) => crate::cron::normalize_expression(&cron)?,
+            None => current.cron.clone(),
+        };
         let enabled = patch.enabled.unwrap_or(current.enabled);
         let runtime = patch.runtime.unwrap_or(current.runtime.clone());
         let model = patch.model.unwrap_or(current.model.clone());
@@ -1365,6 +1369,37 @@ mod tests {
         assert!(
             matches!(r.update_job(&d, &j.id, JobPatch {runtime: Some(Some(bad)), ..Default::default()}).await, Err(CoreError::Validation {field,..}) if field == "runtime")
         );
+    }
+    #[tokio::test]
+    async fn cron_is_stored_normalized_and_control_chars_refused() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = test_dirs(&tmp);
+        let mut new: NewJob = serde_json::from_value(serde_json::json!({"name":"cron-norm", "cron":"0 0 *\n* *", "prompt_body":"hi", "enabled":true})).unwrap();
+        let j = r.create_job(&d, new.clone()).await.unwrap();
+        assert_eq!(j.cron, "0 0 * * *");
+        let j = r
+            .update_job(
+                &d,
+                &j.id,
+                JobPatch {
+                    cron: Some("15\t3 * * *".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(j.cron, "15 3 * * *");
+        assert!(matches!(
+            r.update_job(&d, &j.id, JobPatch { cron: Some("15 3 * * *\r".into()), ..Default::default() }).await,
+            Err(CoreError::Validation { field, .. }) if field == "cron"
+        ));
+        new.name = "cron-nul".into();
+        new.cron = "0 0 * * *\0".into();
+        assert!(matches!(
+            r.create_job(&d, new).await,
+            Err(CoreError::Validation { field, .. }) if field == "cron"
+        ));
     }
     #[tokio::test]
     async fn audit_log_table_exists_after_migration() {
