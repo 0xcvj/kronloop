@@ -722,7 +722,7 @@ fn config_sets_and_prints() {
     let v = ok(&td, &["memory", "config"]);
     assert_eq!(
         v,
-        json!({"claude_block_via": "file", "claude_pin_settings": "on"})
+        json!({"claude_block_via": "file", "claude_pin_settings": "on", "notifier": "none"})
     );
     let v = ok(
         &td,
@@ -737,9 +737,78 @@ fn config_sets_and_prints() {
     );
     assert_eq!(
         v,
-        json!({"claude_block_via": "arg", "claude_pin_settings": "off"})
+        json!({"claude_block_via": "arg", "claude_pin_settings": "off", "notifier": "none"})
     );
     refused(&td, &["memory", "config", "--claude-block", "stdin"]);
+}
+
+/// A fake `notify-send` next to the fake scheduler (alone on PATH) that
+/// writes its args, one a line, to `notify-args.txt`.
+fn fake_notify_send(td: &TempDir, exit: i32) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let out = td.path().join("notify-args.txt");
+    let tool = support::fake_systemd(td).join("notify-send");
+    std::fs::write(
+        &tool,
+        format!(
+            "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{}'; done\necho 'no session bus' >&2\nexit {exit}\n",
+            out.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    out
+}
+
+#[test]
+fn config_notifier_sets_desktop_and_refuses_unknown() {
+    let td = tempfile::tempdir().unwrap();
+    let v = ok(&td, &["memory", "config", "--notifier", "desktop"]);
+    assert_eq!(v["notifier"], "desktop");
+    assert_eq!(ok(&td, &["memory", "config"])["notifier"], "desktop");
+    refused(&td, &["memory", "config", "--notifier", "telegram"]);
+    let v = ok(&td, &["memory", "config", "--notifier", "none"]);
+    assert_eq!(v["notifier"], "none");
+}
+
+#[test]
+fn notify_test_sends_through_desktop_channel() {
+    let td = tempfile::tempdir().unwrap();
+    let args = fake_notify_send(&td, 0);
+    ok(&td, &["memory", "config", "--notifier", "desktop"]);
+    let v = ok(&td, &["memory", "notify-test"]);
+    assert_eq!(v, json!({"sent": true, "notifier": "desktop"}));
+    let lines: Vec<String> = std::fs::read_to_string(args)
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "--app-name",
+            "Kronloop",
+            "--",
+            "Alert",
+            "This is a test alert from Kronloop."
+        ]
+    );
+}
+
+#[test]
+fn notify_test_reports_why_it_failed() {
+    let td = tempfile::tempdir().unwrap();
+    // Channel off: refused, nothing sent.
+    let err = refused(&td, &["memory", "notify-test"]);
+    assert!(err.contains("alerts are off"), "{err}");
+    // Desktop without the tool on PATH.
+    ok(&td, &["memory", "config", "--notifier", "desktop"]);
+    let err = refused(&td, &["memory", "notify-test"]);
+    assert!(err.contains("`notify-send` was not found"), "{err}");
+    // The tool fails: its exit code and message come back.
+    fake_notify_send(&td, 1);
+    let err = refused(&td, &["memory", "notify-test"]);
+    assert!(err.contains("exit 1") && err.contains("no session bus"), "{err}");
 }
 
 #[test]
@@ -778,6 +847,7 @@ fn memory_writes_refused_inside_run_reads_allowed() {
         vec!["memory", "proposals", "--approve", "x"],
         vec!["memory", "downgrade", "--bot", "bot"],
         vec!["memory", "config", "--claude-pin", "off"],
+        vec!["memory", "config", "--notifier", "desktop"],
         vec!["memory", "owner", "edit", "--set-file", f.as_str()],
     ] {
         let out = inside(&args);

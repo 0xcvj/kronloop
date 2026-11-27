@@ -352,8 +352,10 @@ pub enum MemoryCmd {
         #[command(subcommand)]
         cmd: IndexCmd,
     },
-    /// Show or set how layout 2 Claude runs get their memory (no flag: print the current values).
+    /// Show or set the memory settings: Claude's memory block and the alert channel (no flag: print them).
     Config(MemConfig),
+    /// Send one test alert through the configured channel (`memory config --notifier`).
+    NotifyTest,
     /// Start a sleep now as its own scheduler unit (prints the unit), or print its work list.
     Sleep(MemSleep),
     /// List a bot's sleeps, newest first: id, trigger, state, start, figures.
@@ -728,4 +730,7 @@ pub struct MemConfig {
     /// Pin Claude's settings sources on clean runs: `on` (default) or `off` (no run is clean then).
     #[arg(long, value_parser = ["on", "off"])]
     pub claude_pin: Option<String>,
+    /// Where owner alerts go: `none` (default, status bar and CLI only) or `desktop` (a native notification).
+    #[arg(long, value_parser = ["none", "desktop"])]
+    pub notifier: Option<String>,
 }
