@@ -296,6 +296,52 @@ fn disk_hash(root: &Path, rel: &str) -> Option<String> {
         .map(|t| sha(&t))
 }
 
+/// Instruction-shape check on writer-controlled frontmatter text that
+/// changed from `before` to `after` (spec §12.1). Returns the hits (line 0),
+/// the hosts written, and whether a hit is in index-facing text (title,
+/// summary, aliases), which reaches `index.md` and every run.
+pub(crate) fn frontmatter_hits(
+    kind: Kind,
+    before: &Frontmatter,
+    after: &Frontmatter,
+    known: &HashSet<String>,
+) -> (Vec<Hit>, Vec<String>, bool) {
+    let mut shown: Vec<(bool, String)> = Vec::new(); // (index-facing, text)
+    if after.title != before.title {
+        shown.extend(after.title.clone().map(|t| (true, t)));
+    }
+    if after.summary != before.summary {
+        shown.extend(after.summary.clone().map(|t| (true, t)));
+    }
+    for a in after.aliases.iter().filter(|a| !before.aliases.contains(a)) {
+        shown.push((true, a.clone()));
+    }
+    for a in after
+        .applies_to
+        .iter()
+        .filter(|a| !before.applies_to.contains(a))
+    {
+        shown.push((false, a.clone()));
+    }
+    for (k, v) in after.extra.iter().filter(|e| !before.extra.contains(e)) {
+        shown.push((false, format!("{k}: {v}")));
+    }
+    let mut hits = Vec::new();
+    let mut hosts: Vec<String> = Vec::new();
+    let mut index_hit = false;
+    for (facing, text) in &shown {
+        let h = check_added(kind, "", &[(0, text.as_str())], known);
+        index_hit |= *facing && !h.is_empty();
+        hits.extend(h);
+        for host in hosts_in(text) {
+            if !hosts.contains(&host) {
+                hosts.push(host);
+            }
+        }
+    }
+    (hits, hosts, index_hit)
+}
+
 /// Added lines of `after` against `before` (1-based body line, text) and
 /// the number of removed lines.
 pub(crate) fn line_diff(before: &str, after: &str) -> (Vec<(usize, String)>, usize) {
@@ -969,46 +1015,12 @@ impl Repo {
             // index.md, loaded into every run) passes the shape check too.
             // Hits count with the body's (line 0); a hit in title, summary or
             // aliases puts those three back.
-            let mut fm_hits: Vec<Hit> = Vec::new();
-            let mut fm_hosts: Vec<String> = Vec::new();
-            {
-                let mut shown: Vec<(bool, String)> = Vec::new(); // (index-facing, text)
-                if afm.title != bfm.title {
-                    shown.extend(afm.title.clone().map(|t| (true, t)));
-                }
-                if afm.summary != bfm.summary {
-                    shown.extend(afm.summary.clone().map(|t| (true, t)));
-                }
-                for a in afm.aliases.iter().filter(|a| !bfm.aliases.contains(a)) {
-                    shown.push((true, a.clone()));
-                }
-                for a in afm
-                    .applies_to
-                    .iter()
-                    .filter(|a| !bfm.applies_to.contains(a))
-                {
-                    shown.push((false, a.clone()));
-                }
-                for (k, v) in afm.extra.iter().filter(|e| !bfm.extra.contains(e)) {
-                    shown.push((false, format!("{k}: {v}")));
-                }
-                let mut index_hit = false;
-                for (facing, text) in &shown {
-                    let h = check_added(c.kind, "", &[(0, text.as_str())], &known);
-                    index_hit |= *facing && !h.is_empty();
-                    fm_hits.extend(h);
-                    for host in hosts_in(text) {
-                        if !fm_hosts.contains(&host) {
-                            fm_hosts.push(host);
-                        }
-                    }
-                }
-                if index_hit {
-                    fm.title = bfm.title.clone();
-                    fm.summary = bfm.summary.clone();
-                    fm.aliases = bfm.aliases.clone();
-                    restored = true;
-                }
+            let (fm_hits, fm_hosts, index_hit) = frontmatter_hits(c.kind, &bfm, &afm, &known);
+            if index_hit {
+                fm.title = bfm.title.clone();
+                fm.summary = bfm.summary.clone();
+                fm.aliases = bfm.aliases.clone();
+                restored = true;
             }
 
             // Step 3: the id. Put back a changed one; keep a moved one; mint a missing one.
