@@ -75,6 +75,16 @@ pub struct Scratch {
     pub base_hashes: BTreeMap<String, Option<String>>,
     /// Anything labelled `external` (or unlabelled) was placed here.
     pub had_external: bool,
+    /// Anything labelled `exposed` was placed here: what sleep writes is
+    /// then `exposed` at best, never `clean` (spec §12.1). Missing in an
+    /// older record: `false`.
+    #[serde(default)]
+    pub had_exposed: bool,
+    /// The upkeep run was started with the Claude settings pin on (spec
+    /// §7.2 step 12). Missing in an older record: `false`, so its output is
+    /// `exposed`, never `clean`.
+    #[serde(default)]
+    pub pinned: bool,
     /// Note ids in `NOTES.md` order: `n-1` is `note_ids[0]`.
     pub note_ids: Vec<String>,
     pub notes: Vec<OfferedNote>,
@@ -139,6 +149,7 @@ pub fn build_scratch(
     bot: &Kronbot,
     c: &Consolidation,
     work: &ModelWork,
+    pinned: bool,
 ) -> CoreResult<Scratch> {
     layout2_only(bot)?;
     let live = LiveState::read(dirs, bot)?;
@@ -151,6 +162,7 @@ pub fn build_scratch(
     }
     std::fs::create_dir_all(&dir)?;
     let mut had_external = false;
+    let mut had_exposed = false;
 
     // NOTES.md
     let mut notes = Vec::new();
@@ -162,6 +174,7 @@ pub fn build_scratch(
         }
         note_chars += chars;
         had_external |= n.trust == Trust::External;
+        had_exposed |= n.trust == Trust::Exposed;
         notes.push(OfferedNote {
             id: n.id.clone(),
             rank: n.rank,
@@ -204,6 +217,7 @@ pub fn build_scratch(
         })
         .collect();
     had_external |= candidates.iter().any(|c| c.trust == Trust::External);
+    had_exposed |= candidates.iter().any(|c| c.trust == Trust::Exposed);
     write_new(&dir.join(RECONCILE_MD), &reconcile_md)?;
 
     // Files: the playbook, then at most 8 the work points at.
@@ -278,6 +292,9 @@ pub fn build_scratch(
                 if matches!(trust, None | Some(Trust::External)) {
                     had_external = true;
                 }
+                if trust == Some(Trust::Exposed) {
+                    had_exposed = true;
+                }
                 write_new(&dir.join(scratch_rel(rel)), text)?;
                 base_hashes.insert(rel.to_string(), Some(f.hash.clone()));
                 Ok(true)
@@ -320,6 +337,8 @@ pub fn build_scratch(
         dir,
         base_hashes,
         had_external,
+        had_exposed,
+        pinned,
         note_ids: notes.iter().map(|n| n.id.clone()).collect(),
         notes,
         candidates,
@@ -472,7 +491,7 @@ mod tests {
             over_limit: vec!["facts/ci.md".into()],
             ..ModelWork::default()
         };
-        let s = build_scratch(&f.dirs, &f.bot, &c, &work).unwrap();
+        let s = build_scratch(&f.dirs, &f.bot, &c, &work, true).unwrap();
         let mut all = String::new();
         for entry in walk(&s.dir) {
             all.push_str(&std::fs::read_to_string(&entry).unwrap());
@@ -536,7 +555,7 @@ mod tests {
             over_limit: vec!["projects/gone.md".into()],
             ..ModelWork::default()
         };
-        let s = build_scratch(&f.dirs, &f.bot, &c, &work).unwrap();
+        let s = build_scratch(&f.dirs, &f.bot, &c, &work, true).unwrap();
         let live = LiveState::read(&f.dirs, &f.bot).unwrap();
         assert_eq!(
             s.base_hashes.get("playbook.md").cloned().flatten(),

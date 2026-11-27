@@ -97,7 +97,7 @@ pub const STRIKE_RESTORE_FAILED: &str = "restore_failed";
 pub const STRIKE_INSTRUCTION_HITS: &str = "instruction_hits";
 
 const MAX_HIGH_IMPORTANCE: usize = 5;
-const INSTRUCTION_SECTIONS: [&str; 2] = ["Next", "Constraints"];
+pub(crate) const INSTRUCTION_SECTIONS: [&str; 2] = ["Next", "Constraints"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -298,7 +298,7 @@ fn disk_hash(root: &Path, rel: &str) -> Option<String> {
 
 /// Added lines of `after` against `before` (1-based body line, text) and
 /// the number of removed lines.
-fn line_diff(before: &str, after: &str) -> (Vec<(usize, String)>, usize) {
+pub(crate) fn line_diff(before: &str, after: &str) -> (Vec<(usize, String)>, usize) {
     let mut added = Vec::new();
     let mut removed = 0;
     for change in similar::TextDiff::from_lines(before, after).iter_all_changes() {
@@ -315,7 +315,7 @@ fn line_diff(before: &str, after: &str) -> (Vec<(usize, String)>, usize) {
 }
 
 /// The `## ` section each body line (1-based) sits under.
-fn section_of_lines(body: &str) -> Vec<String> {
+pub(crate) fn section_of_lines(body: &str) -> Vec<String> {
     let mut out = vec![String::new()];
     let mut current = String::new();
     let mut fence = false;
