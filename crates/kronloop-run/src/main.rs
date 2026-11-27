@@ -24,7 +24,8 @@ fn usage() -> ! {
          kronloop-run --record-failure <unit-prefix>\n       \
          kronloop-run --consolidate <bot-id> [--trigger schedule|due_check|size|manual] [--mechanical-only]\n       \
          kronloop-run --due-check\n       \
-         kronloop-run --priming-check <bot-id>"
+         kronloop-run --priming-check <bot-id>\n       \
+         kronloop-run --memory-test <bot-id>"
     );
     std::process::exit(64);
 }
@@ -59,6 +60,8 @@ enum Mode {
     DueCheck,
     /// The weekly priming check for a bot.
     PrimingCheck(String),
+    /// The owner's memory test with the model (layers 1 and 2) for a bot.
+    MemoryTest(String),
 }
 
 fn parse_cli(args: &[String]) -> Option<Mode> {
@@ -90,6 +93,9 @@ fn parse_cli(args: &[String]) -> Option<Mode> {
         [flag] if flag == "--due-check" => Some(Mode::DueCheck),
         [flag, bot] if flag == "--priming-check" && !bot.starts_with('-') => {
             Some(Mode::PrimingCheck(bot.clone()))
+        }
+        [flag, bot] if flag == "--memory-test" && !bot.starts_with('-') => {
+            Some(Mode::MemoryTest(bot.clone()))
         }
         _ => None,
     }
@@ -134,6 +140,12 @@ async fn main() -> ExitCode {
         Mode::PrimingCheck(bot) => {
             upkeep_mode(|repo, dirs| async move {
                 consolidate::run_priming_check(&repo, &dirs, bot).await
+            })
+            .await
+        }
+        Mode::MemoryTest(bot) => {
+            upkeep_mode(|repo, dirs| async move {
+                consolidate::run_manual_test(&repo, &dirs, bot).await
             })
             .await
         }
@@ -1125,6 +1137,12 @@ mod cli_tests {
             parse_cli(&s(&["--priming-check", "bot-1"])),
             Some(Mode::PrimingCheck("bot-1".into()))
         );
+        assert_eq!(
+            parse_cli(&s(&["--memory-test", "bot-1"])),
+            Some(Mode::MemoryTest("bot-1".into()))
+        );
+        assert_eq!(parse_cli(&s(&["--memory-test"])), None);
+        assert_eq!(parse_cli(&s(&["--memory-test", "--x"])), None);
     }
 
     #[test]

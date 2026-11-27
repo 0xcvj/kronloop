@@ -874,16 +874,23 @@ fn usage_limit(up: &mut Upkeep<'_>, figures: &mut SleepFigures) -> End {
 /// model, with its memory block, read-only in `memory/`), grade, and the
 /// judge for at most six undecided answers (the consolidation model).
 async fn layer2(up: &mut Upkeep<'_>, after: &Layer1Report) -> Option<Layer2Report> {
-    let (repo, dirs, bot) = (up.repo, up.dirs, up.bot);
-    let due = repo.layer2_due(bot, now_ms()).await.unwrap_or(false);
+    let due = up.repo.layer2_due(up.bot, now_ms()).await.unwrap_or(false);
     if !due || up.past_deadline() {
         return None;
     }
+    layer2_ask(up, &after.run_id).await
+}
+
+/// Layer 2 on the layer 1 run `run_id`, due or not: the sample, the
+/// answering call, the grades and the judge. Shared by the sleep and the
+/// owner's manual test.
+async fn layer2_ask(up: &mut Upkeep<'_>, run_id: &str) -> Option<Layer2Report> {
+    let (repo, dirs, bot) = (up.repo, up.dirs, up.bot);
     let sample = match repo.sample_layer2(bot).await {
         Ok(s) if !s.is_empty() => s,
         _ => return None,
     };
-    if let Err(error) = repo.record_layer2_sample(&after.run_id, &sample).await {
+    if let Err(error) = repo.record_layer2_sample(run_id, &sample).await {
         up.note(format!("layer 2 failed: {error}"));
         return None;
     }
@@ -932,7 +939,7 @@ async fn layer2(up: &mut Upkeep<'_>, after: &Layer1Report) -> Option<Layer2Repor
                 .push(format!("probe question \"{}\" answered wrongly", p.text));
         }
     }
-    let mut report = match repo.grade_layer2(bot, &after.run_id, &answers, false).await {
+    let mut report = match repo.grade_layer2(bot, run_id, &answers, false).await {
         Ok(r) => r,
         Err(error) => {
             up.note(format!("layer 2 grading failed: {error}"));
@@ -1277,4 +1284,97 @@ pub async fn run_priming_check(repo: &Repo, dirs: &Dirs, bot_id: &str) -> anyhow
     drop(up);
     let _ = lock.clear_child_record();
     Ok(0)
+}
+
+/// The owner's manual memory test with the model (`kronloop-run
+/// --memory-test <bot-id>`, started by `kronloopctl memory test run
+/// --layer 2` or the desktop): layer 1 now (one `memory_test_runs` row,
+/// phase `after`, no sleep), then layer 2 on that row, due or not. Like a
+/// sleep it takes the host upkeep lock and the bot lock, and its calls (the
+/// answer, the judge) count against the bot's upkeep budget. It changes no
+/// memory and raises no strike: a failed probe answer is only logged. The
+/// log is `kronbots/<bot>/tests/<time>/test.log`. Returns 1 when layer 2
+/// gave no result.
+pub async fn run_manual_test(repo: &Repo, dirs: &Dirs, bot_id: &str) -> anyhow::Result<i32> {
+    let bot = repo.get_kronbot(bot_id).await?;
+    if !crate::memory_run::is_layout2(&bot) || bot.quarantined_at.is_some() {
+        tracing::info!("memory test: {} cannot be tested now", bot.name);
+        return Ok(0);
+    }
+    let Some(_upkeep) = UpkeepLock::acquire_within(dirs, upkeep_wait()).await? else {
+        tracing::info!("memory test: host busy; nothing ran");
+        return Ok(1);
+    };
+    let Some(lock) = bot_lock_with_retries(dirs, bot_id).await? else {
+        tracing::info!("memory test: bot busy; nothing ran");
+        return Ok(1);
+    };
+    let lock = std::sync::Arc::new(lock);
+    let now = now_ms();
+    let dir = dirs.kronbot_dir(bot_id).join("tests").join(now.to_string());
+    let started = Instant::now();
+    let setting = async |key: &str| repo.settings_get(key).await.ok().flatten();
+    let pin_on = setting(crate::memory_run::CLAUDE_PIN_SETTINGS_KEY)
+        .await
+        .as_deref()
+        != Some("off");
+    let block_via_file = setting(crate::memory_run::CLAUDE_BLOCK_VIA_KEY)
+        .await
+        .as_deref()
+        != Some("arg");
+    let mut up = Upkeep {
+        repo,
+        dirs,
+        bot: &bot,
+        consolidation_id: None,
+        run_id: format!("test-{now}"),
+        log_path: dir.join("test.log"),
+        calls_dir: dir.clone(),
+        lock: std::sync::Arc::clone(&lock),
+        deadline: started + sleep_deadline(),
+        pin_on,
+        block_via_file,
+        calls: 0,
+        timed_out: false,
+        lines: Vec::new(),
+        probe_fails: Vec::new(),
+    };
+    up.note(format!(
+        "memory test of {} with the model (asked by the owner)",
+        bot.name
+    ));
+    let exit = match repo.layer1(dirs, &bot, Phase::After, None).await {
+        Ok(l1) => {
+            up.note(format!(
+                "layer 1 run {}: score {:.1}",
+                l1.run_id, l1.weighted_score
+            ));
+            match layer2_ask(&mut up, &l1.run_id).await {
+                Some(r) => {
+                    up.note(format!(
+                        "layer 2: {} passed, {} failed, {} undecided",
+                        r.passed.len(),
+                        r.failed.len(),
+                        r.undecided.len()
+                    ));
+                    0
+                }
+                None => {
+                    up.note("layer 2: no result");
+                    1
+                }
+            }
+        }
+        Err(error) => {
+            up.note(format!("memory test failed: {error}"));
+            1
+        }
+    };
+    for f in std::mem::take(&mut up.probe_fails) {
+        up.note(format!("probe failed (logged only, no strike): {f}"));
+    }
+    up.flush().await;
+    drop(up);
+    let _ = lock.clear_child_record();
+    Ok(exit)
 }
