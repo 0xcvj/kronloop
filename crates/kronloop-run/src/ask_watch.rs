@@ -214,4 +214,28 @@ mod tests {
         assert_eq!(parse_choice(""), None);
         assert_eq!(parse_choice("button returned:, gave up:true"), None);
     }
+
+    #[test]
+    fn protected_name_title_says_git_or_tool_settings() {
+        let row = AskRequest {
+            id: "a".into(),
+            run_id: "r".into(),
+            kronbot_id: None,
+            chat_turn_id: None,
+            runtime: "claude".into(),
+            tool: "Write".into(),
+            input: "/w/.git/hooks/x".into(),
+            input_hash: "h".into(),
+            rule_key: "protected_name".into(),
+            cwd: None,
+            state: AskState::Pending,
+            created_at: 0,
+            deadline_at: Some(60_000),
+            decided_at: None,
+            decided_by: None,
+        };
+        let (title, body, _) = texts("Smoke Bot", &row, None, 0);
+        assert_eq!(title, "Smoke Bot wants to change git or tool settings");
+        assert!(body.starts_with("/w/.git/hooks/x\n"), "{body}");
+    }
 }
