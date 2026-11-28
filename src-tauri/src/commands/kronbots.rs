@@ -51,41 +51,16 @@ pub async fn create_kronbot(
     Ok(bot)
 }
 
-// serde's Option<Option<T>> loses explicit JSON null. Decode the patch and
-// restore the clear operation at the transport boundary, leaving core types alone.
-fn decode_patch<T: serde::de::DeserializeOwned>(value: &serde_json::Value) -> Result<T, ApiError> {
-    serde_json::from_value(value.clone()).map_err(|e| ApiError::Validation {
+// The core patch types read a missing key as "no change" and an explicit
+// null as "clear" (see `kronloop_core::job::double_option`).
+fn decode_patch<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Result<T, ApiError> {
+    serde_json::from_value(value).map_err(|e| ApiError::Validation {
         field: "patch".into(),
         message: e.to_string(),
     })
 }
 fn kronbot_patch(value: serde_json::Value) -> Result<KronbotPatch, ApiError> {
-    let mut patch: KronbotPatch = decode_patch(&value)?;
-    if value
-        .get("default_model")
-        .is_some_and(serde_json::Value::is_null)
-    {
-        patch.default_model = Some(None);
-    }
-    if value
-        .get("default_tools")
-        .is_some_and(serde_json::Value::is_null)
-    {
-        patch.default_tools = Some(None);
-    }
-    if value
-        .get("default_cwd")
-        .is_some_and(serde_json::Value::is_null)
-    {
-        patch.default_cwd = Some(None);
-    }
-    if value
-        .get("default_runtime")
-        .is_some_and(serde_json::Value::is_null)
-    {
-        patch.default_runtime = Some(None);
-    }
-    Ok(patch)
+    decode_patch(value)
 }
 
 #[tauri::command]
@@ -127,26 +102,7 @@ pub async fn delete_kronbot(
 pub(super) fn job_patch(
     value: serde_json::Value,
 ) -> Result<kronloop_core::job::JobPatch, ApiError> {
-    let mut patch: kronloop_core::job::JobPatch = decode_patch(&value)?;
-    if value
-        .get("kronbot_id")
-        .is_some_and(serde_json::Value::is_null)
-    {
-        patch.kronbot_id = Some(None);
-    }
-    if value.get("model").is_some_and(serde_json::Value::is_null) {
-        patch.model = Some(None);
-    }
-    if value
-        .get("allowed_tools")
-        .is_some_and(serde_json::Value::is_null)
-    {
-        patch.allowed_tools = Some(None);
-    }
-    if value.get("runtime").is_some_and(serde_json::Value::is_null) {
-        patch.runtime = Some(None);
-    }
-    Ok(patch)
+    decode_patch(value)
 }
 
 // Retain the existing job command's scheduling and auditing behavior.
@@ -227,6 +183,19 @@ mod tests {
                 .kronbot_id,
             Some(Some("b1".into()))
         );
+    }
+
+    #[test]
+    fn job_cwd_json_null_clears_omitted_preserves() {
+        assert_eq!(job_patch(serde_json::json!({})).unwrap().cwd, None);
+        let patch = job_patch(
+            serde_json::json!({"cwd": null, "mcp": null, "env": null, "post_run_hook": null}),
+        )
+        .unwrap();
+        assert_eq!(patch.cwd, Some(None));
+        assert_eq!(patch.mcp, Some(None));
+        assert_eq!(patch.env, Some(None));
+        assert_eq!(patch.post_run_hook, Some(None));
     }
 
     #[test]
