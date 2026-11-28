@@ -209,7 +209,11 @@ pub fn check_box(call: &ToolCall, cfg: &BoxConfig) -> BoxVerdict {
         return BoxVerdict::OffLimits { path: shown(p) };
     }
     if matches!(call.tool.as_str(), "Glob" | "Grep" | "LS") {
-        // A `..` in a glob climbs out of the search root: refused whole.
+        // Blunt and fail closed: a glob that could climb out of its search
+        // root (`..` anywhere, or `{`/`[` before a `/`) is refused whole.
+        // Known limit: Glob/Grep through a symlinked folder can at most
+        // reveal file names (Read checks the real path; ripgrep doesn't
+        // follow symlinks by default).
         let field = |k: &str| call.input.get(k).and_then(|v| v.as_str());
         let pattern = if call.tool == "Glob" {
             field("pattern")
@@ -224,7 +228,7 @@ pub fn check_box(call: &ToolCall, cfg: &BoxConfig) -> BoxVerdict {
         if let Some(g) = [pattern, filter]
             .into_iter()
             .flatten()
-            .find(|g| g.split('/').any(|part| part == ".."))
+            .find(|g| risky_glob(g))
         {
             return BoxVerdict::OffLimits {
                 path: g.to_string(),
@@ -278,6 +282,11 @@ fn covers_forbidden(root: &Path, cfg: &BoxConfig) -> bool {
     cfg.deny_read
         .iter()
         .any(|d| d.starts_with(root) && !cfg.read_exceptions.iter().any(|e| d.starts_with(e)))
+}
+
+/// `..` anywhere, or a `{` or `[` with a `/` after it.
+fn risky_glob(g: &str) -> bool {
+    g.contains("..") || g.find(['{', '[']).is_some_and(|at| g[at..].contains('/'))
 }
 
 /// The fixed folder a Glob pattern starts in: the text before the first
@@ -770,8 +779,66 @@ mod tests {
                 path: "../*.db".into()
             }
         );
-        // Dots inside a name are not `..`.
+        // Blunt on purpose: `..` anywhere, even inside a name, is refused.
         let c = call("Glob", json!({ "pattern": "a..b/*.rs" }), &f.work);
+        assert_eq!(
+            check_box(&c, &f.cfg),
+            BoxVerdict::OffLimits {
+                path: "a..b/*.rs".into()
+            }
+        );
+    }
+
+    #[test]
+    fn glob_brace_with_dotdot_is_off_limits() {
+        let f = fx();
+        for pat in ["{a,..}/x", "src/{a,b}/../x"] {
+            let c = call("Glob", json!({ "pattern": pat }), &f.work);
+            assert_eq!(
+                check_box(&c, &f.cfg),
+                BoxVerdict::OffLimits { path: pat.into() },
+                "{pat}"
+            );
+        }
+    }
+
+    #[test]
+    fn glob_class_before_slash_is_off_limits() {
+        let f = fx();
+        for pat in ["[.][.]/x", "{a,b}/x", "src/[ab]/*.rs"] {
+            let c = call("Glob", json!({ "pattern": pat }), &f.work);
+            assert_eq!(
+                check_box(&c, &f.cfg),
+                BoxVerdict::OffLimits { path: pat.into() },
+                "{pat}"
+            );
+        }
+        let c = call(
+            "Grep",
+            json!({ "pattern": "x", "glob": "[.][.]/*" }),
+            &f.work,
+        );
+        assert_eq!(
+            check_box(&c, &f.cfg),
+            BoxVerdict::OffLimits {
+                path: "[.][.]/*".into()
+            }
+        );
+        // `{` or `[` with no `/` after it stays allowed.
+        let c = call("Glob", json!({ "pattern": "src/*.{rs,md}" }), &f.work);
+        assert_eq!(check_box(&c, &f.cfg), BoxVerdict::Inside);
+    }
+
+    #[test]
+    fn glob_simple_star_in_work_folder_is_inside() {
+        let f = fx();
+        let c = call("Glob", json!({ "pattern": "src/*.rs" }), &f.work);
+        assert_eq!(check_box(&c, &f.cfg), BoxVerdict::Inside);
+        let c = call(
+            "Grep",
+            json!({ "pattern": "x", "glob": "src/*.rs" }),
+            &f.work,
+        );
         assert_eq!(check_box(&c, &f.cfg), BoxVerdict::Inside);
     }
 
