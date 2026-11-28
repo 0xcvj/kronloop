@@ -29,7 +29,7 @@ pub async fn run(rt: &Runtime, args: KronbotCreate, json: bool) -> anyhow::Resul
                 instructions,
                 working_style,
                 default_runtime: super::kronbot_settings::runtime_patch(&st.runtime, None)?
-                    .flatten(),
+                    .and_then(super::kronbot_settings::RuntimeChoice::for_bot),
                 default_model: args.model,
                 default_tools: list(&st.tools).flatten(),
                 default_secret_keys: list(&st.secrets).flatten().unwrap_or_default(),

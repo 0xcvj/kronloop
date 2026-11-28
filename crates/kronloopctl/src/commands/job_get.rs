@@ -19,6 +19,14 @@ pub async fn run(rt: &Runtime, args: JobGet, json: bool) -> anyhow::Result<()> {
             "id:            {}\nname:          {}\ncron:          {}\nenabled:       {}\nrun_once:      {}\nenv_mode:      {}\nmemory_access: {}",
             j.id, j.name, j.cron, j.enabled, j.run_once, env_mode, memory_access,
         );
+        let bot = match j.kronbot_id.as_deref() {
+            Some(id) => rt.repo.get_kronbot(id).await.ok(),
+            None => None,
+        };
+        println!(
+            "Runtime:     {}",
+            super::kronbot_settings::job_runtime_label(&j, bot.as_ref())
+        );
         println!("Permissions: {}", super::job_update::Permissions::label(&j));
         if !j.box_folders.is_empty() {
             println!("Folders:     {}", j.box_folders.join(", "));

@@ -152,25 +152,13 @@ pub async fn run(rt: &Runtime, args: JobUpdate, json: bool) -> anyhow::Result<()
     let inherited_runtime = assigned_bot
         .as_ref()
         .and_then(|b| b.default_runtime.as_ref());
-    if let Some(runtime) = super::kronbot_settings::runtime_patch(
+    if let Some(choice) = super::kronbot_settings::runtime_patch(
         &args.runtime,
         j.runtime.as_ref().or(inherited_runtime),
     )? {
-        // NULL inherits a bot's runtime. Keep an explicit Claude choice when needed.
-        patch.runtime = Some(
-            if runtime.is_none()
-                && inherited_runtime
-                    .is_some_and(|s| s.kind != kronloop_core::runtime::RuntimeKind::Claude)
-            {
-                Some(kronloop_core::runtime::RuntimeSpec {
-                    kind: kronloop_core::runtime::RuntimeKind::Claude,
-                    codex_profile: None,
-                    local_provider: None,
-                })
-            } else {
-                runtime
-            },
-        );
+        // NULL inherits a bot's runtime; the choice keeps an explicit
+        // subscription when the bot runs something else.
+        patch.runtime = Some(choice.for_job(inherited_runtime));
         changed.insert("runtime");
     }
     if args.kronbot.is_some() {

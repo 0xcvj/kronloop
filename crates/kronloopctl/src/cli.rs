@@ -147,15 +147,59 @@ pub enum JobCmd {
 /// Runtime flags shared by jobs and Kronbots.
 #[derive(Debug, Default, clap::Args)]
 pub struct RuntimeArgs {
-    /// Agent CLI: claude (default), codex or gemini. A job can override its Kronbot.
-    #[arg(long, value_parser = ["claude", "codex", "gemini"])]
+    /// Agent CLI: claude (Claude Code, the default). A job can override its
+    /// Kronbot; `inherit` clears a job's own choice so it runs like its Kronbot.
+    #[arg(long, value_parser = runtime_values())]
     pub runtime: Option<String>,
     /// Codex profile from ~/.codex/config.toml, or `none` to clear it.
+    #[cfg(feature = "codex")]
     #[arg(long, value_name = "NAME|none")]
     pub codex_profile: Option<String>,
-    /// Run a local model through Codex, or `none` to clear it.
-    #[arg(long, value_parser = ["ollama", "lmstudio", "none"])]
+    /// Run Claude Code on a local model through Ollama (`--model` names it),
+    /// or `none` for the subscription.
+    #[arg(long, value_parser = local_provider_values())]
     pub local_provider: Option<String>,
+}
+
+/// `--runtime` values. `codex` (without the `codex` feature) and `gemini` are
+/// accepted but hidden, so they get Kronloop's own message, not clap's.
+fn runtime_values() -> clap::builder::PossibleValuesParser {
+    use clap::builder::PossibleValue;
+    clap::builder::PossibleValuesParser::new([
+        PossibleValue::new("claude"),
+        PossibleValue::new("codex").hide(!cfg!(feature = "codex")),
+        PossibleValue::new("gemini").hide(true),
+        PossibleValue::new("inherit"),
+    ])
+}
+
+/// `--local-provider` values; `lmstudio` is hidden unless Codex is built in.
+fn local_provider_values() -> clap::builder::PossibleValuesParser {
+    use clap::builder::PossibleValue;
+    clap::builder::PossibleValuesParser::new([
+        PossibleValue::new("ollama"),
+        PossibleValue::new("lmstudio").hide(!cfg!(feature = "codex")),
+        PossibleValue::new("none"),
+    ])
+}
+
+impl RuntimeArgs {
+    /// Whether any runtime flag was given.
+    pub fn any(&self) -> bool {
+        self.runtime.is_some() || self.local_provider.is_some() || self.codex_profile().is_some()
+    }
+
+    /// `--codex-profile` (always `None` without the `codex` feature).
+    pub fn codex_profile(&self) -> Option<&str> {
+        #[cfg(feature = "codex")]
+        {
+            self.codex_profile.as_deref()
+        }
+        #[cfg(not(feature = "codex"))]
+        {
+            None
+        }
+    }
 }
 
 #[derive(Debug, clap::Args)]

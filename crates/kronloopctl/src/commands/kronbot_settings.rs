@@ -50,47 +50,158 @@ pub fn trust_policy(
         .transpose()
 }
 
-/// Resolve only explicitly supplied flags; update retains the existing Codex options.
+/// What the runtime flags ask for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuntimeChoice {
+    /// `--runtime inherit`: no own runtime (`null`): a job runs like its
+    /// Kronbot, a Kronbot on the default (Claude Code, subscription).
+    Inherit,
+    /// `--runtime claude` alone: Claude Code on the subscription, stored as
+    /// `null` where that already means the subscription.
+    Subscription,
+    /// Stored as given (a local spec, Codex, or an explicit subscription from
+    /// `--local-provider none`).
+    Spec(kronloop_core::runtime::RuntimeSpec),
+}
+
+impl RuntimeChoice {
+    /// The value for a Kronbot's `default_runtime`.
+    pub fn for_bot(self) -> Option<kronloop_core::runtime::RuntimeSpec> {
+        match self {
+            Self::Inherit | Self::Subscription => None,
+            Self::Spec(spec) => Some(spec),
+        }
+    }
+
+    /// The value for a job's `runtime`. `null` inherits the bot's runtime, so
+    /// the subscription is written out when the bot runs something else.
+    pub fn for_job(
+        self,
+        inherited: Option<&kronloop_core::runtime::RuntimeSpec>,
+    ) -> Option<kronloop_core::runtime::RuntimeSpec> {
+        use kronloop_core::runtime::RuntimeSpec;
+        match self {
+            Self::Inherit => None,
+            Self::Subscription => inherited
+                .is_some_and(|s| *s != RuntimeSpec::claude())
+                .then(RuntimeSpec::claude),
+            Self::Spec(spec) => Some(spec),
+        }
+    }
+}
+
+fn usage(message: &str) -> anyhow::Error {
+    anyhow::Error::new(crate::exit::UsageError::new(message))
+}
+
+/// Resolve only explicitly supplied flags; update retains the existing Codex
+/// options. `existing` is the runtime the job or bot runs on now.
 pub fn runtime_patch(
     args: &crate::cli::RuntimeArgs,
     existing: Option<&kronloop_core::runtime::RuntimeSpec>,
-) -> anyhow::Result<Option<Option<kronloop_core::runtime::RuntimeSpec>>> {
-    use kronloop_core::runtime::{LocalProvider, RuntimeKind, RuntimeSpec};
-    if args.runtime.is_none() && args.codex_profile.is_none() && args.local_provider.is_none() {
+) -> anyhow::Result<Option<RuntimeChoice>> {
+    use kronloop_core::runtime::{validate_runtime, LocalProvider, RuntimeKind, RuntimeSpec};
+    if !args.any() {
         return Ok(None);
     }
+    let bare = |kind| RuntimeSpec {
+        kind,
+        codex_profile: None,
+        local_provider: None,
+    };
     let kind = match args.runtime.as_deref() {
+        Some("inherit") => {
+            if args.local_provider.is_some() || args.codex_profile().is_some() {
+                return Err(usage(
+                    "--runtime inherit can't be combined with --local-provider or --codex-profile",
+                ));
+            }
+            return Ok(Some(RuntimeChoice::Inherit));
+        }
         Some("codex") => RuntimeKind::Codex,
         Some("gemini") => RuntimeKind::Retired(kronloop_core::runtime::RetiredRuntime::Gemini),
-        Some("claude") => RuntimeKind::Claude,
-        _ => existing.map_or(RuntimeKind::Claude, |s| s.kind),
+        Some(_) => RuntimeKind::Claude,
+        None => existing.map_or(RuntimeKind::Claude, |s| s.kind),
     };
-    if kind != RuntimeKind::Codex && (args.codex_profile.is_some() || args.local_provider.is_some())
-    {
-        return Err(clap::Error::raw(clap::error::ErrorKind::ArgumentConflict,
-            "--codex-profile / --local-provider require --runtime codex (or an existing Codex runtime on update)").into());
+    // A kind this build can't run gets its own message ("Gemini is no longer
+    // supported", "Codex is not available in this build") before anything else.
+    validate_runtime(&bare(kind))?;
+    if kind != RuntimeKind::Codex && args.codex_profile().is_some() {
+        return Err(usage(
+            "--codex-profile requires --runtime codex (or an existing Codex runtime on update)",
+        ));
     }
-    if kind == RuntimeKind::Claude {
-        return Ok(Some(None));
+    let provider = match args.local_provider.as_deref() {
+        Some("ollama") => Some(Some(LocalProvider::Ollama)),
+        Some("lmstudio") => Some(Some(LocalProvider::Lmstudio)),
+        Some(_) => Some(None),
+        None => None,
+    };
+    let mut spec = if kind == RuntimeKind::Claude && args.runtime.is_some() {
+        // `--runtime claude` starts from the subscription.
+        bare(kind)
+    } else {
+        existing
+            .filter(|s| s.kind == kind)
+            .cloned()
+            .unwrap_or_else(|| bare(kind))
+    };
+    if let Some(profile) = args.codex_profile() {
+        spec.codex_profile = (profile != "none").then(|| profile.to_string());
     }
-    let mut spec = existing
-        .filter(|s| s.kind == kind)
-        .cloned()
-        .unwrap_or(RuntimeSpec {
-            kind,
-            codex_profile: None,
-            local_provider: None,
-        });
-    if let Some(profile) = &args.codex_profile {
-        spec.codex_profile = (profile != "none").then(|| profile.clone());
+    if let Some(provider) = provider {
+        spec.local_provider = provider;
     }
-    if let Some(provider) = &args.local_provider {
-        spec.local_provider = match provider.as_str() {
-            "ollama" => Some(LocalProvider::Ollama),
-            "lmstudio" => Some(LocalProvider::Lmstudio),
-            _ => None,
-        };
+    validate_runtime(&spec)?;
+    if kind == RuntimeKind::Claude && provider.is_none() && spec == RuntimeSpec::claude() {
+        return Ok(Some(RuntimeChoice::Subscription));
     }
-    kronloop_core::runtime::validate_runtime(&spec)?;
-    Ok(Some(Some(spec)))
+    Ok(Some(RuntimeChoice::Spec(spec)))
+}
+
+/// One line naming the runtime: "Claude Code (subscription)", "Claude Code ·
+/// Ollama · <model>", or why this build won't run it.
+pub fn runtime_label(spec: &kronloop_core::runtime::RuntimeSpec, model: Option<&str>) -> String {
+    use kronloop_core::runtime::{runtime_support, LocalProvider, RuntimeKind};
+    if let Err(unsupported) = runtime_support(spec) {
+        return unsupported.message.to_string();
+    }
+    let model = model.filter(|m| !m.is_empty());
+    let cli = if spec.kind == RuntimeKind::Codex {
+        "Codex"
+    } else {
+        "Claude Code"
+    };
+    match (spec.local_provider, model) {
+        (Some(p), m) => {
+            let provider = match p {
+                LocalProvider::Ollama => "Ollama",
+                LocalProvider::Lmstudio => "LM Studio",
+            };
+            match m {
+                Some(m) => format!("{cli} · {provider} · {m}"),
+                None => format!("{cli} · {provider}"),
+            }
+        }
+        (None, _) if spec.kind == RuntimeKind::Claude => format!("{cli} (subscription)"),
+        (None, _) => cli.to_string(),
+    }
+}
+
+/// [`runtime_label`] for a job: its own runtime, else its Kronbot's; its own
+/// model, else the bot's default model when the runtimes match.
+pub fn job_runtime_label(
+    job: &kronloop_core::job::Job,
+    bot: Option<&kronloop_core::kronbot::Kronbot>,
+) -> String {
+    use kronloop_core::runtime::{same_runtime, RuntimeSpec};
+    let spec = kronloop_core::kronbot::invocation::effective_runtime_of(job.runtime.as_ref(), bot);
+    let bot_model = bot
+        .filter(|b| {
+            let bot_spec = b.default_runtime.clone().unwrap_or_else(RuntimeSpec::claude);
+            same_runtime(&bot_spec, &spec)
+        })
+        .and_then(|b| b.default_model.as_deref());
+    let model = job.model.as_deref().filter(|m| !m.is_empty()).or(bot_model);
+    runtime_label(&spec, model)
 }

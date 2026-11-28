@@ -32,6 +32,14 @@ pub async fn run(
             "{} ({})\n{}\n\n{}\n\n{}",
             b.name, b.slug, b.role, b.instructions, b.working_style
         );
+        let spec = b
+            .default_runtime
+            .clone()
+            .unwrap_or_else(kronloop_core::runtime::RuntimeSpec::claude);
+        println!(
+            "\nRuntime: {}",
+            super::kronbot_settings::runtime_label(&spec, b.default_model.as_deref())
+        );
     }
     Ok(())
 }

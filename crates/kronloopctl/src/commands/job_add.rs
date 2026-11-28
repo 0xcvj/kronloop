@@ -7,7 +7,14 @@ use std::io::Read;
 
 pub async fn run(rt: &Runtime, args: JobAdd, json: bool) -> anyhow::Result<()> {
     crate::memory_ops::refuse_here("adding a job")?;
-    let runtime = super::kronbot_settings::runtime_patch(&args.runtime, None)?;
+    // A new job has no Kronbot, so `null` is the subscription.
+    let runtime = super::kronbot_settings::runtime_patch(&args.runtime, None)?
+        .and_then(|choice| choice.for_job(None));
+    // The runtime is saved after the job (below): check a local model now so a
+    // refused job is not created at all.
+    if let Some(spec) = &runtime {
+        kronloop_core::runtime::validate_local_model(spec, args.model.as_deref())?;
+    }
     let permissions = super::job_update::Permissions::from_flags(
         args.permissions.as_deref(),
         args.ask_first.as_deref(),
@@ -16,10 +23,9 @@ pub async fn run(rt: &Runtime, args: JobAdd, json: bool) -> anyhow::Result<()> {
     if let Some(p) = permissions {
         // The runtime is set after the job is saved (below), so check the
         // choice first: a refused job must not be created at all.
-        let kind = match &runtime {
-            Some(Some(spec)) => spec.kind,
-            _ => kronloop_core::runtime::RuntimeKind::Claude,
-        };
+        let kind = runtime
+            .as_ref()
+            .map_or(kronloop_core::runtime::RuntimeKind::Claude, |spec| spec.kind);
         kronloop_core::schema::check_boxed(p.boxed, p.ask_first, kind)?;
         kronloop_core::schema::check_ask_first(p.ask_first, p.dangerously_skip_permissions, kind)?;
     }
@@ -55,7 +61,7 @@ pub async fn run(rt: &Runtime, args: JobAdd, json: bool) -> anyhow::Result<()> {
     let mut job =
         create_job_with_schedule(&rt.repo, &rt.dirs, new, &installer, &rt.runner_path).await?;
 
-    if let Some(runtime) = runtime {
+    if let Some(runtime) = runtime.map(Some) {
         job = rt
             .repo
             .update_job(
