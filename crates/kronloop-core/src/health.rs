@@ -66,6 +66,8 @@ pub struct ProbeInputs {
     pub claude_version: Option<String>,
     /// An enabled job runs with "Full access, ask first".
     pub ask_first_jobs: bool,
+    /// An enabled boxed job exists and the box probe failed: its reason.
+    pub box_unavailable: Option<String>,
 }
 fn segment(level: Level, label: impl Into<String>, detail: Option<String>) -> Segment {
     Segment {
@@ -199,6 +201,16 @@ pub fn summarize(i: ProbeInputs) -> HealthReport {
                 ),
             });
         }
+    }
+    if let Some(reason) = i.box_unavailable.as_deref() {
+        runtimes.push(RuntimeHealth {
+            kind: RuntimeKind::Claude,
+            segment: segment(
+                Level::Error,
+                crate::box_probe::unavailable_text(reason),
+                None,
+            ),
+        });
     }
     HealthReport {
         runtimes,
@@ -448,6 +460,22 @@ pub async fn run_probes(
             .any(|j| j.enabled && j.deleted_at.is_none() && j.ask_first),
         _ => false,
     };
+    let boxed_jobs = match &jobs {
+        Ok(Ok(jobs)) => jobs
+            .iter()
+            .any(|j| j.enabled && j.deleted_at.is_none() && j.boxed),
+        _ => false,
+    };
+    // At most 5 s (the probe's own cap); only while a boxed job exists.
+    let box_probe = async {
+        if !boxed_jobs {
+            return None;
+        }
+        match tokio::task::spawn_blocking(crate::box_probe::probe).await {
+            Ok(result) => result.err(),
+            Err(error) => Some(format!("the check could not run: {error}")),
+        }
+    };
     let version_probe = async {
         match claude_path.as_ref().filter(|_| ask_first_jobs) {
             Some(path) => match command(path, &["--version"]).await {
@@ -457,8 +485,13 @@ pub async fn run_probes(
             None => None,
         }
     };
-    let (codex_auth, ollama_up, gemini_auth, claude_version) =
-        tokio::join!(codex_probe, ollama_probe, gemini_probe, version_probe);
+    let (codex_auth, ollama_up, gemini_auth, claude_version, box_unavailable) = tokio::join!(
+        codex_probe,
+        ollama_probe,
+        gemini_probe,
+        version_probe,
+        box_probe
+    );
     let now = chrono::Utc::now();
     let (enabled_jobs, next_fire_ms) = match jobs {
         Ok(Ok(jobs)) => {
@@ -522,6 +555,7 @@ pub async fn run_probes(
         version: version.into(),
         claude_version,
         ask_first_jobs,
+        box_unavailable,
     })
 }
 
@@ -556,6 +590,7 @@ mod tests {
             version: "0.5.1".into(),
             claude_version: Some("2.1.332".into()),
             ask_first_jobs: false,
+            box_unavailable: None,
         }
     }
     #[test]
@@ -586,6 +621,28 @@ mod tests {
             Some("2.1.332")
         );
         assert_eq!(parse_claude_version("oops"), None);
+    }
+    #[test]
+    fn health_errors_when_box_unavailable() {
+        // No boxed job, or the box works: nothing.
+        assert!(summarize(inputs()).runtimes.is_empty());
+        // A boxed job and a failed probe: one Error with the exact text.
+        let mut i = inputs();
+        i.box_unavailable = Some("x".into());
+        let r = summarize(i);
+        assert_eq!(r.runtimes.len(), 1);
+        assert_eq!(r.runtimes[0].kind, RuntimeKind::Claude);
+        assert_eq!(r.runtimes[0].segment.level, Level::Error);
+        assert_eq!(
+            r.runtimes[0].segment.label,
+            crate::box_probe::unavailable_text("x")
+        );
+        if cfg!(target_os = "linux") {
+            assert_eq!(
+                crate::box_probe::unavailable_text("x"),
+                "Box unavailable: x. Add bubblewrap's AppArmor profile (code.claude.com/docs/en/sandboxing) or install bubblewrap."
+            );
+        }
     }
     #[test]
     fn memory_segment_reaches_the_report() {

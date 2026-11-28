@@ -751,3 +751,564 @@ async fn preallow_used_once() {
     assert_eq!(out.status.code(), Some(7), "{out:?}");
     assert_eq!(run_count(&h, &job).await, before);
 }
+
+// ---- Boxed runs (boxed plan Task 3) ----
+
+/// A home folder and a working folder for boxed jobs (in the temp folder,
+/// which the box may write anyway), and a folder outside every write root
+/// (the build's own temp folder, not under `/tmp`).
+struct BoxDirs {
+    _tmp: tempfile::TempDir,
+    _outside: tempfile::TempDir,
+    home: PathBuf,
+    work: PathBuf,
+    outside: PathBuf,
+}
+
+fn box_dirs() -> BoxDirs {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let work = tmp.path().join("work");
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(home.join(".ssh/id_rsa"), "key").unwrap();
+    let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    BoxDirs {
+        home: std::fs::canonicalize(&home).unwrap(),
+        work: std::fs::canonicalize(&work).unwrap(),
+        outside: std::fs::canonicalize(outside.path()).unwrap(),
+        _tmp: tmp,
+        _outside: outside,
+    }
+}
+
+impl H {
+    /// A Kronbot job with "Boxed, ask first" in `work`, inherit env.
+    async fn boxed_job(&self, name: &str, work: &Path) -> Job {
+        let bot = self
+            .repo
+            .create_kronbot(
+                &self.dirs,
+                kronloop_core::kronbot::NewKronbot {
+                    name: format!("{name} bot"),
+                    role: "".into(),
+                    instructions: "Help.".into(),
+                    working_style: "".into(),
+                    default_runtime: None,
+                    default_model: None,
+                    default_tools: None,
+                    default_secret_keys: vec![],
+                    default_cwd: None,
+                    memory_enabled: Some(false),
+                    memory_char_limit: None,
+                },
+            )
+            .await
+            .unwrap();
+        let job = self
+            .repo
+            .create_job(
+                &self.dirs,
+                NewJob {
+                    env_mode: Some(EnvMode::Inherit),
+                    name: name.into(),
+                    cron: "0 3 * * *".into(),
+                    prompt_body: "Do the round".into(),
+                    enabled: true,
+                    model: None,
+                    cwd: Some(work.to_string_lossy().into_owned()),
+                    allowed_tools: None,
+                    mcp: None,
+                    env: None,
+                    timeout_sec: Some(600),
+                    dangerously_skip_permissions: false,
+                    post_run_hook: None,
+                    secret_keys: vec![],
+                    run_once: false,
+                    kronbot_id: Some(bot.id.clone()),
+                    runtime: None,
+                    ask_first: None,
+                    boxed: None,
+                    box_folders: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(job.ask_first && job.boxed, "{job:?}");
+        job
+    }
+}
+
+fn hook_json(tool: &str, cwd: &Path, input: serde_json::Value) -> String {
+    serde_json::json!({
+        "session_id": "s",
+        "cwd": cwd,
+        "hook_event_name": "PreToolUse",
+        "tool_name": tool,
+        "tool_input": input,
+    })
+    .to_string()
+}
+
+#[tokio::test]
+async fn boxed_run_refused_when_probe_fails() {
+    let h = h().await;
+    let b = box_dirs();
+    let job = h.boxed_job("boxed", &b.work).await;
+    let marker = h.root().join("claude-started");
+    let path = h.claude_path(&format!("touch '{}'\n", marker.display()));
+    let home = b.home.to_string_lossy().into_owned();
+    let out = h.run_job(
+        &job,
+        &[],
+        &path,
+        &[("HOME", &home), ("KRONLOOP_BOX_PROBE", "fail:x")],
+    );
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(!marker.exists(), "the CLI must never start");
+    let run = h.last_run(&job).await;
+    assert_eq!(
+        run.disposition,
+        kronloop_core::run::Disposition::ProbeFailed
+    );
+    assert_eq!(
+        run.disposition_detail.as_deref(),
+        Some("box_unavailable: x")
+    );
+    let log = std::fs::read_to_string(&run.log_path).unwrap();
+    assert!(
+        log.contains(&kronloop_run::box_probe::unavailable_text("x")),
+        "{log}"
+    );
+}
+
+#[tokio::test]
+async fn boxed_run_passes_the_sandbox_settings() {
+    let h = h().await;
+    let b = box_dirs();
+    let job = h.boxed_job("boxed", &b.work).await;
+    let seen = h.root().join("settings.json");
+    let path = h.claude_path(&format!(
+        "{CALL_HOOK}\nprintf '%s' \"$settings\" > '{}'\n",
+        seen.display()
+    ));
+    let home = b.home.to_string_lossy().into_owned();
+    let out = h.run_job(
+        &job,
+        &[],
+        &path,
+        &[("HOME", &home), ("KRONLOOP_BOX_PROBE", "ok")],
+    );
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let settings: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&seen).unwrap()).unwrap();
+    let sandbox = &settings["sandbox"];
+    assert_eq!(sandbox["enabled"], true);
+    assert_eq!(sandbox["failIfUnavailable"], true);
+    let allow: Vec<&str> = sandbox["filesystem"]["allowWrite"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(allow[0], b.work.to_str().unwrap());
+    let bot_dir =
+        std::fs::canonicalize(h.dirs.kronbot_dir(job.kronbot_id.as_deref().unwrap())).unwrap();
+    assert_eq!(allow[1], bot_dir.to_str().unwrap());
+    let deny: Vec<&str> = sandbox["filesystem"]["denyRead"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(
+        deny.contains(&b.home.join(".ssh").to_str().unwrap()),
+        "{deny:?}"
+    );
+}
+
+#[tokio::test]
+async fn hook_off_limits_read_denied() {
+    let h = h().await;
+    let b = box_dirs();
+    let job = h.boxed_job("boxed", &b.work).await;
+    let run = h.run_row(&job).await;
+    let key = b.home.join(".ssh/id_rsa");
+    let input = hook_json("Read", &b.work, serde_json::json!({ "file_path": key }));
+    let out = h
+        .hook(
+            Some(&run.id),
+            &input,
+            &[("HOME", b.home.to_string_lossy().into())],
+        )
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        stdout(&out),
+        deny_json("Refused: that file is off limits to bots.")
+    );
+    assert_eq!(
+        ask_hook::REFUSED_OFF_LIMITS,
+        "Refused: that file is off limits to bots."
+    );
+    assert!(h.asks(&run.id).await.is_empty());
+    let log = std::fs::read_to_string(&run.log_path).unwrap();
+    assert_eq!(
+        log.lines().filter(|l| l.contains("off limits")).count(),
+        1,
+        "{log}"
+    );
+    assert!(log.contains(key.to_str().unwrap()), "{log}");
+}
+
+#[tokio::test]
+async fn hook_outside_folders_asks() {
+    let h = h().await;
+    let b = box_dirs();
+    let job = h.boxed_job("boxed", &b.work).await;
+    let run = h.run_row(&job).await;
+    let target = b.outside.join("notes.txt");
+    let input = hook_json(
+        "Write",
+        &b.work,
+        serde_json::json!({ "file_path": target, "content": "hi" }),
+    );
+    let child = h.hook(
+        Some(&run.id),
+        &input,
+        &[("HOME", b.home.to_string_lossy().into())],
+    );
+    let row = h.wait_pending(&run.id).await;
+    assert_eq!(row.rule_key, "outside_folders");
+    assert_eq!(row.tool, "Write");
+    assert_eq!(row.input, target.to_str().unwrap());
+    h.repo
+        .ask_decide(&row.id, AskDecision::Denied, "app")
+        .await
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(stdout(&out), deny_json(REFUSED_BY_OWNER));
+    let log = std::fs::read_to_string(&run.log_path).unwrap();
+    assert!(
+        log.contains(&format!(
+            "ask first: {}  (rule: Write outside its folders)",
+            target.display()
+        )),
+        "{log}"
+    );
+    // A write inside the working folder: no ask.
+    let inside = hook_json(
+        "Write",
+        &b.work,
+        serde_json::json!({ "file_path": b.work.join("a.txt"), "content": "hi" }),
+    );
+    let out = h
+        .hook(
+            Some(&run.id),
+            &inside,
+            &[("HOME", b.home.to_string_lossy().into())],
+        )
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(stdout(&out), "");
+    assert_eq!(h.asks(&run.id).await.len(), 1);
+}
+
+#[tokio::test]
+async fn hook_escape_asks_before_matcher() {
+    let h = h().await;
+    let b = box_dirs();
+    let job = h.boxed_job("boxed", &b.work).await;
+    let run = h.run_row(&job).await;
+    let input = hook_json(
+        "Bash",
+        &b.work,
+        serde_json::json!({ "command": "git push origin main", "dangerouslyDisableSandbox": true }),
+    );
+    let child = h.hook(
+        Some(&run.id),
+        &input,
+        &[("HOME", b.home.to_string_lossy().into())],
+    );
+    let row = h.wait_pending(&run.id).await;
+    assert_eq!(row.rule_key, "outside_box");
+    assert_eq!(row.input, "git push origin main");
+    h.repo
+        .ask_decide(&row.id, AskDecision::Allowed, "app")
+        .await
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(stdout(&out), "");
+    // One card only: the push rule did not ask as well.
+    assert_eq!(h.asks(&run.id).await.len(), 1);
+    let log = std::fs::read_to_string(&run.log_path).unwrap();
+    assert!(
+        log.contains("ask first: git push origin main  (rule: Run outside its box)"),
+        "{log}"
+    );
+    // Inside the box, the push still meets the ask-first matcher.
+    let boxed_push = hook_json(
+        "Bash",
+        &b.work,
+        serde_json::json!({ "command": "git push origin main" }),
+    );
+    let child = h.hook(
+        Some(&run.id),
+        &boxed_push,
+        &[("HOME", b.home.to_string_lossy().into())],
+    );
+    let until = Instant::now() + Duration::from_secs(2);
+    let row = loop {
+        if let Some(r) = h
+            .asks(&run.id)
+            .await
+            .into_iter()
+            .find(|r| r.state == AskState::Pending)
+        {
+            break r;
+        }
+        assert!(Instant::now() < until, "no pending request");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(row.rule_key, "push_git");
+    h.repo
+        .ask_decide(&row.id, AskDecision::Denied, "app")
+        .await
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(stdout(&out), deny_json(REFUSED_BY_OWNER));
+}
+
+#[tokio::test]
+async fn hook_box_checks_skip_unboxed_jobs() {
+    let h = h().await;
+    let b = box_dirs();
+    // A plain ask-first job (not boxed).
+    let job = h.job("unboxed", 600).await;
+    assert!(job.ask_first && !job.boxed);
+    let run = h.run_row(&job).await;
+    let home = b.home.to_string_lossy().into_owned();
+    for input in [
+        hook_json(
+            "Write",
+            &b.work,
+            serde_json::json!({ "file_path": b.outside.join("notes.txt"), "content": "hi" }),
+        ),
+        hook_json(
+            "Read",
+            &b.work,
+            serde_json::json!({ "file_path": b.home.join(".ssh/id_rsa") }),
+        ),
+        hook_json(
+            "Bash",
+            &b.work,
+            serde_json::json!({ "command": "ls", "dangerouslyDisableSandbox": true }),
+        ),
+    ] {
+        let out = h
+            .hook(Some(&run.id), &input, &[("HOME", home.clone())])
+            .wait_with_output()
+            .unwrap();
+        assert_eq!(stdout(&out), "", "{input}");
+    }
+    assert!(h.asks(&run.id).await.is_empty());
+}
+
+#[tokio::test]
+async fn hook_escape_too_long_is_refused() {
+    let h = h().await;
+    let b = box_dirs();
+    let job = h.boxed_job("boxed", &b.work).await;
+    let run = h.run_row(&job).await;
+    let home = b.home.to_string_lossy().into_owned();
+    // One character over the card: refused at once, no row, one log line.
+    let long = format!("echo {}", "a".repeat(496));
+    assert_eq!(long.chars().count(), 501);
+    let input = hook_json(
+        "Bash",
+        &b.work,
+        serde_json::json!({ "command": long, "dangerouslyDisableSandbox": true }),
+    );
+    let out = h
+        .hook(Some(&run.id), &input, &[("HOME", home.clone())])
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(
+        stdout(&out),
+        deny_json(
+            "Refused: that command is too long to show for approval. Split it into shorter steps."
+        )
+    );
+    assert_eq!(
+        ask_hook::REFUSED_COMMAND_TOO_LONG,
+        "Refused: that command is too long to show for approval. Split it into shorter steps."
+    );
+    assert!(h.asks(&run.id).await.is_empty());
+    let log = std::fs::read_to_string(&run.log_path).unwrap();
+    assert_eq!(
+        log.lines().filter(|l| l.contains("too long")).count(),
+        1,
+        "{log}"
+    );
+    // Exactly at the limit: it asks, and the card shows the whole command.
+    let fits = format!("echo {}", "b".repeat(495));
+    assert_eq!(fits.chars().count(), 500);
+    let input = hook_json(
+        "Bash",
+        &b.work,
+        serde_json::json!({ "command": fits, "dangerouslyDisableSandbox": true }),
+    );
+    let child = h.hook(Some(&run.id), &input, &[("HOME", home)]);
+    let row = h.wait_pending(&run.id).await;
+    assert_eq!(row.rule_key, "outside_box");
+    assert_eq!(row.input, fits);
+    assert!(!row.input.contains('…'));
+    h.repo
+        .ask_decide(&row.id, AskDecision::Denied, "app")
+        .await
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(stdout(&out), deny_json(REFUSED_BY_OWNER));
+}
+
+#[tokio::test]
+async fn boxed_run_refused_when_cwd_not_allowed() {
+    let h = h().await;
+    let b = box_dirs();
+    let marker = h.root().join("claude-started");
+    let path = h.claude_path(&format!("touch '{}'\n", marker.display()));
+    let home = b.home.to_string_lossy().into_owned();
+    let envs = [("HOME", home.as_str()), ("KRONLOOP_BOX_PROBE", "ok")];
+    let sql = |q: &str, id: &str| {
+        let conn = rusqlite::Connection::open(h.dirs.db_path()).unwrap();
+        conn.execute(q, [id]).unwrap();
+    };
+
+    // The working folder was deleted after the job was saved.
+    let gone = b.home.parent().unwrap().join("gone");
+    std::fs::create_dir_all(&gone).unwrap();
+    let job = h.boxed_job("gone", &gone).await;
+    std::fs::remove_dir(&gone).unwrap();
+    let out = h.run_job(&job, &[], &path, &envs);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(!marker.exists(), "the CLI must never start");
+    let run = h.last_run(&job).await;
+    assert_eq!(
+        run.disposition,
+        kronloop_core::run::Disposition::ProbeFailed
+    );
+    let why = format!("{}: that folder doesn't exist", gone.display());
+    assert_eq!(
+        run.disposition_detail.as_deref(),
+        Some(format!("box_unavailable: working folder not allowed: {why}").as_str())
+    );
+    let log = std::fs::read_to_string(&run.log_path).unwrap();
+    assert!(
+        log.contains(&format!(
+            "Box unavailable: the working folder is not allowed ({why})."
+        )),
+        "{log}"
+    );
+    assert!(!log.contains("bubblewrap"), "{log}");
+
+    // A job saved before the rule, working in the home folder.
+    let job = h.boxed_job("home", &b.work).await;
+    sql(
+        &format!("UPDATE jobs SET cwd='{}' WHERE id=?1", b.home.display()),
+        &job.id,
+    );
+    let out = h.run_job(&job, &[], &path, &envs);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(!marker.exists());
+    let run = h.last_run(&job).await;
+    assert_eq!(
+        run.disposition,
+        kronloop_core::run::Disposition::ProbeFailed
+    );
+    assert!(
+        run.disposition_detail
+            .as_deref()
+            .unwrap()
+            .ends_with("your home folder can't be a bot's folder"),
+        "{:?}",
+        run.disposition_detail
+    );
+
+    // A plain boxed job with no working folder.
+    let job = h.boxed_job("plain", &b.work).await;
+    sql(
+        "UPDATE jobs SET cwd=NULL, kronbot_id=NULL WHERE id=?1",
+        &job.id,
+    );
+    let out = h.run_job(&job, &[], &path, &envs);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(!marker.exists());
+    let run = h.last_run(&job).await;
+    assert_eq!(
+        run.disposition_detail.as_deref(),
+        Some("box_unavailable: the job has no working folder")
+    );
+    let log = std::fs::read_to_string(&run.log_path).unwrap();
+    assert!(
+        log.contains("Box unavailable: the job has no working folder."),
+        "{log}"
+    );
+    assert!(!log.contains("bubblewrap"), "{log}");
+}
+
+#[tokio::test]
+async fn boxed_run_refused_when_box_folder_not_allowed() {
+    let h = h().await;
+    let b = box_dirs();
+    let job = h.boxed_job("folders", &b.work).await;
+    let site = b.home.parent().unwrap().join("site");
+    std::fs::create_dir_all(&site).unwrap();
+    let job = h
+        .repo
+        .update_job(
+            &h.dirs,
+            &job.id,
+            kronloop_core::job::JobPatch {
+                box_folders: Some(vec![site.to_string_lossy().into_owned()]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    // After the save, the folder is swapped for a symlink to home.
+    std::fs::remove_dir(&site).unwrap();
+    std::os::unix::fs::symlink(&b.home, &site).unwrap();
+    let marker = h.root().join("claude-started");
+    let path = h.claude_path(&format!("touch '{}'\n", marker.display()));
+    let home = b.home.to_string_lossy().into_owned();
+    let out = h.run_job(
+        &job,
+        &[],
+        &path,
+        &[("HOME", home.as_str()), ("KRONLOOP_BOX_PROBE", "ok")],
+    );
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(!marker.exists(), "the CLI must never start");
+    let run = h.last_run(&job).await;
+    assert_eq!(
+        run.disposition,
+        kronloop_core::run::Disposition::ProbeFailed
+    );
+    let why = format!(
+        "{}: your home folder can't be a bot's folder",
+        site.display()
+    );
+    assert_eq!(
+        run.disposition_detail.as_deref(),
+        Some(format!("box_unavailable: folder not allowed: {why}").as_str())
+    );
+    let log = std::fs::read_to_string(&run.log_path).unwrap();
+    assert!(
+        log.contains(&format!(
+            "Box unavailable: a folder it may change is not allowed ({why})."
+        )),
+        "{log}"
+    );
+    assert!(!log.contains("bubblewrap"), "{log}");
+}

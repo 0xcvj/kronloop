@@ -157,6 +157,13 @@ impl Dirs {
     }
 }
 
+/// The owner's home folder (`$HOME` on Linux and macOS).
+pub fn home_dir() -> CoreResult<PathBuf> {
+    directories::UserDirs::new()
+        .map(|u| u.home_dir().to_path_buf())
+        .ok_or_else(|| CoreError::Config("no home dir".into()))
+}
+
 pub fn expand_home(p: &Path) -> CoreResult<PathBuf> {
     let s = p.to_string_lossy();
     if let Some(stripped) = s.strip_prefix("~/") {

@@ -225,7 +225,7 @@ pub async fn before_spawn(
         && pins.error.is_none()
         && pins.failed.is_empty()
         && qualifies_for_pin(&caps, &bot_dir);
-    let ask_hook = crate::ask_hook::job_hook();
+    let ask_hook = crate::ask_hook::job_hook(dirs, job);
     let invocation = build_invocation_layout2(Layout2Input {
         job,
         task: task.to_string(),
@@ -365,7 +365,7 @@ async fn fallback(
         task.to_string(),
         Some(bot),
         None,
-        crate::ask_hook::job_hook().as_ref(),
+        crate::ask_hook::job_hook(dirs, job).as_ref(),
     );
     // Leave nothing behind from a half-built block.
     let _ = std::fs::remove_file(dirs.kronbot_run_dir(&bot.id, run_id).join("context.md"));

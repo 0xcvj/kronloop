@@ -32,6 +32,10 @@ pub struct AskHook {
     pub runner_path: PathBuf,
     /// The hook `timeout` in seconds (the wait plus a margin).
     pub timeout_s: u64,
+    /// The `sandbox` object of a boxed job
+    /// ([`crate::ask::boxing::sandbox_settings`]); used only when the job
+    /// is `boxed`.
+    pub sandbox: Option<serde_json::Value>,
 }
 
 /// One shell word: always single-quoted, a `'` written as `'\''`.
@@ -44,12 +48,18 @@ fn shell_quote(text: &str) -> String {
 /// Only user settings load (`--setting-sources user`): a project or local
 /// settings file in the bot's folder could otherwise switch hooks off.
 /// The `--settings` JSON still applies and says `disableAllHooks: false`.
-pub fn ask_first_args(runner_path: &Path, hook_timeout_s: u64) -> Vec<String> {
+/// A boxed job's `sandbox` object goes in that JSON too; without one the
+/// arguments are exactly those of an unboxed job.
+pub fn ask_first_args(
+    runner_path: &Path,
+    hook_timeout_s: u64,
+    sandbox: Option<&serde_json::Value>,
+) -> Vec<String> {
     let command = format!(
         "{} --ask-first",
         shell_quote(&runner_path.to_string_lossy())
     );
-    let settings = serde_json::json!({
+    let mut settings = serde_json::json!({
         "disableAllHooks": false,
         "hooks": {
             "PreToolUse": [{
@@ -62,6 +72,9 @@ pub fn ask_first_args(runner_path: &Path, hook_timeout_s: u64) -> Vec<String> {
             }],
         },
     });
+    if let Some(sandbox) = sandbox {
+        settings["sandbox"] = sandbox.clone();
+    }
     vec![
         "--permission-mode".into(),
         "bypassPermissions".into(),
@@ -273,7 +286,11 @@ pub fn build_invocation_with_hook(
     }
     let ask = hook.filter(|_| job.ask_first);
     if let Some(hook) = ask {
-        args.extend(ask_first_args(&hook.runner_path, hook.timeout_s));
+        args.extend(ask_first_args(
+            &hook.runner_path,
+            hook.timeout_s,
+            hook.sandbox.as_ref().filter(|_| job.boxed),
+        ));
     } else {
         if let Some(tools) = tools {
             args.extend(["--allowed-tools".into(), tools.join(",")]);
@@ -545,7 +562,11 @@ pub fn build_invocation_layout2(input: Layout2Input<'_>) -> Invocation {
         args.extend(["--model".into(), model.clone()]);
     }
     if let Some(hook) = ask {
-        args.extend(ask_first_args(&hook.runner_path, hook.timeout_s));
+        args.extend(ask_first_args(
+            &hook.runner_path,
+            hook.timeout_s,
+            hook.sandbox.as_ref().filter(|_| job.boxed),
+        ));
     } else {
         match (&scoped, tools) {
             (Some(rules), _) if pinned => {
@@ -1583,6 +1604,7 @@ mod tests {
         AskHook {
             runner_path: PathBuf::from("/opt/my apps/kronloop-run"),
             timeout_s: 15 * 60 + 120,
+            sandbox: None,
         }
     }
 
@@ -1654,7 +1676,7 @@ mod tests {
         assert_ask_first_args(&i.args);
         assert_eq!(&i.args[i.args.len() - 2..], ["-p", "Do the round"]);
         // A runner path with a quote stays one shell word.
-        let args = ask_first_args(Path::new("/x/it's/kronloop-run"), 60);
+        let args = ask_first_args(Path::new("/x/it's/kronloop-run"), 60, None);
         let settings: serde_json::Value = serde_json::from_str(&args[5]).unwrap();
         assert_eq!(
             settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
@@ -1682,6 +1704,103 @@ mod tests {
         let i = build_invocation_with_hook(&j, "t".into(), None, None, Some(&hook()));
         assert!(!i.ask_first);
         assert!(!i.args.iter().any(|a| a == "--settings"));
+    }
+
+    fn boxed_hook() -> (AskHook, serde_json::Value) {
+        use crate::ask::boxing::{box_config, sandbox_settings};
+        let cfg = box_config(
+            Path::new("/home/o"),
+            Path::new("/home/o/.local/share/kronloop"),
+            Path::new("/home/o/.local/share/kronloop/kronbots/b"),
+            Path::new("/home/o/work"),
+            &[PathBuf::from("/home/o/site")],
+            &[PathBuf::from("/tmp")],
+        );
+        let sandbox = sandbox_settings(&cfg);
+        let mut h = hook();
+        h.sandbox = Some(sandbox.clone());
+        (h, sandbox)
+    }
+
+    fn settings_of(args: &[String]) -> serde_json::Value {
+        let at = args.iter().position(|a| a == "--settings").unwrap();
+        serde_json::from_str(&args[at + 1]).unwrap()
+    }
+
+    #[test]
+    fn boxed_job_args_have_sandbox_block() {
+        let (h, sandbox) = boxed_hook();
+        let mut j = job();
+        j.ask_first = true;
+        j.boxed = true;
+        j.dangerously_skip_permissions = false;
+        let i = build_invocation_with_hook(&j, "task".into(), None, None, Some(&h));
+        assert_ask_first_args(&i.args);
+        let settings = settings_of(&i.args);
+        assert_eq!(settings["sandbox"], sandbox);
+        assert_eq!(settings["sandbox"]["enabled"], true);
+        assert_eq!(settings["sandbox"]["failIfUnavailable"], true);
+        assert_eq!(
+            settings["sandbox"]["filesystem"]["allowWrite"][0],
+            "/home/o/work"
+        );
+        // Layout 2 too.
+        let mut lj = l2_job();
+        lj.ask_first = true;
+        lj.boxed = true;
+        let i = build_invocation_layout2(Layout2Input {
+            job: &lj,
+            task: "Do the round".into(),
+            bot: &bot(),
+            memory_dir: Path::new(MEM),
+            context_file: Path::new(CTX),
+            context_text: "block",
+            pin_settings: true,
+            claude_block_via_file: true,
+            ask_hook: Some(&h),
+        });
+        assert_ask_first_args(&i.args);
+        assert_eq!(settings_of(&i.args)["sandbox"], sandbox);
+        // A hook with a box on an unboxed job: no box.
+        j.boxed = false;
+        let i = build_invocation_with_hook(&j, "task".into(), None, None, Some(&h));
+        assert!(settings_of(&i.args).get("sandbox").is_none());
+    }
+
+    #[test]
+    fn unboxed_ask_first_args_unchanged() {
+        let args = ask_first_args(Path::new("/x/kronloop-run"), 60, None);
+        let old = serde_json::json!({
+            "disableAllHooks": false,
+            "hooks": {
+                "PreToolUse": [{
+                    "matcher": "*",
+                    "hooks": [{
+                        "type": "command",
+                        "command": "'/x/kronloop-run' --ask-first",
+                        "timeout": 60,
+                    }],
+                }],
+            },
+        });
+        assert_eq!(
+            args,
+            vec![
+                "--permission-mode".to_string(),
+                "bypassPermissions".into(),
+                "--setting-sources".into(),
+                "user".into(),
+                "--settings".into(),
+                old.to_string(),
+            ]
+        );
+        assert!(!args[5].contains("sandbox"));
+        // An unboxed ask-first job with the runner's plain hook: no box.
+        let mut j = job();
+        j.ask_first = true;
+        j.dangerously_skip_permissions = false;
+        let i = build_invocation_with_hook(&j, "task".into(), None, None, Some(&hook()));
+        assert!(settings_of(&i.args).get("sandbox").is_none());
     }
 
     #[test]

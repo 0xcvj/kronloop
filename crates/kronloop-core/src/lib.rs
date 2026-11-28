@@ -7,6 +7,7 @@ pub use errors::{CoreError, CoreResult};
 
 pub mod ask;
 pub mod audit;
+pub mod box_probe;
 pub mod cron;
 pub mod db;
 pub mod env_mode;
