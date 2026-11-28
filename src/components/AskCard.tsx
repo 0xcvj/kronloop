@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { CheckIcon, Loader2Icon, ShieldAlertIcon, TerminalIcon, XIcon } from "lucide-react";
+import { CheckIcon, FileIcon, Loader2Icon, ShieldAlertIcon, TerminalIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { errorText } from "@/components/memory/shared";
-import { clock, ruleLabel, ruleWhy, waitMinutes } from "@/lib/ask";
+import { clock, isFileTool, ruleLabel, waitMinutes } from "@/lib/ask";
 import { useAskDecide, useAskRules } from "@/lib/queries";
 import type { AskDecision, AskRequest } from "@/types/relay";
 
@@ -26,11 +26,14 @@ export function AskCard({ request, title }: { request: AskRequest; title: string
     });
   }
 
-  // A boxed job's write outside its folders shows the path it wants to write (the
-  // card's input for a file tool); a command leaving the box has no folder.
-  const folder = request.rule_key === "outside_folders" ? request.input
-    : request.rule_key === "outside_box" ? "outside its box"
-    : request.cwd;
+  // A file tool's input is the file it wants to change; a command has no
+  // location line (its folder adds nothing); any other tool shows its folder.
+  const fileTool = isFileTool(request.tool);
+  const location = fileTool ? { label: "File", value: request.input }
+    : request.tool === "Bash" ? null
+    : request.cwd ? { label: "Folder", value: request.cwd }
+    : null;
+  const InputIcon = fileTool ? FileIcon : TerminalIcon;
   const isJob = request.chat_turn_id === null;
   const footer = isJob && request.deadline_at !== null
     ? `If you don't answer by ${clock(request.deadline_at)} (${waitMinutes(request.created_at, request.deadline_at)} min), it's refused and the job goes on without it.`
@@ -44,17 +47,17 @@ export function AskCard({ request, title }: { request: AskRequest; title: string
         <span className="text-[11px] font-bold uppercase tracking-[0.08em] text-accent">Waiting for you</span>
       </header>
       <div className="flex items-center gap-2.5 rounded-md bg-muted px-3 py-2.5">
-        <TerminalIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+        <InputIcon aria-hidden="true" data-testid={fileTool ? "ask-icon-file" : "ask-icon-command"} className="size-3.5 shrink-0 text-muted-foreground" />
         <code className="font-mono text-[13px] break-all">{request.input}</code>
       </div>
       <dl className="space-y-1.5 text-[13px]">
         <div data-testid="ask-why" className="flex flex-wrap gap-x-2">
           <dt className="text-muted-foreground">Why it asks</dt>{" "}
-          <dd>{ruleWhy(request.rule_key)} · rule: {ruleLabel(request.rule_key, rules)}</dd>
+          <dd>{ruleLabel(request.rule_key, rules)}</dd>
         </div>
-        {folder && <div data-testid="ask-folder" className="flex flex-wrap gap-x-2">
-          <dt className="text-muted-foreground">Folder</dt>{" "}
-          {request.rule_key === "outside_box" ? <dd>{folder}</dd> : <dd className="font-mono text-xs leading-5">{folder}</dd>}
+        {location && <div data-testid="ask-location" className="flex flex-wrap gap-x-2">
+          <dt className="text-muted-foreground">{location.label}</dt>{" "}
+          <dd className="font-mono text-xs leading-5">{location.value}</dd>
         </div>}
       </dl>
       <div className="flex flex-wrap items-center gap-3 pt-1">

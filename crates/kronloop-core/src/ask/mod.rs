@@ -20,7 +20,7 @@ use store::StoredRule;
 /// installed version while an ask-first job exists; runs go on.
 pub const ASK_FIRST_CHECKED_CLAUDE: &[&str] = &["2.1.332"];
 
-/// The stored rules as the matcher takes them. Unknown keys and the two box
+/// The stored rules as the matcher takes them. Unknown keys and the box
 /// keys (never stored, see `RuleKey::is_box_rule`) are skipped; a custom
 /// rule keeps its pattern.
 pub fn to_rules(stored: &[StoredRule]) -> Vec<Rule> {
@@ -61,6 +61,7 @@ pub fn rule_verb(key: &RuleKey, pattern: Option<&str>) -> String {
         },
         RuleKey::OutsideFolders => "write outside its folders".into(),
         RuleKey::OutsideBox => "run a command outside its box".into(),
+        RuleKey::ProtectedName => "change git or tool settings".into(),
     }
 }
 

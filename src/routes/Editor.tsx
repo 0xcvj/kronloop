@@ -68,7 +68,6 @@ export default function Editor() {
   const { data: ollamaModels = [] } = useOllamaModels(isLocal(effectiveRuntime));
   const [createdId, setCreatedId] = useState<string>();
   const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState<string>();
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -143,6 +142,7 @@ export default function Editor() {
   const [folderDraft, setFolderDraft] = useState("");
   const [folderHint, setFolderHint] = useState<string>();
   const [folderError, setFolderError] = useState<string>();
+  const [cwdError, setCwdError] = useState<string>();
   const { data: notifier } = useMemoryNotifier();
   function choosePermission(next: Permission) {
     setForm(prev => ({ ...prev, ask_first: next === "boxed" || next === "full", boxed: next === "boxed", dangerously_skip_permissions: next === "skip" }));
@@ -169,7 +169,7 @@ export default function Editor() {
   const remove = useDeleteJob();
 
   async function onSave() {
-    setSaving(true); setSaveError(undefined); setFolderError(undefined);
+    setSaving(true); setSaveError(undefined); setFolderError(undefined); setCwdError(undefined);
     try {
       if (isNew) {
         // Retain the created id if assignment fails, so retry never creates a duplicate.
@@ -194,10 +194,12 @@ export default function Editor() {
       await invalidateAfter(qc, "job-saved");
       // A new schedule or Kronbot can change which runs overlap.
       await qc.invalidateQueries({ queryKey: ["memory", "collisions"] });
-      setSaved(true);
+      navigate("/");
     } catch (error) {
       const folders = fieldError(error, "box_folders");
       if (folders) { setFolderError(folders); return; }
+      const cwd = fieldError(error, "cwd");
+      if (cwd) { setCwdError(cwd); return; }
       setSaveError(`${error && typeof error === "object" && "message" in error ? String(error.message) : String(error)}. Check the fields and try saving again.`);
     } finally { setSaving(false); }
   }
@@ -252,6 +254,15 @@ export default function Editor() {
           </div>
         )}
       <div className="space-y-2">
+        <Label htmlFor="job-cwd">Working folder</Label>
+        <Input id="job-cwd" className="font-mono" placeholder="/home/you/project" aria-invalid={cwdError ? true : undefined} aria-describedby="job-cwd-help"
+               value={form.cwd ?? ""} onChange={e => { setForm({ ...form, cwd: e.target.value.trim() ? e.target.value : null }); setCwdError(undefined); }} />
+        <p id="job-cwd-help" className="text-[12.5px] text-muted-foreground max-w-md">
+          {kronbotId ? "Leave empty to use its Kronbot's folder." : "Use a full path, like /home/you/project."}
+        </p>
+        {cwdError && <p role="alert" data-testid="cwd-error" className="text-sm text-destructive">{cwdError}</p>}
+      </div>
+      <div className="space-y-2">
         <Label>Schedule</Label>
         <SchedulePicker value={form.cron} onChange={handleCronChange} />
       </div>
@@ -296,7 +307,7 @@ export default function Editor() {
           <Label asChild><span id="box-folders-label">Folders it may change</span></Label>
           <ul aria-labelledby="box-folders-label" className="divide-y rounded-md border bg-card">
             <li className="flex items-center gap-3 px-3 py-2">
-              <span className="flex-1 min-w-0 truncate font-mono text-[13px]">{form.cwd ?? "Its working folder"}</span>
+              <span className="flex-1 min-w-0 truncate font-mono text-[13px]">{form.cwd ?? (kronbotId ? "Its Kronbot's folder" : "Its working folder")}</span>
               <span className="shrink-0 text-xs text-muted-foreground">Always included</span>
             </li>
             {boxFolders.map(folder => (
@@ -357,7 +368,6 @@ export default function Editor() {
         onChange={(secret_keys) => setForm({ ...form, secret_keys })}
       />
 
-      {saved && <p role="status" className="text-sm text-muted-foreground">Saved</p>}
       {saveError && <p role="alert" className="text-destructive">{saveError}</p>}
       <div className="flex gap-2">
         <Button onClick={onSave} disabled={saving || !canSave}>{saving && <Loader2Icon className="size-4 motion-safe:animate-spin" />}{saving ? "Saving…" : "Save"}</Button>

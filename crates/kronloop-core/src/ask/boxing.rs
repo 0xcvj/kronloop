@@ -169,6 +169,9 @@ pub enum BoxVerdict {
     Inside,
     /// A file tool writes outside the folders: ask (rule `outside_folders`).
     AskOutsideFolders { path: String },
+    /// A file tool writes to a protected name inside the folders: ask
+    /// (rule `protected_name`).
+    AskProtectedName { path: String },
     /// A shell command wants to leave the box: ask (rule `outside_box`).
     AskOutsideBox { command: String },
     /// A never-readable path, read or written: refuse at once.
@@ -254,8 +257,14 @@ pub fn check_box(call: &ToolCall, cfg: &BoxConfig) -> BoxVerdict {
         call.tool.as_str(),
         "Write" | "Edit" | "MultiEdit" | "NotebookEdit"
     ) {
-        if let Some(p) = paths.iter().find(|p| !writable(p, cfg)) {
+        // Outside the folders wins over a protected name: a path the owner
+        // would read as "inside" is only called so when every form of it is.
+        let blocked: Vec<&PathBuf> = paths.iter().filter(|p| !writable(p, cfg)).collect();
+        if let Some(p) = blocked.iter().find(|p| !in_folders(p, cfg)) {
             return BoxVerdict::AskOutsideFolders { path: shown(p) };
+        }
+        if let Some(p) = blocked.first() {
+            return BoxVerdict::AskProtectedName { path: shown(p) };
         }
     }
     BoxVerdict::Inside
@@ -301,12 +310,16 @@ fn glob_prefix(pattern: &str) -> Option<&str> {
 }
 
 fn writable(p: &Path, cfg: &BoxConfig) -> bool {
+    in_folders(p, cfg) && !has_protected_name(p, cfg)
+}
+
+/// Below a write root and not in the bot's `memory-snapshots/`.
+fn in_folders(p: &Path, cfg: &BoxConfig) -> bool {
     cfg.write_roots.iter().any(|r| p.starts_with(r))
         && !cfg
             .read_exceptions
             .iter()
             .any(|e| p.starts_with(e.join(MEMORY_SNAPSHOTS)))
-        && !has_protected_name(p, cfg)
 }
 
 /// `p` is, below a write root that is not a temp folder, inside a
@@ -502,6 +515,12 @@ mod tests {
 
     fn ask(p: &Path) -> BoxVerdict {
         BoxVerdict::AskOutsideFolders {
+            path: p.to_string_lossy().to_string(),
+        }
+    }
+
+    fn guarded(p: &Path) -> BoxVerdict {
+        BoxVerdict::AskProtectedName {
             path: p.to_string_lossy().to_string(),
         }
     }
@@ -931,20 +950,33 @@ mod tests {
         assert_eq!(check_box(&c, &f.cfg), BoxVerdict::Inside);
     }
 
+    /// A protected name inside the folders has its own reason; the same
+    /// name outside them still says "outside its folders".
+    #[test]
+    fn protected_name_inside_is_not_outside_folders() {
+        let f = fx();
+        let inside = f.work.join(".git/hooks/x");
+        assert_eq!(write(&f, &inside), guarded(&inside));
+        let outside = f.root.join("outside/.git/hooks/x");
+        assert_eq!(write(&f, &outside), ask(&outside));
+        let snap = f.bot.join("memory-snapshots/.git/x");
+        assert_eq!(write(&f, &snap), ask(&snap));
+    }
+
     #[test]
     fn write_git_hook_asks() {
         let f = fx();
         // Asks whether or not `.git` exists yet.
         let hook = f.work.join(".git/hooks/pre-commit");
-        assert_eq!(write(&f, &hook), ask(&hook));
+        assert_eq!(write(&f, &hook), guarded(&hook));
         fs::create_dir_all(f.work.join(".git/hooks")).unwrap();
         assert_eq!(
             write(&f, ".git/hooks/post-merge"),
-            ask(&f.work.join(".git/hooks/post-merge"))
+            guarded(&f.work.join(".git/hooks/post-merge"))
         );
         assert_eq!(
             write(&f, f.work.join(".git/hooks")),
-            ask(&f.work.join(".git/hooks"))
+            guarded(&f.work.join(".git/hooks"))
         );
     }
 
@@ -953,7 +985,7 @@ mod tests {
         let f = fx();
         for root in [&f.work, &f.extra, &f.bot] {
             let p = root.join(".git/config");
-            assert_eq!(write(&f, &p), ask(&p));
+            assert_eq!(write(&f, &p), guarded(&p));
         }
     }
 
@@ -968,9 +1000,9 @@ mod tests {
             ".vscode/tasks.json",
         ] {
             let p = f.work.join(rel);
-            assert_eq!(write(&f, &p), ask(&p), "{rel}");
+            assert_eq!(write(&f, &p), guarded(&p), "{rel}");
             let p = f.extra.join(rel);
-            assert_eq!(write(&f, &p), ask(&p), "{rel}");
+            assert_eq!(write(&f, &p), guarded(&p), "{rel}");
         }
         let edit = call(
             "Edit",
@@ -979,7 +1011,7 @@ mod tests {
         );
         assert_eq!(
             check_box(&edit, &f.cfg),
-            ask(&f.work.join(".claude/settings.json"))
+            guarded(&f.work.join(".claude/settings.json"))
         );
     }
 
@@ -995,9 +1027,9 @@ mod tests {
             "deep/dir/.envrc",
         ] {
             let p = f.work.join(rel);
-            assert_eq!(write(&f, &p), ask(&p), "{rel}");
+            assert_eq!(write(&f, &p), guarded(&p), "{rel}");
             let p = f.extra.join(rel);
-            assert_eq!(write(&f, &p), ask(&p), "{rel}");
+            assert_eq!(write(&f, &p), guarded(&p), "{rel}");
         }
     }
 
@@ -1013,7 +1045,7 @@ mod tests {
             ".git",
         ] {
             let p = f.work.join(rel);
-            assert_eq!(write(&f, &p), ask(&p), "{rel}");
+            assert_eq!(write(&f, &p), guarded(&p), "{rel}");
         }
     }
 
@@ -1029,7 +1061,7 @@ mod tests {
             "sub/.Git/config",
         ] {
             let p = f.work.join(rel);
-            assert_eq!(write(&f, &p), ask(&p), "{rel}");
+            assert_eq!(write(&f, &p), guarded(&p), "{rel}");
         }
     }
 
@@ -1207,6 +1239,12 @@ mod tests {
                 "Run outside its box",
                 "runs a command outside its box",
             ),
+            (
+                RuleKey::ProtectedName,
+                "protected_name",
+                "Change git or tool settings",
+                "changes git or tool settings",
+            ),
         ] {
             assert_eq!(key.as_str(), s);
             assert_eq!(RuleKey::parse(s), Some(key.clone()));
@@ -1223,6 +1261,10 @@ mod tests {
             crate::ask::rule_verb(&RuleKey::OutsideFolders, None),
             "write outside its folders"
         );
+        assert_eq!(
+            crate::ask::rule_verb(&RuleKey::ProtectedName, None),
+            "change git or tool settings"
+        );
     }
 
     #[test]
@@ -1238,16 +1280,25 @@ mod tests {
                 enabled: true,
                 pattern: None,
             },
-        ];
-        assert!(crate::ask::to_rules(&stored).is_empty());
-        let rules: Vec<Rule> = [RuleKey::OutsideFolders, RuleKey::OutsideBox]
-            .into_iter()
-            .map(|key| Rule {
-                key,
+            StoredRule {
+                key: "protected_name".into(),
                 enabled: true,
                 pattern: None,
-            })
-            .collect();
+            },
+        ];
+        assert!(crate::ask::to_rules(&stored).is_empty());
+        let rules: Vec<Rule> = [
+            RuleKey::OutsideFolders,
+            RuleKey::OutsideBox,
+            RuleKey::ProtectedName,
+        ]
+        .into_iter()
+        .map(|key| Rule {
+            key,
+            enabled: true,
+            pattern: None,
+        })
+        .collect();
         let calls = [
             ToolCall {
                 tool: "Bash".into(),

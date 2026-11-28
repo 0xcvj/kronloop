@@ -102,19 +102,21 @@ pub fn job_hook(dirs: &Dirs, job: &Job) -> Option<AskHook> {
 /// The box of a boxed job's run, built the same way by the runner (for
 /// Claude's settings) and by the hook (for its checks): the real home, the
 /// data dir, the bot's folder, the job's working folder, its
-/// `box_folders`, and `/tmp` plus `$TMPDIR`. A job without a working
-/// folder gets none (its bot's folder stands in); a job without a bot has
-/// its working folder as its own folder; a job with neither has no box.
+/// `box_folders`, and `/tmp` plus `$TMPDIR`. The working folder is the
+/// run's ([`Job::run_cwd`]: a Kronbot job without one works in its bot's
+/// folder); a job without a bot has its working folder as its own folder;
+/// a job with neither has no box.
 pub fn job_box(dirs: &Dirs, job: &Job) -> Result<BoxConfig> {
     let home = kronloop_core::paths::home_dir().context("home folder")?;
-    let cwd = job.cwd.as_deref().map(PathBuf::from);
-    let bot_dir = job.kronbot_id.as_deref().map(|id| dirs.kronbot_dir(id));
-    let (bot_dir, cwd) = match (bot_dir, cwd) {
-        (Some(bot), Some(cwd)) => (bot, cwd),
-        (Some(bot), None) => (bot.clone(), bot),
-        (None, Some(cwd)) => (cwd.clone(), cwd),
-        (None, None) => return Err(anyhow!("the job has no working folder")),
-    };
+    let cwd = job
+        .run_cwd(dirs)
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow!("the job has no working folder"))?;
+    let bot_dir = job
+        .kronbot_id
+        .as_deref()
+        .map(|id| dirs.kronbot_dir(id))
+        .unwrap_or_else(|| cwd.clone());
     let folders: Vec<PathBuf> = job.box_folders.iter().map(PathBuf::from).collect();
     let mut tmp = vec![PathBuf::from("/tmp")];
     if let Some(dir) = std::env::var_os("TMPDIR").filter(|d| !d.is_empty()) {
@@ -228,6 +230,11 @@ async fn decide(input: &[u8], hook_limit: Instant) -> Result<Option<String>> {
         }
         BoxVerdict::AskOutsideFolders { path } => {
             let key = RuleKey::OutsideFolders;
+            let name = rule_name(&key, None);
+            (key, path_summary(&path), name)
+        }
+        BoxVerdict::AskProtectedName { path } => {
+            let key = RuleKey::ProtectedName;
             let name = rule_name(&key, None);
             (key, path_summary(&path), name)
         }
@@ -388,7 +395,7 @@ pub async fn write_log(path: &Path, masks: &[String], line: &str) {
     match TimestampingWriter::open(path).await {
         Ok(writer) => {
             let mut writer = writer.with_masks(masks.iter().cloned());
-            if let Err(error) = writer.write_line(line.as_bytes(), Stream::Stderr).await {
+            if let Err(error) = writer.write_line(line.as_bytes(), Stream::Kronloop).await {
                 tracing::warn!("ask first: log write failed: {error}");
             }
         }

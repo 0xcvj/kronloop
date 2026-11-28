@@ -1855,6 +1855,30 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn update_job_clear_cwd_writes_null() {
+        let repo = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(&tmp);
+        let job = make_job(&repo, &dirs, "clear-cwd").await;
+        let folder = tmp.path().to_string_lossy().into_owned();
+        let set = JobPatch {
+            cwd: Some(Some(folder.clone())),
+            ..Default::default()
+        };
+        let job = repo.update_job(&dirs, &job.id, set).await.unwrap();
+        assert_eq!(job.cwd.as_deref(), Some(folder.as_str()));
+        let clear: JobPatch = serde_json::from_str(r#"{"cwd": null}"#).unwrap();
+        let job = repo.update_job(&dirs, &job.id, clear).await.unwrap();
+        assert_eq!(job.cwd, None);
+        let stored: Option<String> = sqlx::query_scalar("SELECT cwd FROM jobs WHERE id=?1")
+            .bind(&job.id)
+            .fetch_one(&repo.pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, None);
+    }
+
     async fn make_job(repo: &Repo, dirs: &Dirs, name: &str) -> Job {
         repo.create_job(
             dirs,

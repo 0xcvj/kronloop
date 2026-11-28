@@ -285,6 +285,13 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
     if let Some(code) = run_system_job(&repo, &dirs, &job).await? {
         return Ok(code);
     }
+    // A Kronbot job without a working folder works in its bot's folder: set
+    // once here, so the invocation, the box, the hook and the spawn agree
+    // (`jobs.cwd` stays as saved). The folder is made if it went missing.
+    if let (None, Some(bot)) = (&job.cwd, &job.kronbot_id) {
+        std::fs::create_dir_all(dirs.kronbot_dir(bot)).context("create the bot's folder")?;
+    }
+    let job = job.with_run_cwd(&dirs);
 
     let prompt_path = PathBuf::from(&job.prompt_path);
     if !prompt_path.exists() {
@@ -295,7 +302,7 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
         let _ = w
             .write_line(
                 format!("prompt file missing: {}\n", prompt_path.display()).as_bytes(),
-                log_writer::Stream::Stderr,
+                log_writer::Stream::Kronloop,
             )
             .await;
         repo.finish_run(
@@ -501,7 +508,7 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
                         .await
                 {
                     let _ = writer
-                        .write_line(detail.as_bytes(), log_writer::Stream::Stderr)
+                        .write_line(detail.as_bytes(), log_writer::Stream::Kronloop)
                         .await;
                 }
             }
@@ -523,7 +530,7 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
         if let Ok(mut writer) = log_writer::TimestampingWriter::open(&log_path).await {
             for warning in &warnings {
                 let _ = writer
-                    .write_line(warning.as_bytes(), log_writer::Stream::Stderr)
+                    .write_line(warning.as_bytes(), log_writer::Stream::Kronloop)
                     .await;
             }
         }
@@ -538,7 +545,7 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
                     invocation.runtime.binary()
                 )
                 .as_bytes(),
-                log_writer::Stream::Stderr,
+                log_writer::Stream::Kronloop,
             )
             .await?;
     }
@@ -553,7 +560,7 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
             let _ = w
                 .write_line(
                     format!("`{}` not found. PATH={path_env}\n", invocation.program).as_bytes(),
-                    log_writer::Stream::Stderr,
+                    log_writer::Stream::Kronloop,
                 )
                 .await;
             repo.finish_run(
@@ -778,7 +785,7 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
                 let _ = writer
                     .write_line(
                         format!("Kronbot memory bookkeeping failed: {error}").as_bytes(),
-                        log_writer::Stream::Stderr,
+                        log_writer::Stream::Kronloop,
                     )
                     .await;
             }
@@ -894,7 +901,7 @@ async fn record_bot_deferral(
                 log_writer::TimestampingWriter::open(std::path::Path::new(&deferred.log_path)).await
             {
                 let _ = writer
-                    .write_line(detail.as_bytes(), log_writer::Stream::Stderr)
+                    .write_line(detail.as_bytes(), log_writer::Stream::Kronloop)
                     .await;
             }
         }

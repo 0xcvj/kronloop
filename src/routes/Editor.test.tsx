@@ -66,7 +66,7 @@ it("editor_shows_collision_warning_from_backend", async () => {
     update_job: () => job,
   });
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-    <MemoryRouter initialEntries={["/editor/j1"]}><Routes><Route path="/editor/:id" element={<Editor />} /></Routes></MemoryRouter>
+    <MemoryRouter initialEntries={["/editor/j1"]}><Routes><Route path="/editor/:id" element={<Editor />} /><Route path="/" element={<p>Home page</p>} /></Routes></MemoryRouter>
   </QueryClientProvider>);
   const note = await screen.findByRole("note", { name: "Overlapping runs" });
   expect(invoke).toHaveBeenCalledWith("memory_job_collisions", { job: "j1" });
@@ -76,7 +76,7 @@ it("editor_shows_collision_warning_from_backend", async () => {
   // Advice only: the save still goes through.
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_job", expect.objectContaining({ id: "j1" })));
-  expect(await screen.findByText("Saved")).toBeInTheDocument();
+  expect(await screen.findByText("Home page")).toBeInTheDocument();
 });
 
 function renderNew(path: string, notifier: "none" | "desktop" = "desktop", extra: Record<string, (args: Record<string, unknown>) => unknown> = {}) {
@@ -88,7 +88,7 @@ function renderNew(path: string, notifier: "none" | "desktop" = "desktop", extra
     ...extra,
   });
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-    <MemoryRouter initialEntries={[path]}><Routes><Route path="/editor/:id" element={<Editor />} /></Routes></MemoryRouter>
+    <MemoryRouter initialEntries={[path]}><Routes><Route path="/editor/:id" element={<Editor />} /><Route path="/" element={<p>Home page</p>} /></Routes></MemoryRouter>
   </QueryClientProvider>);
 }
 const permissions = () => screen.getByRole("radiogroup", { name: "Permissions" });
@@ -127,7 +127,7 @@ it("editor_box_folders_only_for_boxed_add_remove_and_save", async () => {
     },
   });
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-    <MemoryRouter initialEntries={["/editor/j1"]}><Routes><Route path="/editor/:id" element={<Editor />} /></Routes></MemoryRouter>
+    <MemoryRouter initialEntries={["/editor/j1"]}><Routes><Route path="/editor/:id" element={<Editor />} /><Route path="/" element={<p>Home page</p>} /></Routes></MemoryRouter>
   </QueryClientProvider>);
   await waitFor(() => expect(choice("Boxed, ask first")).toHaveAttribute("aria-checked", "true"));
   const list = screen.getByRole("list", { name: "Folders it may change" });
@@ -162,7 +162,7 @@ it("editor_box_folders_only_for_boxed_add_remove_and_save", async () => {
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_job", { id: "j1", patch: expect.objectContaining({ ask_first: true, boxed: true, box_folders: ["/home/you/drafts"], dangerously_skip_permissions: false }) }));
   expect(await screen.findByTestId("box-folders-error")).toHaveTextContent("/home/you/notes/.ssh: inside a folder bots can't read");
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  expect(await screen.findByText("Saved")).toBeInTheDocument();
+  expect(await screen.findByText("Home page")).toBeInTheDocument();
   expect(screen.queryByTestId("box-folders-error")).not.toBeInTheDocument();
 });
 
@@ -220,7 +220,7 @@ it("editor_permissions_skip_all_checks_saves_dangerously_skip_permissions", asyn
     memory_get_notifier: () => ({ notifier: "desktop" }), memory_job_collisions: () => [], update_job: () => job,
   });
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-    <MemoryRouter initialEntries={["/editor/j1"]}><Routes><Route path="/editor/:id" element={<Editor />} /></Routes></MemoryRouter>
+    <MemoryRouter initialEntries={["/editor/j1"]}><Routes><Route path="/editor/:id" element={<Editor />} /><Route path="/" element={<p>Home page</p>} /></Routes></MemoryRouter>
   </QueryClientProvider>);
   await waitFor(() => expect(choice("Full access, ask first")).toHaveAttribute("aria-checked", "true"));
   fireEvent.click(choice("Skip all checks"));
@@ -241,7 +241,7 @@ function renderStored(job: Job, bot = fakeBot(), extra: Record<string, (args: Re
     memory_get_notifier: () => ({ notifier: "desktop" }), memory_job_collisions: () => [], update_job: () => job, ...extra,
   });
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-    <MemoryRouter initialEntries={["/editor/j1"]}><Routes><Route path="/editor/:id" element={<Editor />} /></Routes></MemoryRouter>
+    <MemoryRouter initialEntries={["/editor/j1"]}><Routes><Route path="/editor/:id" element={<Editor />} /><Route path="/" element={<p>Home page</p>} /></Routes></MemoryRouter>
   </QueryClientProvider>);
 }
 const runsOnChoice = (name: string) => within(screen.getByRole("radiogroup", { name: "Runs on" })).getByRole("radio", { name });
@@ -313,4 +313,74 @@ it("leaving a gemini runtime clears its model", async () => {
   expect(screen.getByLabelText("Model")).toHaveValue("");
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_job", { id: "j1", patch: expect.objectContaining({ runtime: null, model: null }) }));
+});
+
+const cwdField = () => screen.getByLabelText("Working folder") as HTMLInputElement;
+
+it("editor_working_folder_loads_saves_and_clears_to_null", async () => {
+  renderStored(storedJob({ cwd: "/home/you/site" }));
+  await waitFor(() => expect(cwdField().value).toBe("/home/you/site"));
+  expect(screen.getByText("Leave empty to use its Kronbot's folder.")).toBeInTheDocument();
+  fireEvent.change(cwdField(), { target: { value: "/home/you/other" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_job", { id: "j1", patch: expect.objectContaining({ cwd: "/home/you/other" }) }));
+  expect(await screen.findByText("Home page")).toBeInTheDocument();
+});
+
+it("editor_working_folder_empty_saves_null", async () => {
+  renderStored(storedJob({ cwd: "/home/you/site" }));
+  await waitFor(() => expect(cwdField().value).toBe("/home/you/site"));
+  fireEvent.change(cwdField(), { target: { value: "" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_job", { id: "j1", patch: expect.objectContaining({ cwd: null }) }));
+});
+
+it("editor_working_folder_help_without_kronbot", async () => {
+  renderNew("/editor/new");
+  await waitFor(() => expect(choice("Tool list")).toHaveAttribute("aria-checked", "true"));
+  expect(cwdField().value).toBe("");
+  expect(screen.getByText("Use a full path, like /home/you/project.")).toBeInTheDocument();
+  expect(screen.queryByText("Leave empty to use its Kronbot's folder.")).not.toBeInTheDocument();
+});
+
+it("editor_working_folder_shows_in_boxed_list", async () => {
+  renderNew("/editor/new?kronbot=bot1");
+  await waitFor(() => expect(choice("Boxed, ask first")).toHaveAttribute("aria-checked", "true"));
+  const firstRow = () => within(screen.getByRole("list", { name: "Folders it may change" })).getAllByRole("listitem")[0];
+  expect(firstRow()).toHaveTextContent("Its Kronbot's folder");
+  fireEvent.change(cwdField(), { target: { value: "/home/you/site" } });
+  expect(firstRow()).toHaveTextContent("/home/you/site");
+});
+
+it("editor_working_folder_server_error_shows_under_field_and_stays", async () => {
+  renderStored(storedJob({ boxed: true }), fakeBot(), {
+    update_job: () => { throw { kind: "validation", field: "cwd", message: "/: too wide for a box" }; },
+  });
+  await waitFor(() => expect(choice("Boxed, ask first")).toHaveAttribute("aria-checked", "true"));
+  fireEvent.change(cwdField(), { target: { value: "/" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByTestId("cwd-error")).toHaveTextContent("/: too wide for a box");
+  expect(screen.queryByText("Home page")).not.toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Edit job" })).toBeInTheDocument();
+  // Typing again clears the error.
+  fireEvent.change(cwdField(), { target: { value: "/home/you/site" } });
+  expect(screen.queryByTestId("cwd-error")).not.toBeInTheDocument();
+});
+
+it("editor_save_new_job_goes_home", async () => {
+  const created = storedJob({ id: "j9", kronbot_id: null });
+  renderNew("/editor/new", "desktop", { create_job: () => created, update_job: () => created });
+  await waitFor(() => expect(choice("Tool list")).toHaveAttribute("aria-checked", "true"));
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_job", expect.objectContaining({ id: "j9" })));
+  expect(await screen.findByText("Home page")).toBeInTheDocument();
+});
+
+it("editor_save_failure_stays_on_the_editor", async () => {
+  renderStored(storedJob(), fakeBot(), { update_job: () => { throw { message: "scheduler down" }; } });
+  await waitFor(() => expect(cwdField()).toBeInTheDocument());
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("scheduler down");
+  expect(screen.queryByText("Home page")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument();
 });
