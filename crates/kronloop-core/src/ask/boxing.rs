@@ -38,6 +38,19 @@ pub const NEVER_READABLE: &[&str] = &[
 /// snapshots: inside the bot's folder, but not the bot's to write.
 const MEMORY_SNAPSHOTS: &str = "memory-snapshots";
 
+/// Names inside each write root (temp folders excepted) that make code run
+/// later as the owner: git hooks and config, Claude's and editors' project
+/// settings, MCP servers, direnv. A file-tool write there asks like a write
+/// outside the folders.
+pub const PROTECTED_IN_ROOTS: &[&str] = &[
+    ".git/hooks",
+    ".git/config",
+    ".claude",
+    ".mcp.json",
+    ".envrc",
+    ".vscode",
+];
+
 /// One boxed run's box. All paths are canonical (symlinks followed).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoxConfig {
@@ -54,6 +67,12 @@ pub struct BoxConfig {
     /// The temp folders (also in `write_roots`). Claude's sandbox lets
     /// commands write there anyway, so `sandbox_settings` leaves them out.
     pub tmp_roots: Vec<PathBuf>,
+    /// Paths the shell may not write though they are inside a write root:
+    /// the bot's `memory-snapshots/`, then the `PROTECTED_IN_ROOTS` that
+    /// exist when the box is built. Limit: a protected path made later
+    /// (`git init` in the run) is writable from the shell; file tools still
+    /// ask for it (`check_box`).
+    pub deny_write: Vec<PathBuf>,
 }
 
 /// The box of a run: `cwd` is the job's working folder, `bot_dir` the bot's
@@ -73,15 +92,38 @@ pub fn box_config(
     let mut write_roots = vec![root(cwd), bot.clone()];
     write_roots.extend(folders.iter().map(|p| root(p)));
     write_roots.extend(tmp_roots.iter().cloned());
+    let write_roots = dedup(write_roots);
     let mut deny_read = vec![root(data_dir)];
     deny_read.extend(NEVER_READABLE.iter().map(|p| root(Path::new(p))));
+    let mut deny_write = vec![bot.join(MEMORY_SNAPSHOTS)];
+    deny_write.extend(existing_protected(&write_roots, &tmp_roots));
     BoxConfig {
-        write_roots: dedup(write_roots),
+        write_roots,
         deny_read,
         read_exceptions: vec![bot],
         home: home.to_path_buf(),
         tmp_roots,
+        deny_write,
     }
+}
+
+/// Every `PROTECTED_IN_ROOTS` path of the write roots that are not temp
+/// folders, by root, in list order.
+fn protected(write_roots: &[PathBuf], tmp_roots: &[PathBuf]) -> Vec<PathBuf> {
+    write_roots
+        .iter()
+        .filter(|r| !tmp_roots.contains(r))
+        .flat_map(|r| PROTECTED_IN_ROOTS.iter().map(move |name| r.join(name)))
+        .collect()
+}
+
+/// The protected paths that exist now (the sandbox's `denyWrite` takes only
+/// those, so a missing `.git` can still be made by `git init`).
+fn existing_protected(write_roots: &[PathBuf], tmp_roots: &[PathBuf]) -> Vec<PathBuf> {
+    protected(write_roots, tmp_roots)
+        .into_iter()
+        .filter(|p| p.symlink_metadata().is_ok())
+        .collect()
 }
 
 /// The `sandbox` object of the ask-first `--settings` JSON (Claude Code
@@ -99,7 +141,7 @@ pub fn sandbox_settings(cfg: &BoxConfig) -> serde_json::Value {
             "allowWrite": list(&mut cfg.write_roots.iter().filter(|p| !cfg.tmp_roots.contains(p))),
             "denyRead": list(&mut cfg.deny_read.iter()),
             "allowRead": list(&mut cfg.read_exceptions.iter()),
-            "denyWrite": list(&mut cfg.read_exceptions.iter().map(|e| e.join(MEMORY_SNAPSHOTS)).collect::<Vec<_>>().iter()),
+            "denyWrite": list(&mut cfg.deny_write.iter()),
         }
     })
 }
@@ -219,6 +261,9 @@ fn writable(p: &Path, cfg: &BoxConfig) -> bool {
             .read_exceptions
             .iter()
             .any(|e| p.starts_with(e.join(MEMORY_SNAPSHOTS)))
+        && !protected(&cfg.write_roots, &cfg.tmp_roots)
+            .iter()
+            .any(|x| p.starts_with(x))
 }
 
 fn shown(p: &Path) -> String {
@@ -675,6 +720,112 @@ mod tests {
         // The bot's own folder stays searchable.
         let c = call("LS", json!({ "path": f.bot }), &f.work);
         assert_eq!(check_box(&c, &f.cfg), BoxVerdict::Inside);
+    }
+
+    #[test]
+    fn write_git_hook_asks() {
+        let f = fx();
+        // Asks whether or not `.git` exists yet.
+        let hook = f.work.join(".git/hooks/pre-commit");
+        assert_eq!(write(&f, &hook), ask(&hook));
+        fs::create_dir_all(f.work.join(".git/hooks")).unwrap();
+        assert_eq!(
+            write(&f, ".git/hooks/post-merge"),
+            ask(&f.work.join(".git/hooks/post-merge"))
+        );
+        assert_eq!(
+            write(&f, f.work.join(".git/hooks")),
+            ask(&f.work.join(".git/hooks"))
+        );
+    }
+
+    #[test]
+    fn write_git_config_asks() {
+        let f = fx();
+        for root in [&f.work, &f.extra, &f.bot] {
+            let p = root.join(".git/config");
+            assert_eq!(write(&f, &p), ask(&p));
+        }
+    }
+
+    #[test]
+    fn write_dot_claude_settings_asks() {
+        let f = fx();
+        for rel in [
+            ".claude/settings.json",
+            ".claude/settings.local.json",
+            ".mcp.json",
+            ".envrc",
+            ".vscode/tasks.json",
+        ] {
+            let p = f.work.join(rel);
+            assert_eq!(write(&f, &p), ask(&p), "{rel}");
+            let p = f.extra.join(rel);
+            assert_eq!(write(&f, &p), ask(&p), "{rel}");
+        }
+        let edit = call(
+            "Edit",
+            json!({ "file_path": ".claude/settings.json", "old_string": "a", "new_string": "b" }),
+            &f.work,
+        );
+        assert_eq!(
+            check_box(&edit, &f.cfg),
+            ask(&f.work.join(".claude/settings.json"))
+        );
+    }
+
+    #[test]
+    fn write_normal_file_in_repo_is_inside() {
+        let f = fx();
+        fs::create_dir_all(f.work.join(".git/hooks")).unwrap();
+        for rel in [
+            "src/main.rs",
+            ".gitignore",
+            ".github/workflows/ci.yml",
+            ".claudeignore",
+            ".envrc.example",
+            ".git/HEAD",
+        ] {
+            assert_eq!(write(&f, f.work.join(rel)), BoxVerdict::Inside, "{rel}");
+        }
+        // Temp folders are not protected: Claude's sandbox lets the shell
+        // write there anyway.
+        assert_eq!(write(&f, f.tmp.join(".claude/x")), BoxVerdict::Inside);
+    }
+
+    #[test]
+    fn sandbox_settings_deny_write_existing_protected_only() {
+        let f = fx();
+        fs::create_dir_all(f.work.join(".git/hooks")).unwrap();
+        fs::write(f.work.join(".git/config"), "").unwrap();
+        fs::create_dir_all(f.work.join(".claude")).unwrap();
+        fs::write(f.extra.join(".envrc"), "").unwrap();
+        fs::create_dir_all(f.tmp.join(".claude")).unwrap();
+        let cfg = box_config(
+            &f.home,
+            &f.data,
+            &f.bot,
+            &f.work,
+            std::slice::from_ref(&f.extra),
+            std::slice::from_ref(&f.tmp),
+        );
+        let s = |p: PathBuf| p.to_string_lossy().to_string();
+        assert_eq!(
+            sandbox_settings(&cfg)["filesystem"]["denyWrite"],
+            json!([
+                s(f.bot.join("memory-snapshots")),
+                s(f.work.join(".git/hooks")),
+                s(f.work.join(".git/config")),
+                s(f.work.join(".claude")),
+                s(f.extra.join(".envrc")),
+            ])
+        );
+        // The fixture's box (built before any of them existed) has only the
+        // snapshots; the file-tool check asks either way.
+        assert_eq!(
+            sandbox_settings(&f.cfg)["filesystem"]["denyWrite"],
+            json!([s(f.bot.join("memory-snapshots"))])
+        );
     }
 
     #[test]
