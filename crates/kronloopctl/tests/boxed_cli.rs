@@ -35,8 +35,9 @@ fn ok(td: &TempDir, args: &[&str]) -> Value {
     serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}: {stdout}"))
 }
 
-/// `job add <name>` (disabled, hourly) with extra flags.
-fn add(td: &TempDir, name: &str, extra: &[&str]) -> Output {
+/// `job add <name>` (disabled, hourly, working folder `work`) with extra
+/// flags. A boxed job needs a working folder outside the data dir.
+fn add(td: &TempDir, work: &TempDir, name: &str, extra: &[&str]) -> Output {
     let prompt = td.path().join("p.md");
     std::fs::write(&prompt, "say hi").unwrap();
     let p = prompt.to_str().unwrap();
@@ -52,12 +53,14 @@ fn add(td: &TempDir, name: &str, extra: &[&str]) -> Output {
         "--enabled",
         "false",
     ];
+    let cwd = s(work);
+    args.extend_from_slice(&["--cwd", &cwd]);
     args.extend_from_slice(extra);
     run(td, &args)
 }
 
-fn add_ok(td: &TempDir, name: &str, extra: &[&str]) {
-    let out = add(td, name, extra);
+fn add_ok(td: &TempDir, work: &TempDir, name: &str, extra: &[&str]) {
+    let out = add(td, work, name, extra);
     assert!(out.status.success(), "{:?}", text(&out));
 }
 
@@ -99,9 +102,15 @@ fn s(td: &TempDir) -> String {
 #[test]
 fn permissions_boxed_sets_both_flags() {
     let td = tempfile::tempdir().unwrap();
+    let work = folder();
 
     // On Codex it is refused before anything is saved.
-    let out = add(&td, "cx", &["--runtime", "codex", "--permissions", "boxed"]);
+    let out = add(
+        &td,
+        &work,
+        "cx",
+        &["--runtime", "codex", "--permissions", "boxed"],
+    );
     assert_eq!(out.status.code(), Some(64), "{:?}", text(&out));
     assert!(
         text(&out).1.contains("Boxed needs Claude Code."),
@@ -110,12 +119,12 @@ fn permissions_boxed_sets_both_flags() {
     );
     assert!(ok(&td, &["job", "list"]).as_array().unwrap().is_empty());
 
-    add_ok(&td, "b", &["--permissions", "boxed"]);
+    add_ok(&td, &work, "b", &["--permissions", "boxed"]);
     assert_eq!(flags(&td, "b"), (true, true, false));
     assert_eq!(permissions_line(&td, "b"), "Permissions: Boxed, ask first");
 
     // Update a Tool list job to boxed.
-    add_ok(&td, "t", &["--permissions", "tools"]);
+    add_ok(&td, &work, "t", &["--permissions", "tools"]);
     let v = ok(&td, &["job", "update", "t", "--permissions", "boxed"]);
     assert_eq!(
         (v["ask_first"].as_bool(), v["boxed"].as_bool()),
@@ -137,7 +146,8 @@ fn permissions_boxed_sets_both_flags() {
 #[test]
 fn permissions_full_clears_boxed() {
     let td = tempfile::tempdir().unwrap();
-    add_ok(&td, "b", &["--permissions", "boxed"]);
+    let work = folder();
+    add_ok(&td, &work, "b", &["--permissions", "boxed"]);
     let v = ok(&td, &["job", "update", "b", "--permissions", "full"]);
     assert_eq!(v["boxed"], false);
     assert_eq!(v["ask_first"], true);
@@ -148,10 +158,10 @@ fn permissions_full_clears_boxed() {
     );
 
     // The alias on a job that isn't boxed means Full access, ask first.
-    add_ok(&td, "t", &["--permissions", "tools"]);
+    add_ok(&td, &work, "t", &["--permissions", "tools"]);
     ok(&td, &["job", "update", "t", "--ask-first", "on"]);
     assert_eq!(flags(&td, "t"), (true, false, false));
-    add_ok(&td, "a", &["--ask-first", "on"]);
+    add_ok(&td, &work, "a", &["--ask-first", "on"]);
     assert_eq!(flags(&td, "a"), (true, false, false));
 
     // --permissions and --ask-first together: clap refuses (its own exit 2).
@@ -179,11 +189,12 @@ fn permissions_full_clears_boxed() {
 #[test]
 fn permissions_tools_and_skip() {
     let td = tempfile::tempdir().unwrap();
-    add_ok(&td, "t", &["--permissions", "tools"]);
+    let work = folder();
+    add_ok(&td, &work, "t", &["--permissions", "tools"]);
     assert_eq!(flags(&td, "t"), (false, false, false));
     assert_eq!(permissions_line(&td, "t"), "Permissions: Tool list");
 
-    add_ok(&td, "s", &["--permissions", "skip"]);
+    add_ok(&td, &work, "s", &["--permissions", "skip"]);
     assert_eq!(flags(&td, "s"), (false, false, true));
     assert_eq!(permissions_line(&td, "s"), "Permissions: Skip all checks");
 
@@ -192,7 +203,7 @@ fn permissions_tools_and_skip() {
     assert_eq!(flags(&td, "s"), (false, false, false));
 
     // From full to skip, and `--ask-first off` means the tool list.
-    add_ok(&td, "f", &["--permissions", "full"]);
+    add_ok(&td, &work, "f", &["--permissions", "full"]);
     ok(&td, &["job", "update", "f", "--permissions", "skip"]);
     assert_eq!(flags(&td, "f"), (false, false, true));
     ok(&td, &["job", "update", "f", "--ask-first", "off"]);
@@ -203,10 +214,12 @@ fn permissions_tools_and_skip() {
 #[test]
 fn folders_validation_message_reaches_cli() {
     let td = tempfile::tempdir().unwrap();
+    let work = folder();
 
     // A relative folder on add: the field error, and nothing saved.
     let out = add(
         &td,
+        &work,
         "b",
         &["--permissions", "boxed", "--folders", "rel/dir"],
     );
@@ -219,7 +232,7 @@ fn folders_validation_message_reaches_cli() {
     assert!(ok(&td, &["job", "list"]).as_array().unwrap().is_empty());
 
     // On update: a missing folder, and the job is unchanged.
-    add_ok(&td, "b", &["--permissions", "boxed"]);
+    add_ok(&td, &work, "b", &["--permissions", "boxed"]);
     let gone = folder();
     let missing = format!("{}/nope", s(&gone));
     let out = run(&td, &["job", "update", "b", "--folders", &missing]);
@@ -244,9 +257,15 @@ fn folders_validation_message_reaches_cli() {
 #[test]
 fn folders_none_clears() {
     let td = tempfile::tempdir().unwrap();
+    let work = folder();
     let (a, b) = (folder(), folder());
     let list = format!("{},{}", s(&a), s(&b));
-    add_ok(&td, "j", &["--permissions", "boxed", "--folders", &list]);
+    add_ok(
+        &td,
+        &work,
+        "j",
+        &["--permissions", "boxed", "--folders", &list],
+    );
     assert_eq!(
         ok(&td, &["job", "get", "j"])["box_folders"],
         serde_json::json!([s(&a), s(&b)])
@@ -264,9 +283,15 @@ fn folders_none_clears() {
 #[test]
 fn job_list_json_has_boxed() {
     let td = tempfile::tempdir().unwrap();
+    let work = folder();
     let a = folder();
-    add_ok(&td, "b", &["--permissions", "boxed", "--folders", &s(&a)]);
-    add_ok(&td, "t", &["--permissions", "tools"]);
+    add_ok(
+        &td,
+        &work,
+        "b",
+        &["--permissions", "boxed", "--folders", &s(&a)],
+    );
+    add_ok(&td, &work, "t", &["--permissions", "tools"]);
     let list = ok(&td, &["job", "list"]);
     let by_name = |n: &str| {
         list.as_array()
@@ -280,4 +305,96 @@ fn job_list_json_has_boxed() {
     assert_eq!(by_name("b")["box_folders"], serde_json::json!([s(&a)]));
     assert_eq!(by_name("t")["boxed"], false);
     assert_eq!(by_name("t")["box_folders"], serde_json::json!([]));
+}
+
+#[cfg(not(windows))]
+#[test]
+fn boxed_job_without_cwd_refused_in_cli() {
+    let td = tempfile::tempdir().unwrap();
+    let work = folder();
+    let prompt = td.path().join("p.md");
+    std::fs::write(&prompt, "say hi").unwrap();
+    let p = prompt.to_str().unwrap();
+
+    // A plain boxed job with no working folder: the field error, nothing saved.
+    let out = run(
+        &td,
+        &[
+            "job",
+            "add",
+            "--name",
+            "b",
+            "--cron",
+            "0 * * * *",
+            "--prompt-file",
+            p,
+            "--enabled",
+            "false",
+            "--permissions",
+            "boxed",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(64), "{:?}", text(&out));
+    assert!(
+        text(&out).1.contains("A boxed job needs a working folder."),
+        "{:?}",
+        text(&out)
+    );
+    assert!(ok(&td, &["job", "list"]).as_array().unwrap().is_empty());
+
+    // Inside the data dir is refused as a working folder too.
+    let inside = td.path().join("w");
+    std::fs::create_dir_all(&inside).unwrap();
+    let out = run(
+        &td,
+        &[
+            "job",
+            "add",
+            "--name",
+            "b",
+            "--cron",
+            "0 * * * *",
+            "--prompt-file",
+            p,
+            "--enabled",
+            "false",
+            "--permissions",
+            "boxed",
+            "--cwd",
+            inside.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(out.status.code(), Some(64), "{:?}", text(&out));
+    assert!(ok(&td, &["job", "list"]).as_array().unwrap().is_empty());
+    // With a folder outside it, the same job saves.
+    let out = add(&td, &work, "b", &["--permissions", "boxed"]);
+    assert!(out.status.success(), "{:?}", text(&out));
+
+    // Boxing a plain job that has no working folder is refused on update.
+    let out = run(
+        &td,
+        &[
+            "job",
+            "add",
+            "--name",
+            "t",
+            "--cron",
+            "0 * * * *",
+            "--prompt-file",
+            p,
+            "--enabled",
+            "false",
+            "--permissions",
+            "tools",
+        ],
+    );
+    assert!(out.status.success(), "{:?}", text(&out));
+    let out = run(&td, &["job", "update", "t", "--permissions", "boxed"]);
+    assert_eq!(out.status.code(), Some(64), "{:?}", text(&out));
+    assert!(
+        text(&out).1.contains("A boxed job needs a working folder."),
+        "{:?}",
+        text(&out)
+    );
+    assert_eq!(ok(&td, &["job", "get", "t"])["boxed"], false);
 }
