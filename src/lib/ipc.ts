@@ -177,6 +177,10 @@ export const ipc = {
   updateKronbot: (id: string, patch: KronbotPatch) => invoke<Kronbot>("update_kronbot", { id, patch }),
   deleteKronbot: (id: string) => invoke<void>("delete_kronbot", { id }),
   healthCheck: () => invoke<HealthReport>("health_check"),
+  /** The runtime kinds this build can save and run (`["claude"]`, plus `"codex"` with the feature). */
+  supportedRuntimes: () => invoke<string[]>("supported_runtimes"),
+  /** Installed Ollama models; rejects with "Ollama is not running" when it isn't. */
+  ollamaModels: () => invoke<string[]>("ollama_models"),
   listJobs: () => invoke<Job[]>("list_jobs"),
   getJob: (id: string) => invoke<Job>("get_job", { id }),
   getPrompt: (id: string) => invoke<string>("get_prompt", { id }),

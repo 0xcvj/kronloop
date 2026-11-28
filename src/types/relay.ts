@@ -1,4 +1,5 @@
-export type RuntimeKind = "claude" | "codex" | "gemini";
+/** `gemini` and `unknown` are retired kinds old rows still carry (they load, but never run). */
+export type RuntimeKind = "claude" | "codex" | "gemini" | "unknown";
 export interface RuntimeSpec {
   kind: RuntimeKind;
   codex_profile?: string | null;
@@ -138,7 +139,7 @@ export interface HealthSegment {
   detail: string | null;
 }
 export interface RuntimeHealth {
-  kind: "claude" | "codex" | "gemini";
+  kind: RuntimeKind;
   segment: HealthSegment;
 }
 export interface HealthReport {
