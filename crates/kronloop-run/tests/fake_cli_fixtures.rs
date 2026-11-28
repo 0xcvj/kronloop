@@ -16,6 +16,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
     p
 }
 
+#[cfg(feature = "codex")]
 fn read_argv(path: &std::path::Path) -> Vec<String> {
     std::fs::read(path)
         .unwrap()
@@ -25,6 +26,7 @@ fn read_argv(path: &std::path::Path) -> Vec<String> {
         .collect()
 }
 
+#[cfg(feature = "codex")]
 fn check_stdin_argv_exit(name: &str) {
     let prefix = format!("FAKE_{}_", name.to_uppercase());
     let tmp = tempfile::tempdir().unwrap();
@@ -70,6 +72,7 @@ fn check_stdin_argv_exit(name: &str) {
     assert_eq!(std::fs::read_to_string(&empty_sink).unwrap(), "");
 }
 
+#[cfg(feature = "codex")]
 #[test]
 fn fake_codex_records_argv_stdin_and_exit() {
     check_stdin_argv_exit("codex");
@@ -77,7 +80,11 @@ fn fake_codex_records_argv_stdin_and_exit() {
 
 #[test]
 fn script_hook_runs_in_fixture_cwd_and_env_on_all_three() {
-    for name in ["claude", "codex"] {
+    for name in [
+        "claude",
+        #[cfg(feature = "codex")]
+        "codex",
+    ] {
         let prefix = format!("FAKE_{}_", name.to_uppercase());
         let tmp = tempfile::tempdir().unwrap();
         let script = tmp.path().join("edit.sh");

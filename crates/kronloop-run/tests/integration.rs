@@ -640,7 +640,8 @@ fn run_with_runtime(
             [bot_runtime],
         )
         .unwrap();
-        conn.execute("UPDATE jobs SET kronbot_id='bot'", []).unwrap();
+        conn.execute("UPDATE jobs SET kronbot_id='bot'", [])
+            .unwrap();
     }
     let sink = tmp.path().join("argv");
     let mut command = Command::new(bin());
@@ -782,9 +783,15 @@ fn local_job_child_env() {
     assert!(!env.contains_key("ANTHROPIC_MODEL"), "{env:?}");
     let argv = argv.expect("the CLI ran");
     assert!(argv.windows(2).any(|w| w == ["--model", "qwen3:4b"]));
-    let at = argv.iter().position(|a| a == "--settings").expect("--settings");
+    let at = argv
+        .iter()
+        .position(|a| a == "--settings")
+        .expect("--settings");
     let settings: serde_json::Value = serde_json::from_str(&argv[at + 1]).unwrap();
-    assert_eq!(settings["env"]["ANTHROPIC_BASE_URL"], "http://127.0.0.1:11434");
+    assert_eq!(
+        settings["env"]["ANTHROPIC_BASE_URL"],
+        "http://127.0.0.1:11434"
+    );
     assert_eq!(argv.iter().filter(|a| *a == "--settings").count(), 1);
 }
 
