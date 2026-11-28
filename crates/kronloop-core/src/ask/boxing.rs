@@ -99,6 +99,7 @@ pub fn sandbox_settings(cfg: &BoxConfig) -> serde_json::Value {
             "allowWrite": list(&mut cfg.write_roots.iter().filter(|p| !cfg.tmp_roots.contains(p))),
             "denyRead": list(&mut cfg.deny_read.iter()),
             "allowRead": list(&mut cfg.read_exceptions.iter()),
+            "denyWrite": list(&mut cfg.read_exceptions.iter().map(|e| e.join(MEMORY_SNAPSHOTS)).collect::<Vec<_>>().iter()),
         }
     })
 }
@@ -149,6 +150,22 @@ pub fn check_box(call: &ToolCall, cfg: &BoxConfig) -> BoxVerdict {
     if let Some(p) = paths.iter().find(|p| off_limits(p, cfg)) {
         return BoxVerdict::OffLimits { path: shown(p) };
     }
+    if matches!(call.tool.as_str(), "Glob" | "Grep" | "LS") {
+        // A search root above a forbidden folder would walk into it.
+        let mut roots = paths.clone();
+        if call.tool == "Glob" {
+            let pattern = call.input.get("pattern").and_then(|v| v.as_str());
+            if let Some(prefix) = pattern.and_then(glob_prefix) {
+                roots.extend(resolved(Path::new(prefix), cwd, &cfg.home));
+            }
+        }
+        if let Some(r) = roots
+            .iter()
+            .find(|r| off_limits(r, cfg) || covers_forbidden(r, cfg))
+        {
+            return BoxVerdict::OffLimits { path: shown(r) };
+        }
+    }
     if matches!(
         call.tool.as_str(),
         "Write" | "Edit" | "MultiEdit" | "NotebookEdit"
@@ -174,6 +191,26 @@ fn tool_path(call: &ToolCall) -> Option<&str> {
 fn off_limits(p: &Path, cfg: &BoxConfig) -> bool {
     cfg.deny_read.iter().any(|d| p.starts_with(d))
         && !cfg.read_exceptions.iter().any(|e| p.starts_with(e))
+}
+
+/// `root` is, or is above, a forbidden folder that is not the bot's own.
+fn covers_forbidden(root: &Path, cfg: &BoxConfig) -> bool {
+    cfg.deny_read
+        .iter()
+        .any(|d| d.starts_with(root) && !cfg.read_exceptions.iter().any(|e| d.starts_with(e)))
+}
+
+/// The fixed folder an absolute Glob pattern (`/…` or `~/…`) starts in: the
+/// text before the first `*`, `?`, `[` or `{`, cut back to the last `/`.
+fn glob_prefix(pattern: &str) -> Option<&str> {
+    if !(pattern.starts_with('/') || pattern.starts_with("~/")) {
+        return None;
+    }
+    let head = &pattern[..pattern.find(['*', '?', '[', '{']).unwrap_or(pattern.len())];
+    match head.rfind('/')? {
+        0 => Some("/"),
+        cut => Some(&head[..cut]),
+    }
 }
 
 fn writable(p: &Path, cfg: &BoxConfig) -> bool {
@@ -563,6 +600,84 @@ mod tests {
     }
 
     #[test]
+    fn grep_over_home_is_off_limits() {
+        let f = fx();
+        for path in ["~", "~/", "/"] {
+            let c = call(
+                "Grep",
+                json!({ "pattern": "PRIVATE", "path": path }),
+                &f.work,
+            );
+            let want = if path == "/" {
+                Path::new("/").to_path_buf()
+            } else {
+                f.home.clone()
+            };
+            assert_eq!(check_box(&c, &f.cfg), off(&want), "{path}");
+        }
+        // Over `.local/share`: the data folder is below it.
+        let share = f.home.join(".local/share");
+        let c = call("Grep", json!({ "pattern": "x", "path": share }), &f.work);
+        assert_eq!(check_box(&c, &f.cfg), off(&share));
+        // A cwd of home and no path is the same search.
+        let c = call("Grep", json!({ "pattern": "x" }), &f.home);
+        assert_eq!(check_box(&c, &f.cfg), off(&f.home));
+    }
+
+    #[test]
+    fn glob_absolute_pattern_into_ssh_is_off_limits() {
+        let f = fx();
+        let ssh = f.home.join(".ssh");
+        let pat = format!("{}/*", ssh.display());
+        let c = call("Glob", json!({ "pattern": pat }), &f.work);
+        assert_eq!(check_box(&c, &f.cfg), off(&ssh));
+        let pat = format!("{}/id_r?a", ssh.display());
+        let c = call("Glob", json!({ "pattern": pat, "path": f.work }), &f.work);
+        assert_eq!(check_box(&c, &f.cfg), off(&ssh));
+        // Above a forbidden folder: `<home>/**/id_rsa` searches all of home.
+        let pat = format!("{}/**/id_rsa", f.home.display());
+        let c = call("Glob", json!({ "pattern": pat }), &f.work);
+        assert_eq!(check_box(&c, &f.cfg), off(&f.home));
+        let c = call("Glob", json!({ "pattern": "~/.ssh/{a,b}" }), &f.work);
+        assert_eq!(check_box(&c, &f.cfg), off(&ssh));
+        // Relative and harmless absolute patterns are not refused.
+        let c = call("Glob", json!({ "pattern": "**/*.rs" }), &f.work);
+        assert_eq!(check_box(&c, &f.cfg), BoxVerdict::Inside);
+        let pat = format!("{}/src/*.rs", f.work.display());
+        let c = call("Glob", json!({ "pattern": pat }), &f.work);
+        assert_eq!(check_box(&c, &f.cfg), BoxVerdict::Inside);
+    }
+
+    #[test]
+    fn grep_in_work_folder_is_inside() {
+        let f = fx();
+        for input in [
+            json!({ "pattern": "x" }),
+            json!({ "pattern": "x", "path": "." }),
+            json!({ "pattern": "x", "path": f.work.join("src") }),
+            json!({ "pattern": "x", "path": f.extra }),
+        ] {
+            let c = call("Grep", input, &f.work);
+            assert_eq!(check_box(&c, &f.cfg), BoxVerdict::Inside);
+        }
+    }
+
+    #[test]
+    fn ls_of_data_dir_is_off_limits() {
+        let f = fx();
+        let c = call("LS", json!({ "path": f.data }), &f.work);
+        assert_eq!(check_box(&c, &f.cfg), off(&f.data));
+        let kb = f.data.join("kronbots");
+        let c = call("LS", json!({ "path": kb }), &f.work);
+        assert_eq!(check_box(&c, &f.cfg), off(&kb));
+        let c = call("Glob", json!({ "pattern": "*", "path": f.data }), &f.work);
+        assert_eq!(check_box(&c, &f.cfg), off(&f.data));
+        // The bot's own folder stays searchable.
+        let c = call("LS", json!({ "path": f.bot }), &f.work);
+        assert_eq!(check_box(&c, &f.cfg), BoxVerdict::Inside);
+    }
+
+    #[test]
     fn bash_escape_asks_with_command() {
         let f = fx();
         let c = call(
@@ -617,6 +732,7 @@ mod tests {
                     "allowWrite": [s(&f.work), s(&f.bot), s(&f.extra)],
                     "denyRead": deny,
                     "allowRead": [s(&f.bot)],
+                    "denyWrite": [s(&f.bot.join("memory-snapshots"))],
                 }
             })
         );
