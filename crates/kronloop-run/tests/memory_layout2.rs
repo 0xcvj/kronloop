@@ -328,7 +328,8 @@ fn identity_then_owner_profile_first_on_all_three_runtimes() {
 
     // Codex: identity, then profile, then the rest, on stdin.
     #[cfg(feature = "codex")]
-    for kind in ["codex"] {
+    {
+        let kind = "codex";
         let job = h.job(&format!("{kind}-job"), "Check the deploy plan.");
         h.sql(&format!(
             "UPDATE jobs SET runtime='{{\"kind\":\"{kind}\"}}', allowed_tools=NULL WHERE id='{job}'"

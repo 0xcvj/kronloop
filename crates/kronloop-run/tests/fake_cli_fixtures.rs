@@ -2,6 +2,7 @@
 //! runner tests that drive them can rely on their env contract.
 #![cfg(unix)]
 
+#[cfg(feature = "codex")]
 use std::io::Write as _;
 use std::process::{Command, Stdio};
 
@@ -80,11 +81,12 @@ fn fake_codex_records_argv_stdin_and_exit() {
 
 #[test]
 fn script_hook_runs_in_fixture_cwd_and_env_on_all_three() {
-    for name in [
+    let names: &[&str] = &[
         "claude",
         #[cfg(feature = "codex")]
         "codex",
-    ] {
+    ];
+    for &name in names {
         let prefix = format!("FAKE_{}_", name.to_uppercase());
         let tmp = tempfile::tempdir().unwrap();
         let script = tmp.path().join("edit.sh");
