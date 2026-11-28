@@ -1,7 +1,8 @@
 use crate::{
     db::Repo,
+    ollama::OllamaError,
     runner_path::{locate_runner_default, RunnerLocation},
-    runtime::{LocalProvider, RuntimeKind, RuntimeSpec},
+    runtime::{RuntimeKind, RuntimeSpec, Unsupported},
     secrets::{KeyringBackend, SecretBackend},
 };
 use serde::Serialize;
@@ -44,14 +45,19 @@ pub enum ProbeResult<T> {
     Failed(String),
     TimedOut,
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct ProbeInputs {
     pub used_runtimes: Vec<RuntimeSpec>,
+    #[cfg(feature = "codex")]
     pub codex_path: Option<PathBuf>,
-    pub gemini_path: Option<PathBuf>,
+    #[cfg(feature = "codex")]
     pub codex_auth: ProbeResult<bool>,
-    pub ollama_up: ProbeResult<bool>,
-    pub gemini_auth: ProbeResult<Option<bool>>,
+    /// The installed Ollama models; `None` when no used spec is local.
+    pub ollama_models: Option<Result<Vec<String>, OllamaError>>,
+    /// Effective models of local jobs and bots, deduped.
+    pub used_local_models: Vec<String>,
+    /// Each runtime this build won't run, with the job and bot names using it.
+    pub unsupported: Vec<(Unsupported, Vec<String>)>,
     pub claude_path: Option<PathBuf>,
     pub auth: ProbeResult<bool>,
     pub help_text: ProbeResult<String>,
@@ -86,8 +92,13 @@ fn problem<T>(probe: &ProbeResult<T>) -> Option<String> {
 pub fn summarize(i: ProbeInputs) -> HealthReport {
     let kronbot_ready = i.claude_path.is_some()
         && matches!(&i.help_text, ProbeResult::Ok(text) if text.contains("--agents") && text.contains("--append-system-prompt"));
+    // Local runs don't use the subscription: only the CLI itself matters.
+    let all_local =
+        !i.used_runtimes.is_empty() && i.used_runtimes.iter().all(RuntimeSpec::is_local);
     let claude = if i.claude_path.is_none() {
         segment(Level::Error, "Claude Code not found", None)
+    } else if all_local {
+        segment(Level::Ok, "Claude Code", None)
     } else if let Some(detail) = problem(&i.auth) {
         segment(Level::Warn, "Claude Code: auth unavailable", Some(detail))
     } else if matches!(i.auth, ProbeResult::Ok(false)) {
@@ -124,20 +135,19 @@ pub fn summarize(i: ProbeInputs) -> HealthReport {
         ),
     };
     let mut runtimes = Vec::new();
-    for kind in [
-        RuntimeKind::Codex,
-        RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini),
-    ] {
-        if !i.used_runtimes.iter().any(|spec| spec.kind == kind) {
-            continue;
-        }
-        let health = match kind {
-            RuntimeKind::Codex if i.codex_path.is_none() => segment(
+    #[cfg(feature = "codex")]
+    if i.used_runtimes
+        .iter()
+        .any(|spec| spec.kind == RuntimeKind::Codex)
+    {
+        let health = if i.codex_path.is_none() {
+            segment(
                 Level::Error,
                 "Codex not found",
                 Some("npm i -g @openai/codex".into()),
-            ),
-            RuntimeKind::Codex => match &i.codex_auth {
+            )
+        } else {
+            match &i.codex_auth {
                 ProbeResult::Ok(true) => segment(Level::Ok, "Codex", None),
                 ProbeResult::Ok(false) => segment(
                     Level::Warn,
@@ -145,47 +155,36 @@ pub fn summarize(i: ProbeInputs) -> HealthReport {
                     Some("run `codex login`".into()),
                 ),
                 other => segment(Level::Warn, "Codex: auth unavailable", problem(other)),
-            },
-            RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini)
-                if i.gemini_path.is_none() =>
-            {
-                segment(
-                    Level::Error,
-                    "Gemini not found",
-                    Some("npm i -g @google/gemini-cli".into()),
-                )
             }
-            RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini) => match &i.gemini_auth {
-                ProbeResult::Ok(Some(true)) => segment(Level::Ok, "Gemini", None),
-                ProbeResult::Ok(Some(false)) => segment(
-                    Level::Warn,
-                    "Gemini: not signed in",
-                    Some("run `gemini` to sign in".into()),
-                ),
-                ProbeResult::Ok(None) => {
-                    segment(Level::Ok, "Gemini", Some("auth not checked".into()))
-                }
-                other => segment(Level::Warn, "Gemini: auth unavailable", problem(other)),
-            },
-            _ => unreachable!(),
         };
         runtimes.push(RuntimeHealth {
-            kind,
+            kind: RuntimeKind::Codex,
             segment: health,
         });
-        if kind == RuntimeKind::Codex
-            && i.used_runtimes
-                .iter()
-                .any(|spec| spec.kind == kind && spec.local_provider == Some(LocalProvider::Ollama))
-            && !matches!(i.ollama_up, ProbeResult::Ok(true))
-        {
+    }
+    for (unsupported, names) in &i.unsupported {
+        let kind = i
+            .used_runtimes
+            .iter()
+            .find(|spec| crate::runtime::runtime_support(spec).err() == Some(*unsupported))
+            .map_or(RuntimeKind::Claude, |spec| spec.kind);
+        runtimes.push(RuntimeHealth {
+            kind,
+            segment: segment(
+                Level::Error,
+                unsupported.message,
+                Some(format!(
+                    "Used by {}. Open the job and choose Claude Code.",
+                    names.join(", ")
+                )),
+            ),
+        });
+    }
+    if let Some(models) = &i.ollama_models {
+        for health in ollama_segments(models, &i.used_local_models) {
             runtimes.push(RuntimeHealth {
-                kind,
-                segment: segment(
-                    Level::Warn,
-                    "Ollama not running",
-                    Some("run `ollama serve`".into()),
-                ),
+                kind: RuntimeKind::Claude,
+                segment: health,
             });
         }
     }
@@ -230,6 +229,52 @@ pub fn summarize(i: ProbeInputs) -> HealthReport {
         version: i.version,
         kronbot_ready,
     }
+}
+
+/// The Ollama segments for local runs. Every label contains "Ollama": the
+/// editor's `ollamaDown` warning matches on it.
+fn ollama_segments(models: &Result<Vec<String>, OllamaError>, used: &[String]) -> Vec<Segment> {
+    let installed = match models {
+        Err(OllamaError::NotRunning) => {
+            return vec![segment(
+                Level::Error,
+                "Ollama is not running",
+                Some("Start Ollama (`ollama serve`)".into()),
+            )]
+        }
+        Err(OllamaError::BadResponse(detail)) => {
+            return vec![segment(
+                Level::Error,
+                "Ollama: could not read the model list",
+                Some(detail.clone()),
+            )]
+        }
+        Ok(installed) => installed,
+    };
+    let missing: Vec<Segment> = used
+        .iter()
+        .filter(|model| !model_installed(model, installed))
+        .map(|model| {
+            segment(
+                Level::Error,
+                format!("Ollama: {model} is not installed"),
+                Some(format!("`ollama pull {model}`")),
+            )
+        })
+        .collect();
+    if missing.is_empty() {
+        vec![segment(Level::Ok, "Ollama", None)]
+    } else {
+        missing
+    }
+}
+
+/// Exact name, or `<model>:latest` when `model` has no tag (Ollama lists the
+/// default tag explicitly).
+fn model_installed(model: &str, installed: &[String]) -> bool {
+    installed.iter().any(|name| {
+        name == model || (!model.contains(':') && name.strip_suffix(":latest") == Some(model))
+    })
 }
 
 async fn bounded<T>(future: impl Future<Output = ProbeResult<T>>) -> ProbeResult<T> {
@@ -281,28 +326,39 @@ fn find_program(name: &str) -> Option<PathBuf> {
         })
 }
 
-async fn probe_ollama() -> ProbeResult<bool> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let probe = async {
-        let mut stream = tokio::net::TcpStream::connect("127.0.0.1:11434").await?;
-        stream
-            .write_all(b"GET /api/version HTTP/1.0\r\n\r\n")
-            .await?;
-        let mut response = Vec::new();
-        stream.take(4096).read_to_end(&mut response).await?;
-        let response = String::from_utf8_lossy(&response);
-        Ok::<_, std::io::Error>(
-            response.starts_with("HTTP/1.")
-                && response
-                    .lines()
-                    .next()
-                    .is_some_and(|line| line.contains(" 200 ")),
-        )
+/// Each enabled job and live bot with its effective runtime and model.
+fn runtime_uses<'a>(
+    jobs: &'a [crate::job::Job],
+    bots: &'a [crate::kronbot::Kronbot],
+) -> Vec<(&'a str, RuntimeSpec, Option<&'a str>)> {
+    let live_bots = || bots.iter().filter(|bot| bot.deleted_at.is_none());
+    let bot_spec = |bot: &crate::kronbot::Kronbot| {
+        bot.default_runtime
+            .clone()
+            .unwrap_or_else(RuntimeSpec::claude)
     };
-    match tokio::time::timeout(Duration::from_secs(2), probe).await {
-        Ok(Ok(up)) => ProbeResult::Ok(up),
-        _ => ProbeResult::Ok(false),
+    let mut uses = Vec::new();
+    for bot in live_bots() {
+        uses.push((
+            bot.name.as_str(),
+            bot_spec(bot),
+            bot.default_model.as_deref(),
+        ));
     }
+    for job in jobs
+        .iter()
+        .filter(|job| job.enabled && job.deleted_at.is_none())
+    {
+        let bot = live_bots().find(|bot| Some(&bot.id) == job.kronbot_id.as_ref());
+        let spec = crate::kronbot::invocation::effective_runtime(job, bot);
+        // Same inheritance rule as saving a job (`db::check_job_runtime`).
+        let bot_model = bot
+            .filter(|b| crate::runtime::same_runtime(&bot_spec(b), &spec))
+            .and_then(|b| b.default_model.as_deref());
+        let model = job.model.as_deref().filter(|m| !m.is_empty()).or(bot_model);
+        uses.push((job.name.as_str(), spec, model));
+    }
+    uses
 }
 
 fn used_runtime_specs(
@@ -310,29 +366,49 @@ fn used_runtime_specs(
     bots: &[crate::kronbot::Kronbot],
 ) -> Vec<RuntimeSpec> {
     let mut used = Vec::new();
-    for bot in bots.iter().filter(|bot| bot.deleted_at.is_none()) {
-        let spec = bot.default_runtime.clone().unwrap_or(RuntimeSpec {
-            kind: RuntimeKind::Claude,
-            codex_profile: None,
-            local_provider: None,
-        });
-        if !used.contains(&spec) {
-            used.push(spec);
-        }
-    }
-    for job in jobs
-        .iter()
-        .filter(|job| job.enabled && job.deleted_at.is_none())
-    {
-        let bot = bots
-            .iter()
-            .find(|bot| bot.deleted_at.is_none() && Some(&bot.id) == job.kronbot_id.as_ref());
-        let spec = crate::kronbot::invocation::effective_runtime(job, bot);
+    for (_, spec, _) in runtime_uses(jobs, bots) {
         if !used.contains(&spec) {
             used.push(spec);
         }
     }
     used
+}
+
+/// Effective models of local jobs and bots, deduped.
+fn used_local_models(jobs: &[crate::job::Job], bots: &[crate::kronbot::Kronbot]) -> Vec<String> {
+    let mut models: Vec<String> = Vec::new();
+    for (_, spec, model) in runtime_uses(jobs, bots) {
+        if let Some(model) = model.filter(|m| spec.is_local() && !m.is_empty()) {
+            if !models.iter().any(|m| m == model) {
+                models.push(model.to_owned());
+            }
+        }
+    }
+    models
+}
+
+/// Each runtime this build won't run, with the job and bot names using it.
+fn unsupported_uses(
+    jobs: &[crate::job::Job],
+    bots: &[crate::kronbot::Kronbot],
+) -> Vec<(Unsupported, Vec<String>)> {
+    let mut out: Vec<(Unsupported, Vec<String>)> = Vec::new();
+    for (name, spec, _) in runtime_uses(jobs, bots) {
+        let Err(unsupported) = crate::runtime::runtime_support(&spec) else {
+            continue;
+        };
+        let names = match out.iter_mut().find(|(u, _)| *u == unsupported) {
+            Some((_, names)) => names,
+            None => {
+                out.push((unsupported, Vec::new()));
+                &mut out.last_mut().expect("just pushed").1
+            }
+        };
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_owned());
+        }
+    }
+    out
 }
 
 /// The caller supplies an async scheduler-list adapter because the scheduler
@@ -344,8 +420,8 @@ pub async fn run_probes(
     version: &str,
 ) -> HealthReport {
     let claude_path = find_program("claude");
+    #[cfg(feature = "codex")]
     let codex_path = find_program("codex");
-    let gemini_path = find_program("gemini");
     let auth_probe = async {
         let Some(path) = claude_path.as_ref() else {
             return ProbeResult::Failed("Claude Code not found".into());
@@ -389,7 +465,7 @@ pub async fn run_probes(
         jobs_probe
     );
     let bots = tokio::time::timeout(Duration::from_secs(3), repo.list_kronbots()).await;
-    let used_runtimes = used_runtime_specs(
+    let (job_rows, bot_rows): (&[crate::job::Job], &[crate::kronbot::Kronbot]) = (
         match &jobs {
             Ok(Ok(jobs)) => jobs,
             _ => &[],
@@ -399,6 +475,10 @@ pub async fn run_probes(
             _ => &[],
         },
     );
+    let used_runtimes = used_runtime_specs(job_rows, bot_rows);
+    let used_local_models = used_local_models(job_rows, bot_rows);
+    let unsupported = unsupported_uses(job_rows, bot_rows);
+    #[cfg(feature = "codex")]
     let codex_probe = async {
         if !used_runtimes
             .iter()
@@ -428,39 +508,12 @@ pub async fn run_probes(
         .await
     };
     let ollama_probe = async {
-        if used_runtimes.iter().any(|spec| {
-            spec.kind == RuntimeKind::Codex && spec.local_provider == Some(LocalProvider::Ollama)
-        }) {
-            probe_ollama().await
+        if used_runtimes.iter().any(RuntimeSpec::is_local) {
+            Some(crate::ollama::list_models(Duration::from_secs(2)).await)
         } else {
-            ProbeResult::Ok(true)
+            None
         }
     };
-    let gemini_probe = bounded(async {
-        if !used_runtimes
-            .iter()
-            .any(|spec| spec.kind == RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini))
-        {
-            return ProbeResult::Ok(None);
-        }
-        if std::env::var("GEMINI_API_KEY").is_ok_and(|key| !key.is_empty()) {
-            return ProbeResult::Ok(Some(true));
-        }
-        let Some(home) = std::env::var_os("HOME") else {
-            return ProbeResult::Ok(None);
-        };
-        let selected = tokio::fs::read(PathBuf::from(home).join(".gemini/settings.json"))
-            .await
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .is_some_and(|value| {
-                value
-                    .pointer("/security/auth/selectedType")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|v| !v.is_empty())
-            });
-        ProbeResult::Ok(if selected { Some(true) } else { None })
-    });
     let ask_first_jobs = match &jobs {
         Ok(Ok(jobs)) => jobs
             .iter()
@@ -492,13 +545,12 @@ pub async fn run_probes(
             None => None,
         }
     };
-    let (codex_auth, ollama_up, gemini_auth, claude_version, box_unavailable) = tokio::join!(
-        codex_probe,
-        ollama_probe,
-        gemini_probe,
-        version_probe,
-        box_probe
-    );
+    #[cfg(feature = "codex")]
+    let (codex_auth, ollama_models, claude_version, box_unavailable) =
+        tokio::join!(codex_probe, ollama_probe, version_probe, box_probe);
+    #[cfg(not(feature = "codex"))]
+    let (ollama_models, claude_version, box_unavailable) =
+        tokio::join!(ollama_probe, version_probe, box_probe);
     let now = chrono::Utc::now();
     let (enabled_jobs, next_fire_ms) = match jobs {
         Ok(Ok(jobs)) => {
@@ -545,11 +597,13 @@ pub async fn run_probes(
     };
     summarize(ProbeInputs {
         used_runtimes,
+        #[cfg(feature = "codex")]
         codex_path,
-        gemini_path,
+        #[cfg(feature = "codex")]
         codex_auth,
-        ollama_up,
-        gemini_auth,
+        ollama_models,
+        used_local_models,
+        unsupported,
         claude_path,
         auth,
         help_text,
@@ -580,11 +634,13 @@ mod tests {
     fn inputs() -> ProbeInputs {
         ProbeInputs {
             used_runtimes: Vec::new(),
+            #[cfg(feature = "codex")]
             codex_path: Some("codex".into()),
-            gemini_path: Some("gemini".into()),
+            #[cfg(feature = "codex")]
             codex_auth: ProbeResult::Ok(true),
-            ollama_up: ProbeResult::Ok(true),
-            gemini_auth: ProbeResult::Ok(None),
+            ollama_models: None,
+            used_local_models: Vec::new(),
+            unsupported: Vec::new(),
             claude_path: Some("claude".into()),
             auth: ProbeResult::Ok(true),
             help_text: ProbeResult::Ok("--agents --append-system-prompt".into()),
@@ -715,6 +771,7 @@ mod tests {
         }
         assert!(summarize(inputs()).kronbot_ready);
     }
+    #[cfg(feature = "codex")]
     fn using(kind: crate::runtime::RuntimeKind) -> ProbeInputs {
         let mut i = inputs();
         i.used_runtimes.push(crate::runtime::RuntimeSpec {
@@ -728,6 +785,7 @@ mod tests {
     fn codex_hidden_when_unused() {
         assert!(summarize(inputs()).runtimes.is_empty());
     }
+    #[cfg(feature = "codex")]
     #[test]
     fn codex_missing_is_error() {
         let mut i = using(crate::runtime::RuntimeKind::Codex);
@@ -736,6 +794,7 @@ mod tests {
         assert_eq!(r.runtimes[0].segment.level, Level::Error);
         assert_eq!(r.runtimes[0].segment.label, "Codex not found");
     }
+    #[cfg(feature = "codex")]
     #[test]
     fn codex_logged_out_is_warn() {
         let mut i = using(crate::runtime::RuntimeKind::Codex);
@@ -744,29 +803,162 @@ mod tests {
         assert_eq!(r.runtimes[0].segment.level, Level::Warn);
         assert_eq!(r.runtimes[0].segment.label, "Codex: not signed in");
     }
-    #[test]
-    fn ollama_down_warns_only_for_ollama_jobs() {
-        let mut i = using(crate::runtime::RuntimeKind::Codex);
-        i.ollama_up = ProbeResult::Ok(false);
-        assert_eq!(summarize(i.clone()).runtimes[0].segment.level, Level::Ok);
-        i.used_runtimes[0].local_provider = Some(crate::runtime::LocalProvider::Lmstudio);
-        assert_eq!(summarize(i.clone()).runtimes[0].segment.level, Level::Ok);
-        i.used_runtimes[0].local_provider = Some(crate::runtime::LocalProvider::Ollama);
-        let r = summarize(i);
-        assert_eq!(r.runtimes[1].segment.level, Level::Warn);
-        assert_eq!(r.runtimes[1].segment.label, "Ollama not running");
+    fn local(models: Option<Result<Vec<String>, OllamaError>>, used: &[&str]) -> ProbeInputs {
+        let mut i = inputs();
+        i.used_runtimes.push(RuntimeSpec::ollama());
+        i.ollama_models = models;
+        i.used_local_models = used.iter().map(|m| m.to_string()).collect();
+        i
+    }
+    fn ollama_segments_of(r: &HealthReport) -> Vec<&Segment> {
+        r.runtimes
+            .iter()
+            .filter(|h| h.kind == RuntimeKind::Claude)
+            .map(|h| &h.segment)
+            .collect()
     }
     #[test]
-    fn gemini_unknown_auth_is_ok_with_detail() {
-        let r = summarize(using(crate::runtime::RuntimeKind::Retired(
-            crate::runtime::RetiredRuntime::Gemini,
-        )));
-        assert_eq!(r.runtimes[0].segment.level, Level::Ok);
-        assert_eq!(r.runtimes[0].segment.label, "Gemini");
+    fn ollama_not_running_is_error() {
+        let r = summarize(local(Some(Err(OllamaError::NotRunning)), &["qwen3:4b"]));
+        let s = ollama_segments_of(&r);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].level, Level::Error);
+        assert_eq!(s[0].label, "Ollama is not running");
         assert_eq!(
-            r.runtimes[0].segment.detail.as_deref(),
-            Some("auth not checked")
+            s[0].detail.as_deref(),
+            Some("Start Ollama (`ollama serve`)")
         );
+    }
+    #[test]
+    fn ollama_bad_list_is_error() {
+        let r = summarize(local(
+            Some(Err(OllamaError::BadResponse("body too large".into()))),
+            &["qwen3:4b"],
+        ));
+        let s = ollama_segments_of(&r);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].level, Level::Error);
+        assert_eq!(s[0].label, "Ollama: could not read the model list");
+        assert_eq!(s[0].detail.as_deref(), Some("body too large"));
+    }
+    #[test]
+    fn ollama_missing_model_is_error_with_pull_hint() {
+        let r = summarize(local(
+            Some(Ok(vec!["llama3.2:3b".into()])),
+            &["qwen3:4b", "llama3.2:3b", "gemma3"],
+        ));
+        let s = ollama_segments_of(&r);
+        assert_eq!(s.len(), 2);
+        assert!(s.iter().all(|s| s.level == Level::Error));
+        assert_eq!(s[0].label, "Ollama: qwen3:4b is not installed");
+        assert_eq!(s[0].detail.as_deref(), Some("`ollama pull qwen3:4b`"));
+        assert_eq!(s[1].label, "Ollama: gemma3 is not installed");
+        assert_eq!(s[1].detail.as_deref(), Some("`ollama pull gemma3`"));
+    }
+    #[test]
+    fn ollama_latest_tag_matches() {
+        let r = summarize(local(Some(Ok(vec!["gemma3:latest".into()])), &["gemma3"]));
+        assert_eq!(ollama_segments_of(&r)[0].level, Level::Ok);
+        // A tagged name must match exactly.
+        let r = summarize(local(
+            Some(Ok(vec!["gemma3:latest".into()])),
+            &["gemma3:1b"],
+        ));
+        assert_eq!(ollama_segments_of(&r)[0].level, Level::Error);
+    }
+    #[test]
+    fn ollama_all_present_ok() {
+        let r = summarize(local(
+            Some(Ok(vec!["qwen3:4b".into(), "gemma3:latest".into()])),
+            &["qwen3:4b", "gemma3"],
+        ));
+        let s = ollama_segments_of(&r);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].level, Level::Ok);
+        assert_eq!(s[0].label, "Ollama");
+        // No local spec: no Ollama segment at all.
+        assert!(summarize(inputs()).runtimes.is_empty());
+    }
+    #[test]
+    fn ollama_labels_contain_ollama() {
+        for models in [
+            Err(OllamaError::NotRunning),
+            Err(OllamaError::BadResponse("x".into())),
+            Ok(vec![]),
+            Ok(vec!["m".into()]),
+        ] {
+            let r = summarize(local(Some(models), &["m"]));
+            let s = ollama_segments_of(&r);
+            assert!(!s.is_empty());
+            assert!(s.iter().all(|s| s.label.contains("Ollama")));
+        }
+    }
+    fn job(name: &str, runtime: serde_json::Value, model: Option<&str>) -> crate::job::Job {
+        serde_json::from_value(serde_json::json!({
+            "id":name, "name":name, "cron":"* * * * *", "prompt_path":"prompt", "enabled":true,
+            "model":model,"cwd":null,"allowed_tools":null,"mcp":null,"env":null,"timeout_sec":60,
+            "dangerously_skip_permissions":false,"post_run_hook":null,"secret_keys":[],"run_once":false,
+            "kronbot_id":null,"runtime":runtime,"deleted_at":null,"created_at":0,"updated_at":0
+        }))
+        .unwrap()
+    }
+    #[test]
+    fn unsupported_runtime_segment_names_jobs() {
+        let gemini = serde_json::json!({"kind":"gemini"});
+        let jobs = [
+            job("inbox", gemini.clone(), None),
+            job("digest", gemini, None),
+            job("plain", serde_json::Value::Null, None),
+        ];
+        let mut i = inputs();
+        i.used_runtimes = used_runtime_specs(&jobs, &[]);
+        i.unsupported = unsupported_uses(&jobs, &[]);
+        let r = summarize(i);
+        assert_eq!(r.runtimes.len(), 1);
+        let h = &r.runtimes[0];
+        assert_eq!(
+            h.kind,
+            RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini)
+        );
+        assert_eq!(h.segment.level, Level::Error);
+        assert_eq!(h.segment.label, "Gemini is no longer supported");
+        assert_eq!(
+            h.segment.detail.as_deref(),
+            Some("Used by inbox, digest. Open the job and choose Claude Code.")
+        );
+    }
+    #[test]
+    fn local_models_inherit_and_dedupe() {
+        let ollama = serde_json::json!({"kind":"claude","local_provider":"ollama"});
+        let jobs = [
+            job("a", ollama.clone(), Some("qwen3:4b")),
+            job("b", ollama.clone(), Some("qwen3:4b")),
+            job("c", ollama, Some("gemma3")),
+            job("d", serde_json::Value::Null, Some("opus")),
+        ];
+        assert_eq!(used_local_models(&jobs, &[]), ["qwen3:4b", "gemma3"]);
+    }
+    #[test]
+    fn claude_signin_skipped_when_all_local() {
+        let mut i = local(Some(Ok(vec!["m".into()])), &["m"]);
+        i.auth = ProbeResult::Ok(false);
+        let r = summarize(i.clone());
+        assert_eq!(r.claude.level, Level::Ok);
+        assert_eq!(r.claude.label, "Claude Code");
+        // The CLI itself is still needed.
+        i.claude_path = None;
+        assert_eq!(summarize(i).claude.label, "Claude Code not found");
+    }
+    #[test]
+    fn claude_signin_checked_when_any_subscription() {
+        let mut i = local(Some(Ok(vec!["m".into()])), &["m"]);
+        i.used_runtimes.push(RuntimeSpec::claude());
+        i.auth = ProbeResult::Ok(false);
+        assert_eq!(summarize(i).claude.label, "Claude Code: not signed in");
+        // Nothing used yet: sign-in is checked as before.
+        let mut i = inputs();
+        i.auth = ProbeResult::Ok(false);
+        assert_eq!(summarize(i).claude.label, "Claude Code: not signed in");
     }
     #[test]
     fn runtime_usage_inherits_deduplicates_and_excludes_disabled_and_deleted() {
@@ -814,14 +1006,7 @@ mod tests {
         job.deleted_at = Some(1);
         assert!(used_runtime_specs(&[job], &[]).is_empty());
     }
-    #[test]
-    fn gemini_missing_is_error() {
-        let mut i = using(RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini));
-        i.gemini_path = None;
-        let r = summarize(i);
-        assert_eq!(r.runtimes[0].segment.level, Level::Error);
-        assert_eq!(r.runtimes[0].segment.label, "Gemini not found");
-    }
+    #[cfg(feature = "codex")]
     #[test]
     fn runtime_probe_timeout_warns_without_hiding_other_segments() {
         let mut i = using(RuntimeKind::Codex);
