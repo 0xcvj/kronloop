@@ -285,6 +285,10 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
     if let Some(code) = run_system_job(&repo, &dirs, &job).await? {
         return Ok(code);
     }
+    // A Kronbot job without a working folder works in its bot's folder: set
+    // once here, so the invocation, the box, the hook and the spawn agree
+    // (`jobs.cwd` stays as saved).
+    let job = job.with_run_cwd(&dirs);
 
     let prompt_path = PathBuf::from(&job.prompt_path);
     if !prompt_path.exists() {

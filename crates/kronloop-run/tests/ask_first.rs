@@ -785,6 +785,11 @@ fn box_dirs() -> BoxDirs {
 impl H {
     /// A Kronbot job with "Boxed, ask first" in `work`, inherit env.
     async fn boxed_job(&self, name: &str, work: &Path) -> Job {
+        self.boxed_job_in(name, Some(work)).await
+    }
+
+    /// [`H::boxed_job`] with any working folder, or none (its bot's folder).
+    async fn boxed_job_in(&self, name: &str, work: Option<&Path>) -> Job {
         let bot = self
             .repo
             .create_kronbot(
@@ -816,7 +821,7 @@ impl H {
                     prompt_body: "Do the round".into(),
                     enabled: true,
                     model: None,
-                    cwd: Some(work.to_string_lossy().into_owned()),
+                    cwd: work.map(|w| w.to_string_lossy().into_owned()),
                     allowed_tools: None,
                     mcp: None,
                     env: None,
@@ -925,6 +930,76 @@ async fn boxed_run_passes_the_sandbox_settings() {
         deny.contains(&b.home.join(".ssh").to_str().unwrap()),
         "{deny:?}"
     );
+}
+
+/// A Kronbot job without a working folder works in its bot's folder: the
+/// CLI starts there, the box may write there, and the hook treats a write
+/// there as inside its folders. `jobs.cwd` stays empty.
+#[tokio::test]
+async fn boxed_job_without_cwd_works_in_its_bot_folder() {
+    let h = h().await;
+    let b = box_dirs();
+    let job = h.boxed_job_in("botdir", None).await;
+    assert_eq!(job.cwd, None);
+    let bot_dir =
+        std::fs::canonicalize(h.dirs.kronbot_dir(job.kronbot_id.as_deref().unwrap())).unwrap();
+    let seen = h.root().join("settings.json");
+    let pwd = h.root().join("pwd");
+    let path = h.claude_path(&format!(
+        "{CALL_HOOK}\nprintf '%s' \"$settings\" > '{}'\npwd -P > '{}'\n",
+        seen.display(),
+        pwd.display()
+    ));
+    let home = b.home.to_string_lossy().into_owned();
+    let out = h.run_job(
+        &job,
+        &[],
+        &path,
+        &[("HOME", &home), ("KRONLOOP_BOX_PROBE", "ok")],
+    );
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(
+        std::fs::read_to_string(&pwd).unwrap().trim(),
+        bot_dir.to_str().unwrap(),
+        "spawn cwd"
+    );
+    let settings: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&seen).unwrap()).unwrap();
+    let allow: Vec<&str> = settings["sandbox"]["filesystem"]["allowWrite"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(allow[0], bot_dir.to_str().unwrap(), "{allow:?}");
+
+    // The hook: a write in the bot's folder is inside, one outside asks.
+    let run = h.run_row(&job).await;
+    let inside = hook_json(
+        "Write",
+        &bot_dir,
+        serde_json::json!({ "file_path": bot_dir.join("a.txt"), "content": "hi" }),
+    );
+    let out = h
+        .hook(Some(&run.id), &inside, &[("HOME", home.clone())])
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(stdout(&out), "");
+    assert!(h.asks(&run.id).await.is_empty());
+    let outside = hook_json(
+        "Write",
+        &bot_dir,
+        serde_json::json!({ "file_path": b.outside.join("notes.txt"), "content": "hi" }),
+    );
+    let child = h.hook(Some(&run.id), &outside, &[("HOME", home.clone())]);
+    let row = h.wait_pending(&run.id).await;
+    assert_eq!(row.rule_key, "outside_folders");
+    h.repo
+        .ask_decide(&row.id, AskDecision::Denied, "app")
+        .await
+        .unwrap();
+    child.wait_with_output().unwrap();
+    assert_eq!(h.repo.get_job(&job.id).await.unwrap().cwd, None);
 }
 
 #[tokio::test]

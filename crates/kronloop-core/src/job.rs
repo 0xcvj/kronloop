@@ -79,6 +79,29 @@ pub struct Job {
     pub updated_at: i64,
 }
 
+impl Job {
+    /// The folder a run of this job works in: its working folder, or, for a
+    /// Kronbot job that leaves it unset, its bot's own folder
+    /// (`kronbots/<id>/`). `None` only for a job with neither. The one rule
+    /// the runner, the box and the ask-first hook all follow; `jobs.cwd`
+    /// itself is never changed.
+    pub fn run_cwd(&self, dirs: &crate::paths::Dirs) -> Option<String> {
+        self.cwd.clone().or_else(|| {
+            self.kronbot_id
+                .as_deref()
+                .map(|id| dirs.kronbot_dir(id).to_string_lossy().into_owned())
+        })
+    }
+
+    /// This job with [`Job::run_cwd`] as its working folder, for one run.
+    pub fn with_run_cwd(self, dirs: &crate::paths::Dirs) -> Job {
+        Job {
+            cwd: self.run_cwd(dirs),
+            ..self
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewJob {
     pub env_mode: Option<EnvMode>,
