@@ -66,7 +66,11 @@ Kronloop adds `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (anti-goal: no traffi
 
 `ollama launch` writes `~/.ollama/config.json` (`integrations.claude.models`), one more reason Kronloop sets the env itself.
 
-**Step 0 left (before building, Jace's OK):** one real local run with a small model in a scratch folder (local only, no cost) to confirm the hook fires and the box applies with this env.
+**Step 0 real run (2026-11-28 11:38–11:49, Jace's go; scratch `CLAUDE_CONFIG_DIR`, scratch folder, Claude Code 2.1.332, Ollama 0.40.17):**
+- A user `settings.json` with `env.ANTHROPIC_BASE_URL=http://127.0.0.1:9` and an `apiKeyHelper` did **not** redirect the run: requests reached Ollama, the helper was never called (with the Ollama vars in both the process env and `--settings` `env`, `--setting-sources user`).
+- With a 40 960-token context copy of `bonsai-2:9b`: the PreToolUse hook fired with the Bash command, the box blocked `touch ~/…` (no file outside) and allowed `touch ./inside.txt`. The run then hit the 7-min test timeout (slow on this laptop).
+- **Models fail for model reasons, not Kronloop's:** stock `bonsai-2:9b` → Ollama 400 "prompt is longer than the context length currently available"; `Qwen3.8-4b` (40k copy) → Ollama 500, its chat template rejects Claude Code's system messages. So health/editor can't promise a model works; a failed local run shows Ollama's error text in the run log (already the case). Jace, 2026-11-28: "ollama wont run here with claude, we can test that later" — no further local-model testing in this build.
+- `--setting-sources ""` is not needed for local runs (apiKeyHelper can't redirect).
 
 These vars are set in both env modes (inherited and clean). In clean mode they are the only Anthropic vars passed. In inherited mode they override any `ANTHROPIC_*` the user's environment has. A subscription run unsets nothing new (unchanged goldens).
 
