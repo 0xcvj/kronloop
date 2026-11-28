@@ -1,5 +1,6 @@
 use kronloop_run::{
-    ask_hook, ask_watch, consolidate, due, hook, lock, log_writer, memory_run, spawn, timeout,
+    ask_hook, ask_watch, box_probe, consolidate, due, hook, lock, log_writer, memory_run, spawn,
+    timeout,
 };
 
 use anyhow::{Context, Result};
@@ -413,8 +414,40 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
         prompt,
         kronbot.as_ref(),
         memory_dir.as_deref(),
-        ask_hook::job_hook().as_ref(),
+        ask_hook::job_hook(&dirs, &job).as_ref(),
     );
+
+    // Boxed: the box must be able to start, or the CLI never does (spec
+    // §4.5). Like a deferral, no half-open run row is left behind.
+    if job.boxed {
+        let refusal = match ask_hook::job_box(&dirs, &job) {
+            Err(error) => Some(format!("{error:#}")),
+            Ok(_) => box_probe::probe().err(),
+        };
+        if let Some(reason) = refusal {
+            let text = box_probe::unavailable_text(&reason);
+            tracing::warn!("{text}");
+            let refused = repo
+                .record_deferred_run(
+                    &dirs,
+                    trigger,
+                    &kronloop_core::run::RunOrigin::Job {
+                        job_id: job.id.clone(),
+                    },
+                    kronbot.as_ref().map(|bot| bot.id.as_str()),
+                    kronloop_core::run::Disposition::ProbeFailed,
+                    &box_probe::refused_detail(&reason),
+                )
+                .await;
+            match refused {
+                Ok(refused) => {
+                    memory_run::write_lines(std::path::Path::new(&refused.log_path), &[text]).await
+                }
+                Err(error) => tracing::warn!("Box refusal bookkeeping failed: {error}"),
+            }
+            return Ok(0);
+        }
+    }
 
     // Locked secrets: a listed secret that cannot be read because the secret
     // backend is unavailable (not merely missing) defers the run — no CLI is

@@ -3,6 +3,7 @@
 
 pub mod ask_hook;
 pub mod ask_watch;
+pub mod box_probe;
 pub mod consolidate;
 pub mod due;
 pub mod hook;

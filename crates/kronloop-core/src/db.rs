@@ -453,6 +453,8 @@ impl Repo {
         .await
     }
 
+    /// A run that never started its CLI: deferred, or a boxed run whose box
+    /// could not start (`ProbeFailed`).
     pub async fn record_deferred_run(
         &self,
         dirs: &Dirs,
@@ -467,6 +469,7 @@ impl Repo {
             Disposition::DeferredBotBusy
                 | Disposition::DeferredHostBusy
                 | Disposition::DeferredSecretsLocked
+                | Disposition::ProbeFailed
         ) {
             return Err(CoreError::Validation {
                 field: "disposition".into(),

@@ -15,15 +15,17 @@
 
 use crate::log_writer::{self, Stream, TimestampingWriter};
 use anyhow::{anyhow, Context, Result};
-use kronloop_core::ask::matcher::{check, input_hash, ToolCall};
+use kronloop_core::ask::boxing::{box_config, check_box, sandbox_settings, BoxConfig, BoxVerdict};
+use kronloop_core::ask::matcher::{check, input_hash, RuleKey, ToolCall};
 use kronloop_core::ask::store::{AskDecision, AskState, DecideOutcome, NewAsk};
 use kronloop_core::ask::{rule_name, to_rules};
 use kronloop_core::db::Repo;
+use kronloop_core::job::Job;
 use kronloop_core::kronbot::invocation::AskHook;
 use kronloop_core::memory::sleep::now_ms;
 use kronloop_core::paths::Dirs;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// How long a job waits for the owner, at most (spec §4.5).
@@ -45,6 +47,11 @@ const JOB_END_MARGIN_MS: i64 = 60_000;
 pub const REFUSED_BY_OWNER: &str = "Refused by your owner.";
 pub const REFUSED_TOO_LITTLE_TIME: &str = "Refused: the job has too little time left to ask.";
 pub const REFUSED_COULD_NOT_CHECK: &str = "Refused: Kronloop could not check this action.";
+pub const REFUSED_OFF_LIMITS: &str = "Refused: that file is off limits to bots.";
+
+/// A box summary (a path or a command) is cut at this many characters,
+/// like the matcher's.
+const BOX_SUMMARY_MAX_CHARS: usize = 500;
 
 /// "Refused: no answer within <N> minutes."
 pub fn refused_no_answer(minutes: i64) -> String {
@@ -71,14 +78,64 @@ pub fn hook_margin(timeout: Duration) -> Duration {
     (timeout / 4).min(Duration::from_secs(30))
 }
 
-/// The hook of this runner binary, for an `ask_first` job's invocation.
-/// `None` (no full access) when the runner cannot name its own path.
-pub fn job_hook() -> Option<AskHook> {
+/// The hook of this runner binary, for an `ask_first` job's invocation;
+/// a boxed job's hook carries its `sandbox` settings. `None` (no full
+/// access) when the runner cannot name its own path, or a boxed job's box
+/// cannot be built.
+pub fn job_hook(dirs: &Dirs, job: &Job) -> Option<AskHook> {
     let runner_path = std::env::current_exe().ok()?;
+    let sandbox = if job.boxed {
+        Some(sandbox_settings(&job_box(dirs, job).ok()?))
+    } else {
+        None
+    };
     Some(AskHook {
         runner_path,
         timeout_s: hook_timeout_s(),
+        sandbox,
     })
+}
+
+/// The box of a boxed job's run, built the same way by the runner (for
+/// Claude's settings) and by the hook (for its checks): the real home, the
+/// data dir, the bot's folder, the job's working folder, its
+/// `box_folders`, and `/tmp` plus `$TMPDIR`. A job without a working
+/// folder gets none (its bot's folder stands in); a job without a bot has
+/// its working folder as its own folder; a job with neither has no box.
+pub fn job_box(dirs: &Dirs, job: &Job) -> Result<BoxConfig> {
+    let home = kronloop_core::paths::home_dir().context("home folder")?;
+    let cwd = job.cwd.as_deref().map(PathBuf::from);
+    let bot_dir = job.kronbot_id.as_deref().map(|id| dirs.kronbot_dir(id));
+    let (bot_dir, cwd) = match (bot_dir, cwd) {
+        (Some(bot), Some(cwd)) => (bot, cwd),
+        (Some(bot), None) => (bot.clone(), bot),
+        (None, Some(cwd)) => (cwd.clone(), cwd),
+        (None, None) => return Err(anyhow!("the job has no working folder")),
+    };
+    let folders: Vec<PathBuf> = job.box_folders.iter().map(PathBuf::from).collect();
+    let mut tmp = vec![PathBuf::from("/tmp")];
+    if let Some(dir) = std::env::var_os("TMPDIR").filter(|d| !d.is_empty()) {
+        tmp.push(PathBuf::from(dir));
+    }
+    Ok(box_config(
+        &home, &dirs.data, &bot_dir, &cwd, &folders, &tmp,
+    ))
+}
+
+/// `text` cut to the summary length; a cut command says how long it was.
+fn box_summary(text: &str, command: bool) -> String {
+    let total = text.chars().count();
+    if total <= BOX_SUMMARY_MAX_CHARS {
+        return text.to_string();
+    }
+    if !command {
+        return text.chars().take(BOX_SUMMARY_MAX_CHARS).collect();
+    }
+    let marker = format!(" … (full command: {total} characters)");
+    let room = BOX_SUMMARY_MAX_CHARS.saturating_sub(marker.chars().count());
+    let mut out: String = text.chars().take(room).collect();
+    out.push_str(&marker);
+    out
 }
 
 /// Claude's `PreToolUse` deny answer.
@@ -149,16 +206,6 @@ async fn decide(input: &[u8], hook_limit: Instant) -> Result<Option<String>> {
     }
     let repo = Repo::open_file(&db_path).await.context("open database")?;
 
-    let stored = repo.ask_rules_list().await?;
-    let Some(found) = check(&call, &to_rules(&stored)) else {
-        return Ok(None);
-    };
-    let pattern = stored
-        .iter()
-        .find(|r| r.key == found.rule.as_str())
-        .and_then(|r| r.pattern.clone());
-    let rule = rule_name(&found.rule, pattern.as_deref());
-
     let run = repo.get_run(&run_id).await?;
     let job = match run.job_id.as_deref() {
         Some(id) => Some(repo.get_job(id).await?),
@@ -169,14 +216,49 @@ async fn decide(input: &[u8], hook_limit: Instant) -> Result<Option<String>> {
         None => None,
     };
     let masks = secret_values(job.as_ref(), bot.as_ref());
-    let summary = log_writer::mask_text(&found.summary, &masks);
-    let hash = input_hash(&call);
     let log_path = Path::new(&run.log_path).to_path_buf();
     let log = |line: String| {
         let path = log_path.clone();
         let masks = masks.clone();
         async move { write_log(&path, &masks, &line).await }
     };
+
+    // A boxed job: the box first (spec §4.4), then the ask-first matcher.
+    let boxed = match job.as_ref().filter(|j| j.boxed) {
+        Some(job) => check_box(&call, &job_box(&dirs, job)?),
+        None => BoxVerdict::Inside,
+    };
+    let (rule_key, raw_summary, rule) = match boxed {
+        BoxVerdict::OffLimits { path } => {
+            let path = log_writer::mask_text(&path, &masks);
+            log(format!("ask first: refused, off limits to bots: {path}")).await;
+            return Ok(Some(REFUSED_OFF_LIMITS.into()));
+        }
+        BoxVerdict::AskOutsideFolders { path } => {
+            let key = RuleKey::OutsideFolders;
+            let name = rule_name(&key, None);
+            (key, box_summary(&path, false), name)
+        }
+        BoxVerdict::AskOutsideBox { command } => {
+            let key = RuleKey::OutsideBox;
+            let name = rule_name(&key, None);
+            (key, box_summary(&command, true), name)
+        }
+        BoxVerdict::Inside => {
+            let stored = repo.ask_rules_list().await?;
+            let Some(found) = check(&call, &to_rules(&stored)) else {
+                return Ok(None);
+            };
+            let pattern = stored
+                .iter()
+                .find(|r| r.key == found.rule.as_str())
+                .and_then(|r| r.pattern.clone());
+            let name = rule_name(&found.rule, pattern.as_deref());
+            (found.rule, found.summary, name)
+        }
+    };
+    let summary = log_writer::mask_text(&raw_summary, &masks);
+    let hash = input_hash(&call);
 
     let now = now_ms();
     let job_end = job
@@ -196,7 +278,7 @@ async fn decide(input: &[u8], hook_limit: Instant) -> Result<Option<String>> {
             tool: call.tool.clone(),
             input: summary.clone(),
             input_hash: hash,
-            rule_key: found.rule.as_str(),
+            rule_key: rule_key.as_str(),
             cwd: call.cwd.as_ref().map(|c| c.to_string_lossy().into_owned()),
             deadline_at: Some(if too_little { now } else { deadline }),
         })
