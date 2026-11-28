@@ -1,6 +1,6 @@
 # Kronbot "Boxed" — design
 
-**Status:** DRAFT for Jace, 2026-11-28. Not approved for build.
+**Status:** APPROVED by Jace 2026-11-28 ("Alright, draft, implement the plan, only commit locally"). Step 0 done (§8). Plan: `../plans/2026-11-28-kronbot-boxed.md`.
 **Asked for:** Jace, 2026-11-28, on the ask-first handoff's "accepted on purpose" list (a bot runs as him, so it can get around the checker): "how can we fix this, change in design?" He agreed to: a box around the bot by default on Linux and macOS, stepping outside becomes an ask card, ask-first stays on top; Windows through WSL2 together with the Windows build ("ok").
 **Builds on:** `2026-11-27-kronbot-ask-first-design.md` (built and merged locally 2026-11-28; this is its §12.2 "Contained", promoted to the default).
 
@@ -58,11 +58,12 @@ The ask-first arguments (`--permission-mode bypassPermissions --setting-sources 
 | Setting | Value | Why |
 |---|---|---|
 | `sandbox.enabled` | `true` | Shell commands run in the box |
+| `sandbox.failIfUnavailable` | `true` | **Required:** by default Claude only warns and runs commands unboxed when the sandbox can't start |
 | `sandbox.autoAllowBashIfSandboxed` | `true` | No prompt for boxed commands (the hook still checks them) |
 | `sandbox.allowUnsandboxedCommands` | `true`, **but** the hook turns every `dangerouslyDisableSandbox: true` into an ask card "wants to run a command outside its box" | B2. If step 0 shows the hook does not see that flag, this becomes `false` (no way out) and B2 shrinks to file writes |
-| write folders (`allowWrite`) | the job's working folder, the bot's own folder (`kronbots/<id>/` minus `memory-snapshots/`), the folders the owner adds, the temp folder | §4.2 |
-| `denyRead` | the never-readable list (§4.3) | B4 |
-| network | open (`allowedDomains` unset) | B5 |
+| `sandbox.filesystem.allowWrite` | the job's working folder, the bot's own folder (`kronbots/<id>/` minus `memory-snapshots/`), the folders the owner adds, the temp folder | §4.2 |
+| `sandbox.filesystem.denyRead` | the never-readable list (§4.3) | B4 |
+| `sandbox.network` | not set (open) | B5 |
 
 ### 4.2 Folders
 
@@ -122,18 +123,21 @@ The sandbox covers shell commands only; Read, Write, Edit, MultiEdit, NotebookEd
 
 ---
 
-## 8. Step 0 (real CLI, coordinator, a few cents, before any code)
+## 8. Step 0 — DONE 2026-11-28 (coordinator, Claude Code 2.1.332, haiku, a few cents, scratch folders under `~/.cache`, deleted after)
 
-On Jace's laptop with scratch folders only:
-1. `--setting-sources user` + `--settings` with `sandbox.enabled` → a Bash `touch` outside the cwd fails; inside works; an extra `allowWrite` folder works.
-2. `denyRead` on a fake `~/.ssh`-like scratch file → `cat` fails.
-3. The hook sees `dangerouslyDisableSandbox` in the Bash input when Claude asks to leave the box, and its deny is obeyed; with `allowUnsandboxedCommands: false` there is no way out.
-4. The exact JSON shape of each setting (nesting under `sandbox`, `filesystem`, …) as accepted by 2.1.332.
-5. A boxed `npm install` and `git commit` inside the work folder succeed (the anti-goal).
+Settings shape (from the 2.1.332 schema text): `sandbox.{enabled, failIfUnavailable, autoAllowBashIfSandboxed, allowUnsandboxedCommands, filesystem.{allowWrite, denyWrite, denyRead, allowRead}, network.{allowedDomains, …}}`. `allowWrite` is honoured only from user, managed or `--settings` sources (project files can't widen it). `allowUnsandboxedCommands` "has no effect on native Windows".
 
-Results go into §4.1 before the plan is written.
-
----
+| Check | Result |
+|---|---|
+| `--setting-sources user` + `--settings` sandbox, bypass mode | box active |
+| Write in the work folder / in an `allowWrite` folder | works |
+| Write outside (under `~`) | "Read-only file system" |
+| Write under `/tmp` | **works** (temp folders are writable by default; the first test sat in `/tmp` and looked like a leak) |
+| `cat` of a `denyRead` file | "No such file or directory" (path masked) |
+| `git init` + `git commit` in the work folder | works |
+| Claude retries with `dangerouslyDisableSandbox: true` | the hook sees the flag in `tool_input`; its deny is obeyed (with `allowUnsandboxedCommands` true and false) |
+| Hook allows that retry | the command runs **outside** the box (so "Allow once" works) |
+| Write tool to a path outside the folders | **written** — file tools are not boxed; the hook must check them (§4.4) |
 
 ## 9. Build order (plan after approval and step 0)
 
