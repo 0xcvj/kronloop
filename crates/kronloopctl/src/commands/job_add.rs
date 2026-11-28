@@ -42,6 +42,8 @@ pub async fn run(rt: &Runtime, args: JobAdd, json: bool) -> anyhow::Result<()> {
         kronbot_id: None,
         runtime: None,
         ask_first,
+        boxed: None,
+        box_folders: None,
     };
 
     let installer = SchedulerInstaller(rt.scheduler.as_ref());

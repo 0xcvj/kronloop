@@ -531,6 +531,8 @@ mod tests {
             created_at: 0,
             updated_at: 0,
             ask_first: false,
+            boxed: false,
+            box_folders: vec![],
         }
     }
 

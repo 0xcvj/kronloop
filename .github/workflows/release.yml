@@ -26,9 +26,7 @@ jobs:
           - os: macos-latest
             target: universal-apple-darwin
             rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            rust_targets: x86_64-pc-windows-msvc
+          # Windows returns with the Windows build (Boxed spec §7).
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -64,24 +62,6 @@ jobs:
       # GITHUB_ENV, which every later step would see). That step unsets them
       # when APPLE_CERTIFICATE is empty, because Tauri treats an empty
       # APPLE_CERTIFICATE as "sign with this" and fails.
-      - name: Import Windows signing certificate (only if secrets are set)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-        run: |
-          if ($env:WINDOWS_CERTIFICATE) {
-            $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
-            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
-            $pw = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
-            Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $pw | Out-Null
-            Remove-Item $pfx
-            "Windows signing: certificate imported"
-          } else {
-            "Windows signing: off (no WINDOWS_CERTIFICATE secret)"
-          }
-
       - name: Stage sidecars (kronloop-run, kronloopctl)
         # Builds both sidecars for the matrix target and copies them to
         # src-tauri/binaries/<name>-<triple>[.exe], where externalBin expects
