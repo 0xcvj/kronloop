@@ -420,12 +420,8 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
     // Boxed: the box must be able to start, or the CLI never does (spec
     // §4.5). Like a deferral, no half-open run row is left behind.
     if job.boxed {
-        let refusal = match ask_hook::job_box(&dirs, &job) {
-            Err(error) => Some(format!("{error:#}")),
-            Ok(_) => box_probe::probe().err(),
-        };
-        if let Some(reason) = refusal {
-            let text = box_probe::unavailable_text(&reason);
+        if let Some(refusal) = box_probe::boxed_run_refusal(&dirs, &job) {
+            let box_probe::Refusal { detail, text } = refusal;
             tracing::warn!("{text}");
             let refused = repo
                 .record_deferred_run(
@@ -436,7 +432,7 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
                     },
                     kronbot.as_ref().map(|bot| bot.id.as_str()),
                     kronloop_core::run::Disposition::ProbeFailed,
-                    &box_probe::refused_detail(&reason),
+                    &detail,
                 )
                 .await;
             match refused {

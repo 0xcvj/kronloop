@@ -142,12 +142,10 @@ pub fn check_boxed_cwd(
     match cwd {
         None if kronbot_job => Ok(()),
         None => Err(err("cwd", "A boxed job needs a working folder.")),
-        Some(cwd) => {
-            check_box_folders(&[cwd.to_string()], data_dir, home).map_err(|e| match e {
-                CoreError::Validation { message, .. } => err("cwd", message),
-                other => other,
-            })
-        }
+        Some(cwd) => check_box_folders(&[cwd.to_string()], data_dir, home).map_err(|e| match e {
+            CoreError::Validation { message, .. } => err("cwd", message),
+            other => other,
+        }),
     }
 }
 

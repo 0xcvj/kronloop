@@ -1171,3 +1171,88 @@ async fn hook_escape_too_long_is_refused() {
     let out = child.wait_with_output().unwrap();
     assert_eq!(stdout(&out), deny_json(REFUSED_BY_OWNER));
 }
+
+#[tokio::test]
+async fn boxed_run_refused_when_cwd_not_allowed() {
+    let h = h().await;
+    let b = box_dirs();
+    let marker = h.root().join("claude-started");
+    let path = h.claude_path(&format!("touch '{}'\n", marker.display()));
+    let home = b.home.to_string_lossy().into_owned();
+    let envs = [("HOME", home.as_str()), ("KRONLOOP_BOX_PROBE", "ok")];
+    let sql = |q: &str, id: &str| {
+        let conn = rusqlite::Connection::open(h.dirs.db_path()).unwrap();
+        conn.execute(q, [id]).unwrap();
+    };
+
+    // The working folder was deleted after the job was saved.
+    let gone = b.home.parent().unwrap().join("gone");
+    std::fs::create_dir_all(&gone).unwrap();
+    let job = h.boxed_job("gone", &gone).await;
+    std::fs::remove_dir(&gone).unwrap();
+    let out = h.run_job(&job, &[], &path, &envs);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(!marker.exists(), "the CLI must never start");
+    let run = h.last_run(&job).await;
+    assert_eq!(
+        run.disposition,
+        kronloop_core::run::Disposition::ProbeFailed
+    );
+    let why = format!("{}: that folder doesn't exist", gone.display());
+    assert_eq!(
+        run.disposition_detail.as_deref(),
+        Some(format!("box_unavailable: working folder not allowed: {why}").as_str())
+    );
+    let log = std::fs::read_to_string(&run.log_path).unwrap();
+    assert!(
+        log.contains(&format!(
+            "Box unavailable: the working folder is not allowed ({why})."
+        )),
+        "{log}"
+    );
+    assert!(!log.contains("bubblewrap"), "{log}");
+
+    // A job saved before the rule, working in the home folder.
+    let job = h.boxed_job("home", &b.work).await;
+    sql(
+        &format!("UPDATE jobs SET cwd='{}' WHERE id=?1", b.home.display()),
+        &job.id,
+    );
+    let out = h.run_job(&job, &[], &path, &envs);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(!marker.exists());
+    let run = h.last_run(&job).await;
+    assert_eq!(
+        run.disposition,
+        kronloop_core::run::Disposition::ProbeFailed
+    );
+    assert!(
+        run.disposition_detail
+            .as_deref()
+            .unwrap()
+            .ends_with("your home folder can't be a bot's folder"),
+        "{:?}",
+        run.disposition_detail
+    );
+
+    // A plain boxed job with no working folder.
+    let job = h.boxed_job("plain", &b.work).await;
+    sql(
+        "UPDATE jobs SET cwd=NULL, kronbot_id=NULL WHERE id=?1",
+        &job.id,
+    );
+    let out = h.run_job(&job, &[], &path, &envs);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(!marker.exists());
+    let run = h.last_run(&job).await;
+    assert_eq!(
+        run.disposition_detail.as_deref(),
+        Some("box_unavailable: the job has no working folder")
+    );
+    let log = std::fs::read_to_string(&run.log_path).unwrap();
+    assert!(
+        log.contains("Box unavailable: the job has no working folder."),
+        "{log}"
+    );
+    assert!(!log.contains("bubblewrap"), "{log}");
+}

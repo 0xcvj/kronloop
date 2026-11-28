@@ -2123,7 +2123,10 @@ mod tests {
         new.kronbot_id = Some(bot);
         new.cwd = Some(home.to_string_lossy().into_owned());
         let msg = field_refusal(r.create_job(&d, new).await, "cwd");
-        assert!(msg.contains("your home folder can't be a bot's folder."), "{msg}");
+        assert!(
+            msg.contains("your home folder can't be a bot's folder."),
+            "{msg}"
+        );
     }
 
     #[cfg(not(windows))]
