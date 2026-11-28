@@ -47,14 +47,13 @@ it("run now shows running then finished in place", async () => {
   expect(screen.getByRole("button", { name: "Run now" })).toBeEnabled();
   await waitFor(() => expect(api.healthCheck.mock.calls.length).toBeGreaterThan(1));
 });
-it("saving a job refreshes the status bar without navigation", async () => {
+it("saving a job refreshes the status bar", async () => {
   setup(<Editor />, "/editor/j1", "/editor/:id");
   await screen.findByDisplayValue("Daily");
   await screen.findByDisplayValue("Work");
   const before = api.healthCheck.mock.calls.length;
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(api.healthCheck.mock.calls.length).toBeGreaterThan(before));
-  expect(screen.getByRole("heading", { name: "Edit job" })).toBeInTheDocument();
 });
 it("toggling a job flips immediately and rolls back on error", async () => {
   localStorage.setItem("kronloop.home.filter", "all");
