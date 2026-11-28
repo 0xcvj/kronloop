@@ -650,6 +650,11 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
         .transpose()?;
 
     let invocation_ask_first = invocation.ask_first;
+    // A local run's env map already holds the inherited host env minus the
+    // names it reserves; the child must start from that map alone, or the
+    // removed sign-in and provider variables come back from the process env.
+    let clear_env =
+        job.env_mode == kronloop_core::job::EnvMode::Clean || invocation.spec.is_local();
     let spec = spawn::SpawnSpec {
         program,
         args: invocation.args,
@@ -658,7 +663,7 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
         log_path: log_path.clone(),
         timeout: Duration::from_secs(job.timeout_sec as u64),
         manage_process_group: kronbot.as_ref().is_some_and(|bot| bot.memory_enabled),
-        clear_env: job.env_mode == kronloop_core::job::EnvMode::Clean,
+        clear_env,
         stdin: invocation.stdin.clone(),
         on_spawn: bot_lock.as_ref().map(|lock| {
             let lock = std::sync::Arc::clone(lock);

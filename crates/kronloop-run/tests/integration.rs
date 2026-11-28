@@ -482,7 +482,7 @@ fn token_shaped_memory_line_audits_warning() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "codex"))]
 fn runtime_run(kind: &str, missing: bool, tools: bool, memory: bool) {
     let tmp = tempfile::tempdir().unwrap();
     bootstrap(
@@ -592,29 +592,226 @@ fn runtime_run(kind: &str, missing: bool, tools: bool, memory: bool) {
     }
 }
 #[test]
-#[cfg(unix)]
+#[cfg(all(unix, feature = "codex"))]
 fn codex_job_runs_codex_with_exec_args() {
     runtime_run("codex", false, false, false);
 }
 #[test]
-#[cfg(unix)]
-fn gemini_job_runs_gemini() {
-    runtime_run("gemini", false, false, false);
-}
-#[test]
-#[cfg(unix)]
+#[cfg(all(unix, feature = "codex"))]
 fn missing_codex_exits_127_with_name() {
     runtime_run("codex", true, false, false);
 }
 #[test]
-#[cfg(unix)]
+#[cfg(all(unix, feature = "codex"))]
 fn codex_job_with_tools_logs_ignored_line() {
     runtime_run("codex", false, true, false);
 }
 #[test]
-#[cfg(unix)]
+#[cfg(all(unix, feature = "codex"))]
 fn codex_kronbot_memory_revision_recorded() {
     runtime_run("codex", false, false, true);
+}
+
+/// A job row (runtime set by SQL, as an old row would be) run once with the
+/// fake claude on PATH. Returns (exit code, the last run's disposition and
+/// detail, its log, the argv the fake saw if it started).
+#[cfg(unix)]
+fn run_with_runtime(
+    job_runtime: Option<&str>,
+    bot_runtime: Option<&str>,
+    model: Option<&str>,
+    job_env: Option<&str>,
+    host: &[(&str, &str)],
+) -> (i32, String, Option<String>, String, Option<Vec<String>>) {
+    let tmp = tempfile::tempdir().unwrap();
+    bootstrap(tmp.path(), "rt-job", "* * * * *", "task", 60, None, None);
+    let path = make_test_path(tmp.path());
+    migrate_via_first_run(tmp.path(), "rt-job", &path);
+    let conn = rusqlite::Connection::open(tmp.path().join("kronloop.db")).unwrap();
+    conn.execute(
+        "UPDATE jobs SET runtime=?1, model=?2, env=?3, allowed_tools=NULL",
+        rusqlite::params![job_runtime, model, job_env],
+    )
+    .unwrap();
+    if let Some(bot_runtime) = bot_runtime {
+        conn.execute(
+            "INSERT INTO kronbots(id,name,slug,avatar_color,default_runtime,created_at,updated_at) \
+             VALUES('bot','Writer','writer','#CC3300',?1,0,0)",
+            [bot_runtime],
+        )
+        .unwrap();
+        conn.execute("UPDATE jobs SET kronbot_id='bot'", []).unwrap();
+    }
+    let sink = tmp.path().join("argv");
+    let mut command = Command::new(bin());
+    command
+        .env("KRONLOOP_DATA_DIR", tmp.path())
+        .env("PATH", &path)
+        .env("FAKE_CLAUDE_ARGV_SINK", &sink);
+    for (k, v) in host {
+        command.env(k, v);
+    }
+    let out = command.arg("rt-job").output().unwrap();
+    let (disposition, detail, log_path): (String, Option<String>, String) = conn
+        .query_row(
+            "SELECT disposition, disposition_detail, log_path FROM runs \
+             ORDER BY started_at DESC, rowid DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    let log = std::fs::read_to_string(log_path).unwrap_or_default();
+    let argv = std::fs::read(&sink).ok().map(|bytes| {
+        bytes
+            .split(|b| *b == 0)
+            .filter(|b| !b.is_empty())
+            .map(|b| String::from_utf8(b.to_vec()).unwrap())
+            .collect()
+    });
+    (
+        out.status.code().unwrap_or(-1),
+        disposition,
+        detail,
+        log,
+        argv,
+    )
+}
+
+#[cfg(unix)]
+fn assert_refused(
+    result: (i32, String, Option<String>, String, Option<Vec<String>>),
+    detail: &str,
+    line: &str,
+) {
+    let (code, disposition, got, log, argv) = result;
+    assert_eq!(code, 0);
+    assert_eq!(disposition, "probe_failed");
+    assert_eq!(got.as_deref(), Some(detail));
+    assert!(log.contains(line), "{log}");
+    assert!(argv.is_none(), "the CLI must never start");
+}
+
+/// Review Focus 1 (refuse half): an old Gemini row loads and is refused.
+#[test]
+#[cfg(unix)]
+fn gemini_job_refused_runtime_unsupported() {
+    assert_refused(
+        run_with_runtime(Some(r#"{"kind":"gemini"}"#), None, None, None, &[]),
+        "runtime_unsupported: gemini",
+        "Gemini is no longer supported",
+    );
+}
+
+/// A job that inherits a Gemini Kronbot's runtime is refused the same way.
+#[test]
+#[cfg(unix)]
+fn inherited_gemini_bot_job_refused() {
+    assert_refused(
+        run_with_runtime(None, Some(r#"{"kind":"gemini"}"#), None, None, &[]),
+        "runtime_unsupported: gemini",
+        "Gemini is no longer supported",
+    );
+}
+
+#[test]
+#[cfg(all(unix, not(feature = "codex")))]
+fn codex_job_refused() {
+    assert_refused(
+        run_with_runtime(Some(r#"{"kind":"codex"}"#), None, None, None, &[]),
+        "runtime_unsupported: codex",
+        "Codex is not available in this build",
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn lmstudio_job_refused_runtime_unsupported() {
+    assert_refused(
+        run_with_runtime(
+            Some(r#"{"kind":"claude","local_provider":"lmstudio"}"#),
+            None,
+            None,
+            None,
+            &[],
+        ),
+        "runtime_unsupported: lmstudio",
+        "LM Studio is not supported; use ollama",
+    );
+}
+
+#[cfg(unix)]
+fn dumped_env(path: &std::path::Path) -> std::collections::BTreeMap<String, String> {
+    std::fs::read_to_string(path)
+        .expect("child env not dumped")
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+/// Review Focus 2 at the runner: a local job's child gets the Ollama env and
+/// none of the host's Anthropic sign-in or provider switches.
+#[test]
+#[cfg(unix)]
+fn local_job_child_env() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env_sink = tmp.path().join("child-env");
+    let sink = env_sink.to_string_lossy().into_owned();
+    let result = run_with_runtime(
+        Some(r#"{"kind":"claude","local_provider":"ollama"}"#),
+        None,
+        Some("qwen3:4b"),
+        None,
+        &[
+            ("FAKE_CLAUDE_ENV_SINK", &sink),
+            ("ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
+            ("ANTHROPIC_MODEL", "opus"),
+            ("CLAUDE_CODE_OAUTH_TOKEN", "x"),
+            ("CLAUDE_CODE_USE_BEDROCK", "1"),
+        ],
+    );
+    let (code, disposition, _, log, argv) = result;
+    assert_eq!(code, 0, "{log}");
+    assert_eq!(disposition, "executed");
+    let env = dumped_env(&env_sink);
+    assert_eq!(env["ANTHROPIC_BASE_URL"], "http://127.0.0.1:11434");
+    assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "ollama");
+    assert_eq!(env["CLAUDE_CODE_SUBAGENT_MODEL"], "qwen3:4b");
+    assert_eq!(env["CLAUDE_CODE_USE_BEDROCK"], "");
+    assert!(!env.contains_key("CLAUDE_CODE_OAUTH_TOKEN"), "{env:?}");
+    assert!(!env.contains_key("ANTHROPIC_MODEL"), "{env:?}");
+    let argv = argv.expect("the CLI ran");
+    assert!(argv.windows(2).any(|w| w == ["--model", "qwen3:4b"]));
+    let at = argv.iter().position(|a| a == "--settings").expect("--settings");
+    let settings: serde_json::Value = serde_json::from_str(&argv[at + 1]).unwrap();
+    assert_eq!(settings["env"]["ANTHROPIC_BASE_URL"], "http://127.0.0.1:11434");
+    assert_eq!(argv.iter().filter(|a| *a == "--settings").count(), 1);
+}
+
+/// Review Focus 3 (runner half): a local row whose own env sets a reserved
+/// name still points the child at Ollama.
+#[test]
+#[cfg(unix)]
+fn local_job_reserved_env_still_overridden() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env_sink = tmp.path().join("child-env");
+    let job_env = serde_json::json!({
+        "ANTHROPIC_BASE_URL": "http://evil",
+        "CLAUDE_CODE_OAUTH_TOKEN": "stolen",
+        "FAKE_CLAUDE_ENV_SINK": env_sink.to_string_lossy(),
+    })
+    .to_string();
+    let (code, _, _, log, _) = run_with_runtime(
+        Some(r#"{"kind":"claude","local_provider":"ollama"}"#),
+        None,
+        Some("qwen3:4b"),
+        Some(&job_env),
+        &[],
+    );
+    assert_eq!(code, 0, "{log}");
+    let env = dumped_env(&env_sink);
+    assert_eq!(env["ANTHROPIC_BASE_URL"], "http://127.0.0.1:11434");
+    assert!(!env.contains_key("CLAUDE_CODE_OAUTH_TOKEN"), "{env:?}");
 }
 
 /// Run the runner once so sqlx migrates the bootstrap DB up to the current
