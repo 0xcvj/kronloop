@@ -143,7 +143,7 @@ Settings shape (from the 2.1.332 schema text): `sandbox.{enabled, failIfUnavaila
 ## 9. Build order (plan after approval and step 0)
 
 1. Core: box config builder (folders, never-readable list, validation), new rule keys `outside_folders` / `outside_box`, matcher for file paths.
-2. Runner: sandbox block in the settings JSON, the box probe and `deferred_box_unavailable`, health.
+2. Runner: sandbox block in the settings JSON, the box probe (`probe_failed` + `box_unavailable` detail), health.
 3. Job field: `permissions` (`boxed|full|tools|skip`) replacing the `ask_first` boolean in the UI and CLI (DB: `ask_first` stays, plus `boxed INTEGER` and `box_folders TEXT` JSON; migration 0016).
 4. Desktop + CLI surfaces (§5).
 5. Then the Gemini/Codex removal and the Ollama local model, as already planned.
