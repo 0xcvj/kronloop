@@ -131,6 +131,26 @@ fn both_forms(p: &std::path::Path) -> [std::path::PathBuf; 2] {
     [p.to_path_buf(), real]
 }
 
+/// A boxed job's working folder follows the `box_folders` rules (field
+/// `cwd`). A Kronbot job may leave it unset: its bot's folder is used.
+pub fn check_boxed_cwd(
+    cwd: Option<&str>,
+    kronbot_job: bool,
+    data_dir: &std::path::Path,
+    home: &std::path::Path,
+) -> CoreResult<()> {
+    match cwd {
+        None if kronbot_job => Ok(()),
+        None => Err(err("cwd", "A boxed job needs a working folder.")),
+        Some(cwd) => {
+            check_box_folders(&[cwd.to_string()], data_dir, home).map_err(|e| match e {
+                CoreError::Validation { message, .. } => err("cwd", message),
+                other => other,
+            })
+        }
+    }
+}
+
 /// The folders a boxed job may change besides its working folder: each one
 /// absolute, existing and a directory (compared by its real path, so a
 /// symlink can't point around the rules), and never `/`, the home folder or
