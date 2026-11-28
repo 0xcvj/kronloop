@@ -193,12 +193,34 @@ pub fn check_box(call: &ToolCall, cfg: &BoxConfig) -> BoxVerdict {
         return BoxVerdict::OffLimits { path: shown(p) };
     }
     if matches!(call.tool.as_str(), "Glob" | "Grep" | "LS") {
-        // A search root above a forbidden folder would walk into it.
+        // A `..` in a glob climbs out of the search root: refused whole.
+        let field = |k: &str| call.input.get(k).and_then(|v| v.as_str());
+        let pattern = if call.tool == "Glob" {
+            field("pattern")
+        } else {
+            None
+        };
+        let filter = if call.tool == "Grep" {
+            field("glob")
+        } else {
+            None
+        };
+        if let Some(g) = [pattern, filter]
+            .into_iter()
+            .flatten()
+            .find(|g| g.split('/').any(|part| part == ".."))
+        {
+            return BoxVerdict::OffLimits {
+                path: g.to_string(),
+            };
+        }
+        // A search root above a forbidden folder would walk into it; a
+        // Glob pattern's fixed folder part is a search root too (absolute,
+        // or joined to the search root).
         let mut roots = paths.clone();
-        if call.tool == "Glob" {
-            let pattern = call.input.get("pattern").and_then(|v| v.as_str());
-            if let Some(prefix) = pattern.and_then(glob_prefix) {
-                roots.extend(resolved(Path::new(prefix), cwd, &cfg.home));
+        if let Some(prefix) = pattern.and_then(glob_prefix) {
+            for root in &paths {
+                roots.extend(resolved(Path::new(prefix), root, &cfg.home));
             }
         }
         if let Some(r) = roots
@@ -242,12 +264,10 @@ fn covers_forbidden(root: &Path, cfg: &BoxConfig) -> bool {
         .any(|d| d.starts_with(root) && !cfg.read_exceptions.iter().any(|e| d.starts_with(e)))
 }
 
-/// The fixed folder an absolute Glob pattern (`/…` or `~/…`) starts in: the
-/// text before the first `*`, `?`, `[` or `{`, cut back to the last `/`.
+/// The fixed folder a Glob pattern starts in: the text before the first
+/// `*`, `?`, `[` or `{`, cut back to the last `/`. Absolute (`/…`, `~/…`)
+/// or relative to the search root; `None` without a `/`.
 fn glob_prefix(pattern: &str) -> Option<&str> {
-    if !(pattern.starts_with('/') || pattern.starts_with("~/")) {
-        return None;
-    }
     let head = &pattern[..pattern.find(['*', '?', '[', '{']).unwrap_or(pattern.len())];
     match head.rfind('/')? {
         0 => Some("/"),
@@ -690,6 +710,93 @@ mod tests {
         assert_eq!(check_box(&c, &f.cfg), BoxVerdict::Inside);
         let pat = format!("{}/src/*.rs", f.work.display());
         let c = call("Glob", json!({ "pattern": pat }), &f.work);
+        assert_eq!(check_box(&c, &f.cfg), BoxVerdict::Inside);
+    }
+
+    #[test]
+    fn glob_relative_dotdot_is_off_limits() {
+        let f = fx();
+        for pat in ["../../.ssh/*", "src/../../x/*", "**/..", "a/../b"] {
+            let c = call("Glob", json!({ "pattern": pat }), &f.work);
+            assert_eq!(
+                check_box(&c, &f.cfg),
+                BoxVerdict::OffLimits { path: pat.into() },
+                "{pat}"
+            );
+        }
+        let c = call(
+            "Grep",
+            json!({ "pattern": "x", "glob": "../*.db" }),
+            &f.work,
+        );
+        assert_eq!(
+            check_box(&c, &f.cfg),
+            BoxVerdict::OffLimits {
+                path: "../*.db".into()
+            }
+        );
+        // Dots inside a name are not `..`.
+        let c = call("Glob", json!({ "pattern": "a..b/*.rs" }), &f.work);
+        assert_eq!(check_box(&c, &f.cfg), BoxVerdict::Inside);
+    }
+
+    #[test]
+    fn glob_relative_prefix_into_data_dir_is_off_limits() {
+        let f = fx();
+        // From home the root itself already covers the data folder.
+        let c = call(
+            "Glob",
+            json!({ "pattern": ".local/share/kronloop/*" }),
+            &f.home,
+        );
+        assert_eq!(check_box(&c, &f.cfg), off(&f.home));
+        // From the work folder through a symlink: the prefix is resolved.
+        #[cfg(unix)]
+        {
+            symlink(&f.data, &f.work.join("d"));
+            let c = call("Glob", json!({ "pattern": "d/*.db" }), &f.work);
+            assert_eq!(check_box(&c, &f.cfg), off(&f.data));
+            let c = call("Glob", json!({ "pattern": "d/kronbots/b2/*" }), &f.work);
+            assert_eq!(check_box(&c, &f.cfg), off(&f.data.join("kronbots/b2")));
+        }
+        // Joined to `path`, not the cwd, and resolved (symlink followed).
+        #[cfg(unix)]
+        {
+            let outside = f.root.join("outside");
+            symlink(&f.data, &outside.join("l"));
+            let c = call(
+                "Glob",
+                json!({ "pattern": "l/kronbots/*", "path": outside }),
+                &f.work,
+            );
+            assert_eq!(check_box(&c, &f.cfg), off(&f.data.join("kronbots")));
+        }
+        let c = call("Glob", json!({ "pattern": ".ssh/*", "path": "~" }), &f.work);
+        assert_eq!(check_box(&c, &f.cfg), off(&f.home));
+    }
+
+    #[test]
+    fn glob_relative_in_work_folder_is_inside() {
+        let f = fx();
+        for pat in [
+            "**/*.rs",
+            "src/*.rs",
+            "src/deep/{a,b}.md",
+            "Cargo.toml",
+            ".git/*",
+        ] {
+            let c = call("Glob", json!({ "pattern": pat }), &f.work);
+            assert_eq!(check_box(&c, &f.cfg), BoxVerdict::Inside, "{pat}");
+        }
+        // The bot's own folder from the data folder's kronbots list is fine
+        // when the search root is the bot's folder.
+        let c = call(
+            "Glob",
+            json!({ "pattern": "notes/*", "path": f.bot }),
+            &f.work,
+        );
+        assert_eq!(check_box(&c, &f.cfg), BoxVerdict::Inside);
+        let c = call("Grep", json!({ "pattern": "x", "glob": "*.rs" }), &f.work);
         assert_eq!(check_box(&c, &f.cfg), BoxVerdict::Inside);
     }
 
