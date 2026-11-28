@@ -2516,7 +2516,7 @@ dependencies = [
 
 [[package]]
 name = "kronloop"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2542,7 +2542,7 @@ dependencies = [
 
 [[package]]
 name = "kronloop-core"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2567,7 +2567,7 @@ dependencies = [
 
 [[package]]
 name = "kronloop-run"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2588,7 +2588,7 @@ dependencies = [
 
 [[package]]
 name = "kronloop-scheduler"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "directories",
@@ -2602,7 +2602,7 @@ dependencies = [
 
 [[package]]
 name = "kronloopctl"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
