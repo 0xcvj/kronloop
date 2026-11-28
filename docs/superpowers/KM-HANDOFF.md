@@ -2,6 +2,40 @@
 
 Written 2026-11-20 at the end of the M1 build session. Updated 2026-11-22 after the first M2 task. Updated 2026-11-24 after M2 wave 2.2 (Tasks 18–20 merged); the session stopped there on Jace's instruction. Updated 2026-11-24 in a second session after M2 waves 2.3–2.5: Tasks 21–24 are merged, so every M2 task is built. Updated 2026-11-27: the full suite ran on the M2 code, and the memory code moved from UTC days to device time (Jace's decision). **Start reading at "Session 2026-11-27 (day)" just below; older state follows.**
 
+## Session 2026-11-28 (14:45–16:55 CET): hand check in the preview, three editor/run bugs fixed on a branch — START HERE
+
+Jace started the preview himself (`~/.cache/kronbot-preview/run-preview.sh`, preview data only) and checked Boxed and ask-first by hand. He skipped the Runs on control and the old Gemini/Codex jobs ("no need"). Then: "fix those three first, a small job, then pause".
+
+**Hand check results (preview, job `boxed-test` on Smoke Bot, folder `~/kronloop-box-test` = a throwaway `git init` repo with no remote):**
+- Write outside its folders → card; Deny → nothing written ✅
+- Read `~/.ssh/known_hosts` → refused at once, no card ✅
+- Write tool into an existing `.git/hooks/x` → card, Deny, file absent ✅
+- Shell `echo Hello > .git/hooks/x` → box blocked it, Claude asked to leave the box → "Run outside its box" card ✅ (Denied; file absent)
+- Shell creating a NEW `.git/hooks/` in a folder without `.git` → no card (known limit, Boxed spec §8; put it in the 0.8.0 release notes)
+- NOT done: ask-first `git push` (notification / in app / timeout), Settings → Ask me first, health with Ollama stopped, Runs on control, old Gemini/Codex jobs (the last two skipped by Jace).
+
+**Fixed on branch `km/editor-cwd` in `~/dev/relay-km-a` (3 commits on `6e1ed23`, NOT merged, NOT pushed; waits for his "merge"):**
+- `3b20d18` a Kronbot job with no working folder runs in its bot's folder (`Job::run_cwd`/`with_run_cwd` in `kronloop-core/src/job.rs`, applied once in `kronloop-run/src/main.rs` after `run_system_job`; `job_box` in `ask_hook.rs` uses the same rule). Before: it ran in the folder the Kronloop app was started from (preview: `~/dev/relay-kronbot/src-tauri`) and the box let it write there. `jobs.cwd` is never written.
+- `578d178` the runner makes the bot folder if missing (four integration tests insert bots by SQL without one).
+- `f68734c` Editor: "Working folder" field (after Model, every permission mode; empty = null; server `cwd` errors under it); Boxed always-included row shows it or "Its Kronbot's folder"; Save goes back to Home (failed save stays); the "Saved" text is gone.
+- Lane checks: fmt + clippy `-D warnings` clean; kronloop-run lib 17, ask_first 26, integration 40, memory_layout2 36, long_run 14, sleep 3, fake_cli_fixtures 1, all 0 failed; core `invocation` 29, `job` 42; typecheck clean; Editor vitest 25/25. **Rerun by the coordinator:** ask_first 26/0, Editor 25/25, typecheck clean.
+
+**Open for Jace**
+1. "merge" for `km/editor-cwd` (the preview rebuilds from `~/dev/relay-kronbot` after the merge).
+2. **Decision: clearing a field on a saved job does not work** (found by the lane, verified with a throwaway test): `JobPatch` in `kronloop-core/src/job.rs` uses `Option<Option<_>>` without a double-option deserializer, so `{"cwd":null}` = "no change". Same for `model`, `runtime`, `kronbot_id`, `post_run_hook` and the other such fields: choosing "None" for the Kronbot on a saved job probably doesn't clear it. Fix = a deserializer that keeps missing ≠ null, all such fields, check `kronloopctl`. Pre-existing, not done in this lane.
+3. Copy/look list from the hand check (nothing changed): ask card says "Folder" for a file path, and "Folder: outside its box" for a command (drop the line there); terminal icon on a file write; "Why it asks" repeats itself; a protected name inside its own folder (`.git/hooks`) gets the reason "writes outside its folders"; the run log marks routine lines (ask first, sign-in warning) as ERR.
+4. His Claude sign-in ends between 2026-12-01 and 2026-12-04 (`claude auth login`, or `claude setup-token` for unattended jobs).
+5. Then: the 5 chat answers (spec `2026-11-27-kronbot-chat-design.md` §7; recommendations sent again today, no answer), push decision (93 + 3 commits), release 0.8.0.
+
+**Unsure list (lane calls):** Kronbots have a `default_cwd` that no run reads (ignored, as briefed); a job whose Kronbot was deleted still runs in `kronbots/<id>/`; making the missing bot folder was not in the brief; jobs with neither Kronbot nor folder keep no fixed folder (Run now = app start folder; systemd = home; launchd = `/`), help text then says only "Use a full path, like /home/you/project.".
+
+**Known confusions:** the run page opens the last run, so pasting it after a settings change shows the OLD run (check `runs.started_at`); the editor had no working-folder field, so "Folders it may change" looked like the working folder but isn't; a prompt line meant for the job was run by Jace in his own terminal once (harmless, `~` has no `.git`).
+
+**Lanes:** one `opus-implementer` (medium) in `~/dev/relay-km-a` (reused worktree, new branch from `6e1ed23`), 11 min, no stalls. The preview was left running.
+
+**Where the next session starts:** his "merge" and the clear-field decision (item 2), then the rest of the hand check (`git push` ask-first), then chat answers / push.
+
+
 ## Session 2026-11-28 (10:50–13:30 CET): Claude Code only (subscription or Ollama) BUILT — START HERE
 
 Jace: "just block codex support, leave the code out(commented out) and close any gaps. Remove Gemini completely. Back to only claude code and ollama for now"; picked approach **B** (Codex behind an off-by-default `codex` cargo feature instead of commented-out code) and "you calls are good"; "go" on the design and the step-0 run; then "pause after u done with this one". Spec `specs/2026-11-28-kronbot-claude-ollama-design.md` (approved), plan `plans/2026-11-28-kronbot-claude-ollama.md` (Tasks 1–5, all done). Branch `feat/kronbot-memory` tip = this handoff commit on top of `a9b4fe5`; **93 commits ahead of origin (`5286921`), NOT pushed**; `main` untouched. Earlier today he checked that the preview shows the Boxed build ("looks good"); his hand checks wait until everything is built ("We'll test everything when it's done").
