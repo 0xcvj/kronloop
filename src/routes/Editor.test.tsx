@@ -79,12 +79,13 @@ it("editor_shows_collision_warning_from_backend", async () => {
   expect(await screen.findByText("Saved")).toBeInTheDocument();
 });
 
-function renderNew(path: string, notifier: "none" | "desktop" = "desktop") {
+function renderNew(path: string, notifier: "none" | "desktop" = "desktop", extra: Record<string, (args: Record<string, unknown>) => unknown> = {}) {
   routeInvoke(invoke, {
     list_kronbots: () => [fakeBot()],
     list_jobs: () => [],
     list_secret_names: () => [],
     memory_get_notifier: () => ({ notifier }),
+    ...extra,
   });
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
     <MemoryRouter initialEntries={[path]}><Routes><Route path="/editor/:id" element={<Editor />} /></Routes></MemoryRouter>
@@ -182,9 +183,9 @@ it("editor_permissions_plain_new_job_defaults_to_tool_list", async () => {
 });
 
 it("editor_permissions_non_claude_runtime_disables_ask_first", async () => {
-  renderNew("/editor/new?kronbot=bot1");
+  renderNew("/editor/new?kronbot=bot1", "desktop", { supported_runtimes: () => ["claude", "codex"] });
   await waitFor(() => expect(choice("Boxed, ask first")).toHaveAttribute("aria-checked", "true"));
-  fireEvent.click(screen.getByRole("radio", { name: "Codex" }));
+  fireEvent.click(await screen.findByRole("radio", { name: "Codex" }));
   expect(choice("Boxed, ask first")).toBeDisabled();
   expect(choice("Full access, ask first")).toBeDisabled();
   expect(choice("Boxed, ask first")).toHaveAttribute("aria-checked", "false");
@@ -225,4 +226,82 @@ it("editor_permissions_skip_all_checks_saves_dangerously_skip_permissions", asyn
   fireEvent.click(choice("Skip all checks"));
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_job", { id: "j1", patch: expect.objectContaining({ dangerously_skip_permissions: true, ask_first: false, boxed: false }) }));
+});
+
+function storedJob(over: Partial<Job> = {}) {
+  return {
+    id: "j1", name: "Morning scan", cron: "0 9 * * *", prompt_path: "", enabled: true, model: null, cwd: null, allowed_tools: null, mcp: null, env: null,
+    timeout_sec: 3600, dangerously_skip_permissions: false, post_run_hook: null, secret_keys: [], deleted_at: null, created_at: 0, updated_at: 0,
+    runtime: null, kronbot_id: "bot1", kind: "user", memory_access: "write", env_mode: "inherit", ask_first: true, ...over,
+  } as Job;
+}
+function renderStored(job: Job, bot = fakeBot(), extra: Record<string, (args: Record<string, unknown>) => unknown> = {}) {
+  routeInvoke(invoke, {
+    get_job: () => job, get_prompt: () => "Scan", list_kronbots: () => [bot], list_jobs: () => [job], list_secret_names: () => [],
+    memory_get_notifier: () => ({ notifier: "desktop" }), memory_job_collisions: () => [], update_job: () => job, ...extra,
+  });
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <MemoryRouter initialEntries={["/editor/j1"]}><Routes><Route path="/editor/:id" element={<Editor />} /></Routes></MemoryRouter>
+  </QueryClientProvider>);
+}
+const runsOnChoice = (name: string) => within(screen.getByRole("radiogroup", { name: "Runs on" })).getByRole("radio", { name });
+
+it("Subscription under a bot writes {kind:\"claude\"}", async () => {
+  renderStored(storedJob(), fakeBot({ default_runtime: { kind: "claude", local_provider: "ollama" }, default_model: "qwen3:4b" }));
+  await waitFor(() => expect(runsOnChoice("Same as Kronbot (Claude Code · Ollama · qwen3:4b)")).toHaveAttribute("aria-checked", "true"));
+  fireEvent.click(runsOnChoice("Subscription"));
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_job", { id: "j1", patch: expect.objectContaining({ runtime: { kind: "claude" } }) }));
+});
+
+it("local requires a model before save", async () => {
+  renderStored(storedJob({ kronbot_id: null }), fakeBot(), { ollama_models: () => ["llama3.2:3b", "qwen3:4b"] });
+  expect(await screen.findByDisplayValue("Morning scan")).toBeInTheDocument();
+  fireEvent.click(runsOnChoice("Local model (Ollama)"));
+  const model = screen.getByLabelText("Model");
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  expect(model).toBeRequired();
+  expect(model).toHaveAttribute("aria-invalid", "true");
+  expect(screen.getByText("A local model needs a model name")).toBeInTheDocument();
+  expect(screen.getByText("Uses a model on this computer through Ollama. Small models often fail at agent work; pick one with tool use.")).toBeInTheDocument();
+  // The first installed model is the placeholder, and every installed one is offered.
+  await waitFor(() => expect(model).toHaveAttribute("placeholder", "llama3.2:3b"));
+  expect(document.getElementById(model.getAttribute("list")!)!.querySelectorAll("option")).toHaveLength(2);
+  fireEvent.change(model, { target: { value: "qwen3:4b" } });
+  expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_job", { id: "j1", patch: expect.objectContaining({ runtime: { kind: "claude", local_provider: "ollama" }, model: "qwen3:4b" }) }));
+});
+
+it("local falls back to qwen3:4b when Ollama is not running", async () => {
+  renderStored(storedJob({ kronbot_id: null, runtime: { kind: "claude", local_provider: "ollama" }, model: null }), fakeBot(), { ollama_models: () => { throw "Ollama is not running"; } });
+  await waitFor(() => expect(runsOnChoice("Local model (Ollama)")).toHaveAttribute("aria-checked", "true"));
+  expect(screen.getByLabelText("Model")).toHaveAttribute("placeholder", "qwen3:4b");
+});
+
+it("gemini job shows notice and no selection", async () => {
+  renderStored(storedJob({ kronbot_id: null, runtime: { kind: "gemini" } }));
+  expect(await screen.findByRole("note", { name: "Runtime not supported" })).toHaveTextContent("This job ran on Gemini, which Kronloop no longer supports. Choose Claude Code to run it again.");
+  expect(await screen.findByDisplayValue("Morning scan")).toBeInTheDocument();
+  expect(within(screen.getByRole("radiogroup", { name: "Runs on" })).getAllByRole("radio").filter(radio => radio.getAttribute("aria-checked") === "true")).toHaveLength(0);
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  fireEvent.click(runsOnChoice("Subscription"));
+  expect(screen.queryByRole("note", { name: "Runtime not supported" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+});
+
+it("a job under a gemini Kronbot loads and waits for a choice", async () => {
+  renderStored(storedJob(), fakeBot({ default_runtime: { kind: "gemini" } }));
+  expect(await screen.findByRole("note", { name: "Runtime not supported" })).toHaveTextContent("This job's Kronbot ran on Gemini");
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  fireEvent.click(runsOnChoice("Subscription"));
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_job", { id: "j1", patch: expect.objectContaining({ runtime: { kind: "claude" } }) }));
+});
+
+it("ollama down warning shows for a local job", async () => {
+  renderStored(storedJob({ kronbot_id: null, runtime: { kind: "claude", local_provider: "ollama" }, model: "qwen3:4b" }), fakeBot(), {
+    health_check: () => ({ runtimes: [{ kind: "claude", segment: { level: "error", label: "Ollama is not running", detail: "Start Ollama (`ollama serve`)" } }] }),
+  });
+  expect(await screen.findByText(/Ollama isn't running/)).toBeInTheDocument();
 });
