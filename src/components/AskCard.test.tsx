@@ -43,8 +43,10 @@ it("ask_card_shows_command_why_folder_and_job_deadline_in_device_time", async ()
   expect(command).toHaveClass("font-mono");
   expect(screen.getByText("Inbox Triage · job inbox-sync")).toBeInTheDocument();
   expect(screen.getByText("Waiting for you")).toBeInTheDocument();
-  expect(screen.getByTestId("ask-why")).toHaveTextContent("Why it asks pushes to a remote · rule: Push to git");
-  expect(screen.getByTestId("ask-folder")).toHaveTextContent("Folder ~/dev/obsidian-brain");
+  expect(screen.getByTestId("ask-why")).toHaveTextContent(/^Why it asks Push to git$/);
+  // A command: terminal icon, no location line.
+  expect(screen.getByTestId("ask-icon-command")).toBeInTheDocument();
+  expect(screen.queryByTestId("ask-location")).not.toBeInTheDocument();
   expect(screen.getByText("If you don't answer by 22:29 (15 min), it's refused and the job goes on without it.")).toBeInTheDocument();
 });
 
@@ -60,7 +62,7 @@ it("ask_card_own_pattern_names_the_pattern", async () => {
     ask_rules_list: () => [{ key: "custom:7", enabled: true, pattern: "terraform apply" }],
   });
   renderList();
-  await waitFor(() => expect(screen.getByTestId("ask-why")).toHaveTextContent("Why it asks matches your rule · rule: Own pattern terraform apply"));
+  await waitFor(() => expect(screen.getByTestId("ask-why")).toHaveTextContent(/^Why it asks Own pattern terraform apply$/));
 });
 
 it("ask_card_allow_once_calls_ask_decide", async () => {
@@ -117,21 +119,45 @@ it("ask_card_error_shows_text_and_keeps_buttons", async () => {
   expect(screen.getByRole("button", { name: "Deny" })).toBeEnabled();
 });
 
-it("ask_card_box_kinds_show_their_labels_and_folder_line", async () => {
+it("ask_card_box_kinds_show_their_labels_and_location_line", async () => {
   routeInvoke(invoke, {
     ask_list_pending: () => [askRequest({ tool: "Write", rule_key: "outside_folders", input: "/home/you/other/notes.md", cwd: "/home/you/site" })],
     ask_rules_list: () => [],
   });
   renderList();
-  await waitFor(() => expect(screen.getByTestId("ask-why")).toHaveTextContent("Why it asks writes outside its folders · rule: Write outside its folders"));
-  expect(screen.getByTestId("ask-folder")).toHaveTextContent("Folder /home/you/other/notes.md");
+  await waitFor(() => expect(screen.getByTestId("ask-why")).toHaveTextContent(/^Why it asks Write outside its folders$/));
+  expect(screen.getByTestId("ask-location")).toHaveTextContent(/^File \/home\/you\/other\/notes\.md$/);
+  expect(screen.getByTestId("ask-icon-file")).toBeInTheDocument();
+  expect(screen.queryByTestId("ask-icon-command")).not.toBeInTheDocument();
   cleanup();
 
   routeInvoke(invoke, {
-    ask_list_pending: () => [askRequest({ rule_key: "outside_box", input: "git push origin main", cwd: null })],
+    ask_list_pending: () => [askRequest({ rule_key: "outside_box", input: "git push origin main", cwd: "/home/you/site" })],
     ask_rules_list: () => [],
   });
   renderList();
-  await waitFor(() => expect(screen.getByTestId("ask-why")).toHaveTextContent("Why it asks runs a command outside its box · rule: Run outside its box"));
-  expect(screen.getByTestId("ask-folder")).toHaveTextContent("Folder outside its box");
+  await waitFor(() => expect(screen.getByTestId("ask-why")).toHaveTextContent(/^Why it asks Run outside its box$/));
+  expect(screen.queryByTestId("ask-location")).not.toBeInTheDocument();
+  expect(screen.getByTestId("ask-icon-command")).toBeInTheDocument();
+});
+
+it("ask_card_protected_name_inside_its_folders_has_its_own_reason", async () => {
+  routeInvoke(invoke, {
+    ask_list_pending: () => [askRequest({ tool: "Write", rule_key: "protected_name", input: "/home/you/site/.git/hooks/x", cwd: "/home/you/site" })],
+    ask_rules_list: () => [],
+  });
+  renderList();
+  await waitFor(() => expect(screen.getByTestId("ask-why")).toHaveTextContent(/^Why it asks Change git or tool settings$/));
+  expect(screen.getByTestId("ask-why")).not.toHaveTextContent("outside");
+  expect(screen.getByTestId("ask-location")).toHaveTextContent(/^File \/home\/you\/site\/\.git\/hooks\/x$/);
+});
+
+it("ask_card_other_tool_shows_its_folder", async () => {
+  routeInvoke(invoke, {
+    ask_list_pending: () => [askRequest({ tool: "mcp__gmail__send_email", rule_key: "send_messages", input: "mcp__gmail__send_email bob@x", cwd: "/home/you/site" })],
+    ask_rules_list: () => [],
+  });
+  renderList();
+  await waitFor(() => expect(screen.getByTestId("ask-location")).toHaveTextContent(/^Folder \/home\/you\/site$/));
+  expect(screen.getByTestId("ask-icon-command")).toBeInTheDocument();
 });

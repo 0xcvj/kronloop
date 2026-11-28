@@ -16,20 +16,38 @@ export const BOX_RULES = [
   { key: "outside_box", label: "Run outside its box", why: "runs a command outside its box" },
 ] as const;
 
+/**
+ * A boxed job's write to `.git`, `.claude`, `.vscode`, `.mcp.json` or `.envrc`
+ * inside its own folders. Raised by the box like the two above; not a Settings row.
+ */
+export const PROTECTED_NAME_RULE = { key: "protected_name", label: "Change git or tool settings", why: "changes git or tool settings" } as const;
+
+function knownRule(key: string) {
+  return BUILT_IN_RULES.find(rule => rule.key === key) ?? BOX_RULES.find(rule => rule.key === key)
+    ?? (key === PROTECTED_NAME_RULE.key ? PROTECTED_NAME_RULE : undefined);
+}
+
+/** Claude's file tools: the card's input is a file path. */
+export const FILE_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit"] as const;
+
+export function isFileTool(tool: string): boolean {
+  return (FILE_TOOLS as readonly string[]).includes(tool);
+}
+
 export function isCustomRule(key: string): boolean {
   return key.startsWith("custom:");
 }
 
 /** "Push to git"; an own pattern reads "Own pattern <p>" (the pattern from the rule list when known). */
 export function ruleLabel(key: string, rules?: StoredRule[]): string {
-  const builtIn = BUILT_IN_RULES.find(rule => rule.key === key) ?? BOX_RULES.find(rule => rule.key === key);
+  const builtIn = knownRule(key);
   if (builtIn) return builtIn.label;
   const pattern = rules?.find(rule => rule.key === key)?.pattern;
   return pattern ? `Own pattern ${pattern}` : "Own pattern";
 }
 
 export function ruleWhy(key: string): string {
-  return (BUILT_IN_RULES.find(rule => rule.key === key) ?? BOX_RULES.find(rule => rule.key === key))?.why ?? "matches your rule";
+  return knownRule(key)?.why ?? "matches your rule";
 }
 
 /** "22:29" in the device's own time zone. */

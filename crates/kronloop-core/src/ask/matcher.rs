@@ -32,6 +32,10 @@ pub enum RuleKey {
     /// (`dangerouslyDisableSandbox`). Like `OutsideFolders`, only
     /// `boxing::check_box` raises it.
     OutsideBox,
+    /// A boxed job's file tool writes to a protected name (`.git`,
+    /// `.claude`, `.vscode`, `.mcp.json`, `.envrc`) inside its folders.
+    /// Like `OutsideFolders`, only `boxing::check_box` raises it.
+    ProtectedName,
 }
 
 impl RuleKey {
@@ -47,6 +51,7 @@ impl RuleKey {
             RuleKey::Custom(id) => format!("custom:{id}"),
             RuleKey::OutsideFolders => "outside_folders".into(),
             RuleKey::OutsideBox => "outside_box".into(),
+            RuleKey::ProtectedName => "protected_name".into(),
         }
     }
 
@@ -60,6 +65,7 @@ impl RuleKey {
             "install_software" => RuleKey::InstallSoftware,
             "outside_folders" => RuleKey::OutsideFolders,
             "outside_box" => RuleKey::OutsideBox,
+            "protected_name" => RuleKey::ProtectedName,
             _ => {
                 let id = s.strip_prefix("custom:")?;
                 if id.is_empty() {
@@ -84,6 +90,7 @@ impl RuleKey {
             RuleKey::Custom(_) => "Own pattern",
             RuleKey::OutsideFolders => "Write outside its folders",
             RuleKey::OutsideBox => "Run outside its box",
+            RuleKey::ProtectedName => "Change git or tool settings",
         }
     }
 
@@ -99,6 +106,7 @@ impl RuleKey {
             RuleKey::Custom(_) => "matches your rule",
             RuleKey::OutsideFolders => "writes outside its folders",
             RuleKey::OutsideBox => "runs a command outside its box",
+            RuleKey::ProtectedName => "changes git or tool settings",
         }
     }
 
@@ -114,13 +122,17 @@ impl RuleKey {
             RuleKey::Custom(_) => 6,
             RuleKey::OutsideFolders => 7,
             RuleKey::OutsideBox => 8,
+            RuleKey::ProtectedName => 9,
         }
     }
 
-    /// The two box keys: they apply whenever a job is boxed, are not in
+    /// The three box keys: they apply whenever a job is boxed, are not in
     /// `ask_rules` and can't be switched off.
     pub fn is_box_rule(&self) -> bool {
-        matches!(self, RuleKey::OutsideFolders | RuleKey::OutsideBox)
+        matches!(
+            self,
+            RuleKey::OutsideFolders | RuleKey::OutsideBox | RuleKey::ProtectedName
+        )
     }
 }
 
@@ -489,7 +501,7 @@ fn bash_matches(rule: &Rule, c: &Cmd) -> bool {
         RuleKey::RunAsAdmin => c.admin || matches!(c.name(), "sudo" | "doas" | "su" | "pkexec"),
         RuleKey::InstallSoftware => installs_software(c),
         RuleKey::Custom(_) => custom_matches(rule.pattern.as_deref(), c),
-        RuleKey::OutsideFolders | RuleKey::OutsideBox => false,
+        RuleKey::OutsideFolders | RuleKey::OutsideBox | RuleKey::ProtectedName => false,
     }
 }
 

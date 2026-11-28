@@ -1090,6 +1090,46 @@ async fn hook_outside_folders_asks() {
     assert_eq!(h.asks(&run.id).await.len(), 1);
 }
 
+/// A git hook inside the job's own folder has its own reason, not
+/// "outside its folders".
+#[tokio::test]
+async fn hook_protected_name_inside_asks() {
+    let h = h().await;
+    let b = box_dirs();
+    let job = h.boxed_job("boxed", &b.work).await;
+    let run = h.run_row(&job).await;
+    let target = b.work.join(".git/hooks/x");
+    let input = hook_json(
+        "Write",
+        &b.work,
+        serde_json::json!({ "file_path": target, "content": "hi" }),
+    );
+    let child = h.hook(
+        Some(&run.id),
+        &input,
+        &[("HOME", b.home.to_string_lossy().into())],
+    );
+    let row = h.wait_pending(&run.id).await;
+    assert_eq!(row.rule_key, "protected_name");
+    assert_eq!(row.input, target.to_str().unwrap());
+    h.repo
+        .ask_decide(&row.id, AskDecision::Denied, "app")
+        .await
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(stdout(&out), deny_json(REFUSED_BY_OWNER));
+    let log = std::fs::read_to_string(&run.log_path).unwrap();
+    assert!(
+        log.contains(&format!(
+            "KRL ask first: {}  (rule: Change git or tool settings)",
+            target.display()
+        )),
+        "{log}"
+    );
+    assert!(log.contains("KRL ask first: denied by app"), "{log}");
+    assert!(!log.contains("ERR"), "{log}");
+}
+
 #[tokio::test]
 async fn hook_escape_asks_before_matcher() {
     let h = h().await;

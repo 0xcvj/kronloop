@@ -233,6 +233,11 @@ async fn decide(input: &[u8], hook_limit: Instant) -> Result<Option<String>> {
             let name = rule_name(&key, None);
             (key, path_summary(&path), name)
         }
+        BoxVerdict::AskProtectedName { path } => {
+            let key = RuleKey::ProtectedName;
+            let name = rule_name(&key, None);
+            (key, path_summary(&path), name)
+        }
         BoxVerdict::AskOutsideBox { command } => {
             // Fail closed: the owner approves exactly what runs unboxed, so
             // a command the card can't show whole is refused, not cut.
@@ -390,7 +395,7 @@ pub async fn write_log(path: &Path, masks: &[String], line: &str) {
     match TimestampingWriter::open(path).await {
         Ok(writer) => {
             let mut writer = writer.with_masks(masks.iter().cloned());
-            if let Err(error) = writer.write_line(line.as_bytes(), Stream::Stderr).await {
+            if let Err(error) = writer.write_line(line.as_bytes(), Stream::Kronloop).await {
                 tracing::warn!("ask first: log write failed: {error}");
             }
         }

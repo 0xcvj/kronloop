@@ -302,7 +302,7 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
         let _ = w
             .write_line(
                 format!("prompt file missing: {}\n", prompt_path.display()).as_bytes(),
-                log_writer::Stream::Stderr,
+                log_writer::Stream::Kronloop,
             )
             .await;
         repo.finish_run(
@@ -508,7 +508,7 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
                         .await
                 {
                     let _ = writer
-                        .write_line(detail.as_bytes(), log_writer::Stream::Stderr)
+                        .write_line(detail.as_bytes(), log_writer::Stream::Kronloop)
                         .await;
                 }
             }
@@ -530,7 +530,7 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
         if let Ok(mut writer) = log_writer::TimestampingWriter::open(&log_path).await {
             for warning in &warnings {
                 let _ = writer
-                    .write_line(warning.as_bytes(), log_writer::Stream::Stderr)
+                    .write_line(warning.as_bytes(), log_writer::Stream::Kronloop)
                     .await;
             }
         }
@@ -545,7 +545,7 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
                     invocation.runtime.binary()
                 )
                 .as_bytes(),
-                log_writer::Stream::Stderr,
+                log_writer::Stream::Kronloop,
             )
             .await?;
     }
@@ -560,7 +560,7 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
             let _ = w
                 .write_line(
                     format!("`{}` not found. PATH={path_env}\n", invocation.program).as_bytes(),
-                    log_writer::Stream::Stderr,
+                    log_writer::Stream::Kronloop,
                 )
                 .await;
             repo.finish_run(
@@ -785,7 +785,7 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
                 let _ = writer
                     .write_line(
                         format!("Kronbot memory bookkeeping failed: {error}").as_bytes(),
-                        log_writer::Stream::Stderr,
+                        log_writer::Stream::Kronloop,
                     )
                     .await;
             }
@@ -901,7 +901,7 @@ async fn record_bot_deferral(
                 log_writer::TimestampingWriter::open(std::path::Path::new(&deferred.log_path)).await
             {
                 let _ = writer
-                    .write_line(detail.as_bytes(), log_writer::Stream::Stderr)
+                    .write_line(detail.as_bytes(), log_writer::Stream::Kronloop)
                     .await;
             }
         }

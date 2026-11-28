@@ -655,7 +655,7 @@ pub async fn write_lines(log_path: &Path, lines: &[String]) {
     }
     if let Ok(mut writer) = TimestampingWriter::open(log_path).await {
         for line in lines {
-            let _ = writer.write_line(line.as_bytes(), Stream::Stderr).await;
+            let _ = writer.write_line(line.as_bytes(), Stream::Kronloop).await;
         }
     }
 }
