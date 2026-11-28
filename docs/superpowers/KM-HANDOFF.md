@@ -2,7 +2,47 @@
 
 Written 2026-11-20 at the end of the M1 build session. Updated 2026-11-22 after the first M2 task. Updated 2026-11-24 after M2 wave 2.2 (Tasks 18–20 merged); the session stopped there on Jace's instruction. Updated 2026-11-24 in a second session after M2 waves 2.3–2.5: Tasks 21–24 are merged, so every M2 task is built. Updated 2026-11-27: the full suite ran on the M2 code, and the memory code moved from UTC days to device time (Jace's decision). **Start reading at "Session 2026-11-27 (day)" just below; older state follows.**
 
-## Session 2026-11-28 (01:15–03:45 CET): "Boxed" BUILT, release without Windows — START HERE
+## Session 2026-11-28 (10:50–13:30 CET): Claude Code only (subscription or Ollama) BUILT — START HERE
+
+Jace: "just block codex support, leave the code out(commented out) and close any gaps. Remove Gemini completely. Back to only claude code and ollama for now"; picked approach **B** (Codex behind an off-by-default `codex` cargo feature instead of commented-out code) and "you calls are good"; "go" on the design and the step-0 run; then "pause after u done with this one". Spec `specs/2026-11-28-kronbot-claude-ollama-design.md` (approved), plan `plans/2026-11-28-kronbot-claude-ollama.md` (Tasks 1–5, all done). Branch `feat/kronbot-memory` tip = this handoff commit on top of `a9b4fe5`; **93 commits ahead of origin (`5286921`), NOT pushed**; `main` untouched. Earlier today he checked that the preview shows the Boxed build ("looks good"); his hand checks wait until everything is built ("We'll test everything when it's done").
+
+**What exists now**
+- Runtime choice = Claude Code **Subscription** or **Local model (Ollama)** (`{"kind":"claude","local_provider":"ollama"}`, model required). Editor: with a Kronbot "Same as Kronbot (…)" / Subscription (writes `{"kind":"claude"}`) / Local; without one Subscription (`null`) / Local; model field lists installed Ollama models. CLI: `--local-provider ollama|none`, `--runtime inherit` (new; no clear-to-inherit spelling existed), `--runtime gemini|codex` → Kronloop's own refusal, exit 64.
+- Local runs: same `claude` command, hook and box; the child gets Ollama 0.40.17's exact env (`kronloop_core::ollama::local_env`) plus `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`; the same vars go in the `--settings` `env` block (one `--settings`, merged with ask-first/boxed JSON); every `ANTHROPIC_*` / `CLAUDE_CODE_USE_*` / `CLAUDE_CODE_OAUTH_TOKEN` is removed from host and job env, and the child starts from that map (`clear_env` for local runs; Task 2 found that without it the inherited process env brought the token back). Saving a local job whose env sets a reserved name is refused.
+- Codex: all code behind `#[cfg(feature = "codex")]` (core `codex = []`, other crates forward it); not in any default, release or preview build; CI got one extra step `cargo nextest run -p kronloop-core -p kronloop-run --features codex`. UI shows Codex only when `supported_runtimes` includes it. LM Studio only with Codex + feature.
+- Gemini: code, fixture, UI, health, docs removed. `RuntimeKind { Claude, Codex, Retired(Gemini|Unknown) }` reads old rows; they load everywhere, saving refuses them, runner/sleep/priming/test refuse with `probe_failed` + `runtime_unsupported: <detail>`, health shows an Error naming the jobs/bots, the editor shows a notice and clears the old model when a supported option is picked.
+- Health: "Ollama is not running" / "Ollama: <model> is not installed" (`:latest` matches) / "Ollama: could not read the model list" (Error), via `GET /api/tags` (2 s, 256 KiB cap, plain TCP, no new dependency); Claude sign-in not checked when every used runtime is local.
+- Tauri commands `supported_runtimes`, `ollama_models`. Docs: README, release notes, `tauri.conf.json`, chat spec runtime lines.
+
+**Step 0 (coordinator, his go, 11:38–11:49):** a hostile user `settings.json` (`env.ANTHROPIC_BASE_URL` → dead port, `apiKeyHelper`) did not redirect a local run; the hook fired; the box blocked `touch ~/…` and allowed the folder. His models fail for model reasons: stock `bonsai-2:9b` = context too short (Ollama 400), `Qwen3.8-4b` = chat template rejects Claude Code's system messages (Ollama 500); a 40k-context bonsai copy worked but hit the 7-min test timeout. Temporary model deleted. Jace: "ollama wont run here with claude, we can test that later."
+
+**Checks rerun by the coordinator on the combined tree `a9b4fe5` (13:10–13:25 CET):** fmt clean · clippy `--workspace --all-targets -D warnings` clean, also with `--features kronloop-core/codex` · default build: core `--lib` 624/0, runner `integration+ask_first+memory_layout2+sleep+fake_cli_fixtures` 116/0, kronloopctl `kronbot+job_add+job_update+boxed_cli+ask_cli+exit_codes+job_get+memory_cli+job_list+job_run_now` 77/0, Tauri `--lib commands::` 58/0 · `--features codex`: core 640/0, runner 121/0, kronloopctl (same list minus job_list/job_run_now) 78/0, Tauri 58/0 · vitest 30 files / 206 · typecheck clean · `git grep -i gemini` outside docs: only the retired-row reader, its tests and the README line. **Full workspace suite NOT run.** nextest is not installed on this laptop (CI has it); lanes and coordinator used `cargo test` filters.
+
+**Not verified by anyone:** app not opened on this code (the running preview watches `~/dev/relay-kronbot` and rebuilds from it); no Kronloop job ran local against real Ollama (only the scratch step-0 run); the new editor control never seen on screen; the preview's own Codex and Gemini test jobs should now show the notices; CI's `--features codex` step never ran.
+
+**Open for Jace**
+1. Hand check, all together as he asked: the ask-first + Boxed list below, plus: editor Runs on (two/three options, local model list, help line), the preview's Gemini/Codex jobs (notice, health Error, run refused), health with Ollama stopped. Real local-model runs later (his call), with a model that has a large context and a Claude-compatible chat template.
+2. Push decision (93 local commits); next release 0.8.0.
+3. **Calls (coordinator/lanes) to look at:**
+   - Updates validate the runtime only when the patch touches runtime/model/env/kronbot (so disable, quarantine, approvals still work on retired rows).
+   - A job's own Claude runtime under a Gemini bot can still be saved (validation is on the effective spec).
+   - `--runtime inherit` is new; `--runtime claude` under a local bot writes an explicit `{"kind":"claude"}`; `--runtime claude` alone resets a local spec to subscription.
+   - A refused sleep gets no retry time (it comes back at the next due sleep, not every due-check); mechanical-only sleeps aren't refused; priming check / manual test only log (no run row).
+   - Health "Used by" lists bots and jobs; with the feature, Codex + Ollama no longer gets an Ollama segment; one unsupported row next to local jobs keeps the sign-in check on.
+   - Lane-written copy: LM Studio / unknown / "This Kronbot ran on …" / "This job's Kronbot ran on …" notices; empty state "Kronloop runs your Claude Code prompts on a schedule you control, on your subscription or on a local model through Ollama."; rotating words "Claude Code" / "local model".
+   - Home shows a badge for local jobs ("Claude Code · Ollama · <model>"), none for subscription jobs (as before). Screens other than Editor/Kronbot settings show plain "Codex" for a Codex row.
+   - `ollama::list_models_at` is `#[doc(hidden)] pub` (a Tauri test needs it).
+   - The design said the sleep settings screen offers Ollama models: no screen or command writes `consolidation_model` today, so it's not built; memory runs of a local bot use its `default_model`.
+
+**Follow-ups:** delete merged branches `km/co-t1…t5`, `km/co-int` (and the older `km/ask-t*`, `km/box-t*`); install `cargo-nextest` locally or keep using filters; merge commits `Merge km/co-t4` / `Merge km/co-t5` lack the attribution line; the older follow-ups below still stand.
+
+**Known confusions:** the automated security review flagged the Task 1 placeholders (`RuntimeSpec::claude()` into `child_env`, marked `// Task 2: real spec`) as HIGH; expected, Task 1 was only merged together with Task 2, which replaced them. `cargo` is not on PATH in a fresh coordinator shell (`~/.cargo/bin`). `pkill -f <pattern>` killed the coordinator's own shell once (the pattern was in its own command line).
+
+**Lanes:** one `opus-implementer` per task, medium effort: T1 km-a (22 min), then in parallel T2 km-a (25 min), T3 km-b (8 min), T4 km-c (21 min), T5 km-d (8 min + one fix round via SendMessage for model clearing and badges). Integration branch `km/co-int` in km-b (so the running preview in `~/dev/relay-kronbot` didn't rebuild mid-merge), merges conflict-free, then `feat/kronbot-memory` fast-forwarded. Nothing stalled.
+
+**Where the next session starts:** his hand check of everything (ask-first, Boxed, this change) and the push decision. Then: Windows via WSL2 (Boxed §7), chat P3 (5 answers pending), real local-model test when he has a suitable model.
+
+## Session 2026-11-28 (01:15–03:45 CET): "Boxed" BUILT, release without Windows
 
 Jace: "how can we fix this, change in design?" (the ask-first limit: a bot running as him can get around the checker) → box by default on Linux/macOS, stepping outside = ask card, Windows later via WSL2 ("ok"); then "Alright, draft, implement the plan, only commit locally." Spec `specs/2026-11-28-kronbot-boxed-design.md` (APPROVED, step 0 in §8), plan `plans/2026-11-28-kronbot-boxed.md` (Tasks 1–5, all done). Branch `feat/kronbot-memory` tip = this handoff commit on top of `158579b`; **68 commits ahead of origin, NOT pushed**; `main` and origin = `5286921`.
 
