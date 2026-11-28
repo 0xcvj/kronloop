@@ -10,7 +10,7 @@ afterEach(() => {
 
 const active = () => document.querySelector('[data-active="true"]')?.textContent;
 
-it("cycles Claude Code → Codex → Gemini and back, without remounting", () => {
+it("cycles Claude Code → local model and back, without remounting", () => {
   vi.useFakeTimers();
   vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
   render(<MemoryRouter><EmptyState /></MemoryRouter>);
@@ -18,9 +18,8 @@ it("cycles Claude Code → Codex → Gemini and back, without remounting", () =>
   act(() => { vi.advanceTimersByTime(ROTATE_MS); });
   expect(active()).toBe(AGENTS[1]);
   act(() => { vi.advanceTimersByTime(ROTATE_MS); });
-  expect(active()).toBe(AGENTS[2]);
-  act(() => { vi.advanceTimersByTime(ROTATE_MS); });
   expect(active()).toBe(AGENTS[0]);
+  expect(document.body).not.toHaveTextContent(/Gemini|Codex/);
   // Screen readers get one stable phrase, not the changing word.
   expect(screen.getByText("AI agent")).toHaveClass("sr-only");
 });

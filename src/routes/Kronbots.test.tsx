@@ -1,11 +1,11 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import Kronbots, { KronbotForm } from "./Kronbots";
 import Editor from "./Editor";
 import { Route, Routes } from "react-router-dom";
-const api = vi.hoisted(() => ({ listKronbots: vi.fn(), listJobs: vi.fn(), listRuns: vi.fn(), listSecretNames: vi.fn().mockResolvedValue([]), createKronbot: vi.fn(), updateKronbot: vi.fn(), createJob: vi.fn(), updateJob: vi.fn(), memoryHealth: vi.fn().mockResolvedValue([]) }));
+const api = vi.hoisted(() => ({ listKronbots: vi.fn(), listJobs: vi.fn(), listRuns: vi.fn(), listSecretNames: vi.fn().mockResolvedValue([]), createKronbot: vi.fn(), updateKronbot: vi.fn(), createJob: vi.fn(), updateJob: vi.fn(), memoryHealth: vi.fn().mockResolvedValue([]), supportedRuntimes: vi.fn().mockResolvedValue(["claude"]), ollamaModels: vi.fn().mockResolvedValue(["qwen3:4b"]) }));
 vi.mock("@/lib/ipc", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/ipc")>()), ipc: api }));
 afterEach(cleanup);
 it("Kronbots grid shows empty state then card", async () => {
@@ -80,4 +80,38 @@ it("card_shows_memory_health_dot_from_memory_health", async () => {
   expect(screen.getByText("Writer").closest("a")!.querySelector("[data-memory-dot]")).toBeNull();
   // One call for the page, not one per card.
   expect(api.memoryHealth).toHaveBeenCalledTimes(1);
+});
+
+it("Kronbot settings offer subscription or local, and local needs a default model", async () => {
+  api.createKronbot.mockResolvedValue({ id: "new-bot" });
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><KronbotForm /></MemoryRouter></QueryClientProvider>);
+  const runsOn = screen.getByRole("radiogroup", { name: "Runs on" });
+  expect(within(runsOn).getAllByRole("radio").map(radio => radio.textContent)).toEqual(["Subscription", "Local model (Ollama)"]);
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Local" } });
+  fireEvent.click(within(runsOn).getByRole("radio", { name: "Local model (Ollama)" }));
+  expect(screen.getByRole("button", { name: "Create Kronbot" })).toBeDisabled();
+  expect(screen.getByText("A local model needs a model name")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Default model"), { target: { value: "qwen3:4b" } });
+  fireEvent.click(screen.getByRole("button", { name: "Create Kronbot" }));
+  await waitFor(() => expect(api.createKronbot).toHaveBeenCalledWith(expect.objectContaining({ default_runtime: { kind: "claude", local_provider: "ollama" }, default_model: "qwen3:4b" })));
+});
+
+it("a gemini Kronbot shows the notice and waits for a choice", async () => {
+  const bot = { id: "b1", name: "Old", role: "", instructions: "", working_style: "", default_runtime: { kind: "gemini" as const }, default_model: "gemini-2.5-pro", default_tools: null, default_secret_keys: [], default_cwd: null, memory_enabled: true, memory_char_limit: 4000, avatar_color: "#333" };
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><KronbotForm bot={bot as never} /></MemoryRouter></QueryClientProvider>);
+  expect(screen.getByRole("note", { name: "Runtime not supported" })).toHaveTextContent("This Kronbot ran on Gemini, which Kronloop no longer supports. Choose Claude Code to run it again.");
+  expect(screen.getByRole("button", { name: "Save Kronbot" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("radio", { name: "Subscription" }));
+  expect(screen.getByRole("button", { name: "Save Kronbot" })).toBeEnabled();
+});
+
+it("leaving a gemini Kronbot runtime clears its default model", async () => {
+  api.updateKronbot.mockResolvedValue({ id: "b1" });
+  const bot = { id: "b1", name: "Old", role: "", instructions: "", working_style: "", default_runtime: { kind: "gemini" as const }, default_model: "gemini-2.5-pro", default_tools: null, default_secret_keys: [], default_cwd: null, memory_enabled: true, memory_char_limit: 4000, avatar_color: "#333" };
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><KronbotForm bot={bot as never} /></MemoryRouter></QueryClientProvider>);
+  expect(screen.getByLabelText("Default model")).toHaveValue("gemini-2.5-pro");
+  fireEvent.click(screen.getByRole("radio", { name: "Subscription" }));
+  expect(screen.getByLabelText("Default model")).toHaveValue("");
+  fireEvent.click(screen.getByRole("button", { name: "Save Kronbot" }));
+  await waitFor(() => expect(api.updateKronbot).toHaveBeenCalledWith("b1", expect.objectContaining({ default_runtime: null, default_model: null })));
 });

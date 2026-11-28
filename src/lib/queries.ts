@@ -88,6 +88,14 @@ export function useRunNow() {
 export function useHeatmap(days: number) {
   return useQuery({ queryKey: qk.heatmap(days), queryFn: () => ipc.heatmap(days) });
 }
+/** Runtime kinds this build runs. Until the answer comes back (or if it fails), only Claude Code. */
+export function useSupportedRuntimes() {
+  return useQuery({ queryKey: ["supported-runtimes"], queryFn: ipc.supportedRuntimes, staleTime: Infinity });
+}
+/** Installed Ollama models, asked only while a local model is picked. */
+export function useOllamaModels(enabled: boolean) {
+  return useQuery({ queryKey: ["ollama-models"], queryFn: ipc.ollamaModels, enabled, retry: false });
+}
 export function useClaudeBinary() {
   return useQuery({ queryKey: qk.claude, queryFn: ipc.detectClaudeBinary });
 }

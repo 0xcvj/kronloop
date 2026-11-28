@@ -64,3 +64,22 @@ it("home_no_waiting_block_when_none_pending", async () => {
   expect(await screen.findByText("inbox-sync")).toBeInTheDocument();
   expect(screen.queryByRole("region", { name: "Waiting for you" })).not.toBeInTheDocument();
 });
+
+it("home_shows_local_runtime_badge_with_model", async () => {
+  invoke.mockImplementation((cmd: string) => {
+    if (cmd === "list_jobs") return Promise.resolve([
+      { id: "job1", name: "local-job", cron: "0 9 * * *", enabled: true, runtime: { kind: "claude", local_provider: "ollama" }, model: "qwen3:4b", kronbot_id: null },
+      { id: "job2", name: "bot-job", cron: "0 9 * * *", enabled: true, runtime: null, model: null, kronbot_id: "bot1" },
+    ]);
+    if (cmd === "list_kronbots") return Promise.resolve([{ id: "bot1", name: "Local bot", avatar_color: "#333", default_runtime: { kind: "claude", local_provider: "ollama" }, default_model: "llama3.2:3b" }]);
+    if (cmd === "list_runs") return Promise.resolve([]);
+    return Promise.resolve(undefined);
+  });
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter><Home /></MemoryRouter>
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText("Claude Code · Ollama · qwen3:4b")).toBeInTheDocument();
+  expect(screen.getByText("Claude Code · Ollama · llama3.2:3b")).toBeInTheDocument();
+});

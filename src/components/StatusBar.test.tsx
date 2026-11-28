@@ -32,15 +32,15 @@ describe("StatusBar", () => {
 it("shows runtime segments from report", () => {
   mocks.health = report();
   mocks.health.runtimes = [
-    { kind: "codex", segment: { level: "warn", label: "Codex: not signed in", detail: "run `codex login`" } },
-    { kind: "gemini", segment: { level: "ok", label: "Gemini", detail: "auth not checked" } },
+    { kind: "claude", segment: { level: "error", label: "Ollama is not running", detail: "Start Ollama (`ollama serve`)" } },
+    { kind: "gemini", segment: { level: "error", label: "Gemini is no longer supported", detail: "Open the job and choose Claude Code." } },
   ];
   render(<StatusBar />);
-  expect(screen.getByText("Codex: not signed in")).toBeInTheDocument();
-  expect(screen.getByText("run `codex login`")).toHaveClass("text-muted-foreground");
-  expect(screen.getByText("Gemini")).toBeInTheDocument();
-  expect(screen.getByText("auth not checked")).toBeInTheDocument();
-  expect(screen.getByLabelText("Health: warn")).toBeInTheDocument();
+  expect(screen.getByText("Ollama is not running")).toBeInTheDocument();
+  expect(screen.getByText("Start Ollama (`ollama serve`)")).toHaveClass("text-muted-foreground");
+  expect(screen.getByText("Gemini is no longer supported")).toBeInTheDocument();
+  expect(screen.getByText("Open the job and choose Claude Code.")).toBeInTheDocument();
+  expect(screen.getByLabelText("Health: error")).toBeInTheDocument();
 });
 
 it("status_bar_memory_segment_names_quarantined_bot", () => {
