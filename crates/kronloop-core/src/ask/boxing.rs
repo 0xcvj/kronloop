@@ -393,7 +393,7 @@ fn lexical(p: &Path) -> PathBuf {
 /// `p` with symlinks followed: the longest prefix that exists is
 /// canonicalized (the kernel's walk, `..` after a symlink included), the
 /// rest that does not exist yet is added by text.
-fn real(p: &Path) -> PathBuf {
+pub(crate) fn real(p: &Path) -> PathBuf {
     let parts: Vec<Component> = p.components().collect();
     for n in (1..=parts.len()).rev() {
         let prefix: PathBuf = parts[..n].iter().collect();
