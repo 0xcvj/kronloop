@@ -53,6 +53,8 @@ mod tests {
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_000_000,
             ask_first: false,
+            boxed: false,
+            box_folders: vec![],
         };
         let s = serde_json::to_string(&j).unwrap();
         let j2: job::Job = serde_json::from_str(&s).unwrap();
@@ -85,7 +87,7 @@ mod tests {
     async fn repo_opens_and_migrates_in_memory() {
         let repo = db::Repo::open_in_memory().await.unwrap();
         let v = repo.settings_get("schema_version").await.unwrap();
-        assert_eq!(v.as_deref(), Some("15"));
+        assert_eq!(v.as_deref(), Some("16"));
     }
 
     #[test]
@@ -121,6 +123,8 @@ mod tests {
             kronbot_id: None,
             runtime: None,
             ask_first: None,
+            boxed: None,
+            box_folders: None,
         };
         let tmp = tempfile::tempdir().unwrap();
         std::env::set_var("KRONLOOP_DATA_DIR", tmp.path());
@@ -170,6 +174,8 @@ mod tests {
                     kronbot_id: None,
                     runtime: None,
                     ask_first: None,
+                    boxed: None,
+                    box_folders: None,
                 },
             )
             .await
@@ -238,6 +244,8 @@ mod tests {
                     kronbot_id: None,
                     runtime: None,
                     ask_first: None,
+                    boxed: None,
+                    box_folders: None,
                 },
             )
             .await
@@ -319,6 +327,8 @@ mod tests {
             kronbot_id: None,
             runtime: None,
             ask_first: None,
+            boxed: None,
+            box_folders: None,
         };
         repo.create_job(&dirs, make("dup")).await.unwrap();
         let err = repo.create_job(&dirs, make("dup")).await.unwrap_err();
@@ -356,6 +366,8 @@ mod tests {
             kronbot_id: None,
             runtime: None,
             ask_first: None,
+            boxed: None,
+            box_folders: None,
         };
         let first = repo.create_job(&dirs, make("recyclable")).await.unwrap();
         repo.soft_delete_job(&dirs, &first.id).await.unwrap();
@@ -395,6 +407,8 @@ mod tests {
                     kronbot_id: None,
                     runtime: None,
                     ask_first: None,
+                    boxed: None,
+                    box_folders: None,
                 },
             )
             .await
@@ -446,6 +460,8 @@ mod tests {
             kronbot_id: None,
             runtime: None,
             ask_first: None,
+            boxed: None,
+            box_folders: None,
         };
         schema::validate_new(&nj).unwrap();
     }
@@ -471,6 +487,8 @@ mod tests {
             kronbot_id: None,
             runtime: None,
             ask_first: None,
+            boxed: None,
+            box_folders: None,
         };
         let err = schema::validate_new(&nj).unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "name"));
@@ -497,6 +515,8 @@ mod tests {
             kronbot_id: None,
             runtime: None,
             ask_first: None,
+            boxed: None,
+            box_folders: None,
         };
         let err = schema::validate_new(&nj).unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "cron"));
@@ -523,6 +543,8 @@ mod tests {
             kronbot_id: None,
             runtime: None,
             ask_first: None,
+            boxed: None,
+            box_folders: None,
         };
         let err = schema::validate_new(&nj).unwrap_err();
         assert!(matches!(err, CoreError::Validation { ref field, .. } if field == "prompt_body"));
@@ -558,6 +580,8 @@ mod tests {
                     kronbot_id: None,
                     runtime: None,
                     ask_first: None,
+                    boxed: None,
+                    box_folders: None,
                 },
             )
             .await
@@ -602,6 +626,8 @@ mod tests {
                     kronbot_id: None,
                     runtime: None,
                     ask_first: None,
+                    boxed: None,
+                    box_folders: None,
                 },
             )
             .await
@@ -652,6 +678,8 @@ mod tests {
                     kronbot_id: None,
                     runtime: None,
                     ask_first: None,
+                    boxed: None,
+                    box_folders: None,
                 },
             )
             .await
@@ -702,6 +730,8 @@ mod tests {
                     kronbot_id: None,
                     runtime: None,
                     ask_first: None,
+                    boxed: None,
+                    box_folders: None,
                 },
             )
             .await
@@ -749,6 +779,8 @@ mod tests {
             kronbot_id: None,
             runtime: None,
             ask_first: None,
+            boxed: None,
+            box_folders: None,
         };
         let job = repo.create_job(&dirs, new).await.unwrap();
         assert_eq!(job.secret_keys, vec!["GITHUB_TOKEN", "NTFY_TOPIC"]);

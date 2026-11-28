@@ -1064,6 +1064,8 @@ async fn job_during_sleep_waits_then_defers() {
                 kronbot_id: None,
                 runtime: None,
                 ask_first: None,
+                boxed: None,
+                box_folders: None,
             },
         )
         .await

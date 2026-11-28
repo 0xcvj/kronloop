@@ -65,6 +65,15 @@ pub struct Job {
     /// Kronloop hook holds risky actions for the owner. Claude only.
     #[serde(default)]
     pub ask_first: bool,
+    /// "Boxed, ask first": Claude Code runs in its own sandbox; commands write
+    /// only in the job's folders. Needs `ask_first`, Claude, Linux or macOS.
+    #[serde(default)]
+    pub boxed: bool,
+    /// Extra folders a boxed job may change, besides its working folder.
+    /// JSON-encoded `Vec<String>` when stored in SQLite.
+    #[sqlx(json)]
+    #[serde(default)]
+    pub box_folders: Vec<String>,
     pub deleted_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
@@ -98,6 +107,12 @@ pub struct NewJob {
     /// Claude, off otherwise.
     #[serde(default)]
     pub ask_first: Option<bool>,
+    /// `None` = the default: on for a Kronbot job on Claude that asks first,
+    /// on Linux and macOS; off otherwise.
+    #[serde(default)]
+    pub boxed: Option<bool>,
+    #[serde(default)]
+    pub box_folders: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -121,4 +136,6 @@ pub struct JobPatch {
     pub run_once: Option<bool>,
     pub kronbot_id: Option<Option<String>>,
     pub ask_first: Option<bool>,
+    pub boxed: Option<bool>,
+    pub box_folders: Option<Vec<String>>,
 }

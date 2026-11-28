@@ -9,6 +9,18 @@ use std::str::FromStr;
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
+/// Checks a boxed job's extra folders against this data folder and the
+/// owner's home folder. An empty list needs neither.
+fn check_box_folders_in(folders: &[String], dirs: &Dirs) -> CoreResult<()> {
+    if folders.is_empty() {
+        return Ok(());
+    }
+    let home = directories::UserDirs::new()
+        .map(|u| u.home_dir().to_path_buf())
+        .ok_or_else(|| CoreError::Config("no home dir".into()))?;
+    crate::schema::check_box_folders(folders, &dirs.data, &home)
+}
+
 #[derive(Debug, Clone)]
 pub struct Repo {
     pub pool: SqlitePool,
@@ -111,6 +123,16 @@ impl Repo {
                 && !new.dangerously_skip_permissions,
         );
         crate::schema::check_ask_first(ask_first, new.dangerously_skip_permissions, runtime_kind)?;
+        // ... and runs in its box, on Linux and macOS.
+        let boxed = new.boxed.unwrap_or(
+            new.kronbot_id.is_some()
+                && runtime_kind == crate::runtime::RuntimeKind::Claude
+                && !cfg!(windows)
+                && ask_first,
+        );
+        crate::schema::check_boxed(boxed, ask_first, runtime_kind)?;
+        let box_folders = new.box_folders.clone().unwrap_or_default();
+        check_box_folders_in(&box_folders, dirs)?;
         let id = uuid::Uuid::now_v7().to_string();
         let now = chrono::Utc::now().timestamp_millis();
         let prompt_path = dirs.prompt_path(&id);
@@ -124,8 +146,8 @@ impl Repo {
             "INSERT INTO jobs (id, name, cron, prompt_path, enabled, model, cwd, \
              allowed_tools, mcp, env, timeout_sec, dangerously_skip_permissions, \
              post_run_hook, secret_keys, run_once, created_at, updated_at, env_mode, \
-             kronbot_id, runtime, ask_first) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
+             kronbot_id, runtime, ask_first, boxed, box_folders) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
         )
         .bind(&id)
         .bind(&new.name)
@@ -156,6 +178,8 @@ impl Repo {
                 .map(|v| serde_json::to_string(v).unwrap()),
         )
         .bind(ask_first as i64)
+        .bind(boxed as i64)
+        .bind(serde_json::to_string(&box_folders).unwrap())
         .execute(&mut *tx)
         .await?;
 
@@ -175,6 +199,7 @@ impl Repo {
              post_run_hook, secret_keys, \
              CAST(run_once AS BOOLEAN) AS run_once, \
              CAST(ask_first AS BOOLEAN) AS ask_first, \
+             CAST(boxed AS BOOLEAN) AS boxed, box_folders, \
              runtime, kronbot_id, kind, memory_access, env_mode, deleted_at, created_at, updated_at FROM jobs WHERE id = ?1 AND deleted_at IS NULL",
         )
         .bind(id)
@@ -195,6 +220,7 @@ impl Repo {
              post_run_hook, secret_keys, \
              CAST(run_once AS BOOLEAN) AS run_once, \
              CAST(ask_first AS BOOLEAN) AS ask_first, \
+             CAST(boxed AS BOOLEAN) AS boxed, box_folders, \
              runtime, kronbot_id, kind, memory_access, env_mode, deleted_at, created_at, updated_at \
              FROM jobs WHERE name = ?1 AND deleted_at IS NULL",
         )
@@ -212,6 +238,7 @@ impl Repo {
              post_run_hook, secret_keys, \
              CAST(run_once AS BOOLEAN) AS run_once, \
              CAST(ask_first AS BOOLEAN) AS ask_first, \
+             CAST(boxed AS BOOLEAN) AS boxed, box_folders, \
              runtime, kronbot_id, kind, memory_access, env_mode, deleted_at, created_at, updated_at FROM jobs ORDER BY created_at DESC"
         } else {
             "SELECT id, name, cron, prompt_path, CAST(enabled AS BOOLEAN) AS enabled, \
@@ -220,6 +247,7 @@ impl Repo {
              post_run_hook, secret_keys, \
              CAST(run_once AS BOOLEAN) AS run_once, \
              CAST(ask_first AS BOOLEAN) AS ask_first, \
+             CAST(boxed AS BOOLEAN) AS boxed, box_folders, \
              runtime, kronbot_id, kind, memory_access, env_mode, deleted_at, created_at, updated_at FROM jobs WHERE deleted_at IS NULL ORDER BY created_at DESC"
         };
         let rows: Vec<Job> = sqlx::query_as::<_, Job>(sql).fetch_all(&self.pool).await?;
@@ -252,12 +280,23 @@ impl Repo {
         let run_once = patch.run_once.unwrap_or(current.run_once);
         let kronbot_id = patch.kronbot_id.unwrap_or(current.kronbot_id.clone());
         let ask_first = patch.ask_first.unwrap_or(current.ask_first);
-        if ask_first {
+        let boxed = patch.boxed.unwrap_or(current.boxed);
+        if ask_first || boxed {
             let runtime_kind = self
                 .job_runtime_kind(runtime.as_ref(), kronbot_id.as_deref())
                 .await?;
-            crate::schema::check_ask_first(true, dangerously_skip_permissions, runtime_kind)?;
+            if ask_first {
+                crate::schema::check_ask_first(true, dangerously_skip_permissions, runtime_kind)?;
+            }
+            crate::schema::check_boxed(boxed, ask_first, runtime_kind)?;
         }
+        let box_folders = match patch.box_folders {
+            Some(folders) => {
+                check_box_folders_in(&folders, dirs)?;
+                folders
+            }
+            None => current.box_folders.clone(),
+        };
 
         if name != current.name && self.get_job_by_name(&name).await?.is_some() {
             return Err(CoreError::DuplicateName(name));
@@ -269,7 +308,7 @@ impl Repo {
              allowed_tools=?6, mcp=?7, env=?8, timeout_sec=?9, \
              dangerously_skip_permissions=?10, post_run_hook=?11, secret_keys=?12, \
              run_once=?13, updated_at=?14, kronbot_id=?16, runtime=?17, memory_access=?18, env_mode=?19, \
-             ask_first=?20 WHERE id=?15",
+             ask_first=?20, boxed=?21, box_folders=?22 WHERE id=?15",
         )
         .bind(&name)
         .bind(&cron)
@@ -295,6 +334,8 @@ impl Repo {
         .bind(patch.memory_access.unwrap_or(current.memory_access))
         .bind(patch.env_mode.unwrap_or(current.env_mode))
         .bind(ask_first as i64)
+        .bind(boxed as i64)
+        .bind(serde_json::to_string(&box_folders).unwrap())
         .execute(&mut *tx)
         .await?;
         if let Some(body) = patch.prompt_body {
@@ -1357,7 +1398,7 @@ mod tests {
         }
         assert_eq!(
             r.settings_get("schema_version").await.unwrap().as_deref(),
-            Some("15")
+            Some("16")
         );
     }
     #[tokio::test]
@@ -1495,6 +1536,8 @@ mod tests {
                 kronbot_id: None,
                 runtime: None,
                 ask_first: None,
+                boxed: None,
+                box_folders: None,
             },
         )
         .await
@@ -1996,5 +2039,301 @@ mod tests {
             assert_eq!(ask_first_refusal(r.update_job(&d, &j.id, patch).await), MSG);
         }
         assert!(r.get_job(&j.id).await.unwrap().ask_first);
+    }
+
+    fn field_refusal(res: CoreResult<Job>, want: &str) -> String {
+        match res {
+            Err(CoreError::Validation { field, message }) if field == want => message,
+            other => panic!("expected a {want} refusal, got {other:?}"),
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn new_kronbot_job_defaults_to_boxed() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = test_dirs(&tmp);
+        let bot = ask_bot(&r, &d, "Boxer", None).await;
+        for (name, runtime) in [
+            ("bot-default", None),
+            (
+                "bot-claude",
+                Some(spec(crate::runtime::RuntimeKind::Claude)),
+            ),
+        ] {
+            let mut new = ask_job(name);
+            new.kronbot_id = Some(bot.clone());
+            new.runtime = runtime;
+            assert_eq!(new.boxed, None);
+            let j = r.create_job(&d, new).await.unwrap();
+            assert!(j.boxed, "{name}");
+            assert!(j.ask_first, "{name}");
+            assert!(j.box_folders.is_empty(), "{name}");
+            assert_eq!(r.get_job(&j.id).await.unwrap(), j);
+        }
+        // Full access, ask first: the owner turns the box off.
+        let mut new = ask_job("bot-full");
+        new.kronbot_id = Some(bot.clone());
+        new.boxed = Some(false);
+        let full = r.create_job(&d, new).await.unwrap();
+        assert!(!full.boxed);
+        assert!(full.ask_first);
+        // Tool list: no ask first means no box.
+        let mut new = ask_job("bot-tools");
+        new.kronbot_id = Some(bot.clone());
+        new.ask_first = Some(false);
+        let tools = r.create_job(&d, new).await.unwrap();
+        assert!(!tools.boxed);
+        // Skip all checks: no ask first, so no box.
+        let mut new = ask_job("bot-skip");
+        new.kronbot_id = Some(bot);
+        new.dangerously_skip_permissions = true;
+        assert!(!r.create_job(&d, new).await.unwrap().boxed);
+    }
+
+    #[tokio::test]
+    async fn plain_job_defaults_to_not_boxed() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = test_dirs(&tmp);
+        let plain = r.create_job(&d, ask_job("plain")).await.unwrap();
+        assert!(!plain.boxed);
+        assert!(plain.box_folders.is_empty());
+        // A plain job that asks first is not boxed by default either.
+        let mut new = ask_job("plain-asker");
+        new.ask_first = Some(true);
+        assert!(!r.create_job(&d, new).await.unwrap().boxed);
+        // A bot job on another runtime is never boxed by default.
+        let codex_bot = ask_bot(&r, &d, "Codexer", Some("codex")).await;
+        let mut new = ask_job("codex-bot-job");
+        new.kronbot_id = Some(codex_bot);
+        assert!(!r.create_job(&d, new).await.unwrap().boxed);
+        // Attaching a bot later never switches an existing job.
+        let bot = ask_bot(&r, &d, "Later", None).await;
+        let attached = r
+            .update_job(
+                &d,
+                &plain.id,
+                JobPatch {
+                    kronbot_id: Some(Some(bot)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!attached.boxed);
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn boxed_requires_ask_first() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = test_dirs(&tmp);
+        const MSG: &str = "Boxed needs ask first.";
+        let mut new = ask_job("box-no-ask");
+        new.boxed = Some(true);
+        new.ask_first = Some(false);
+        assert_eq!(field_refusal(r.create_job(&d, new).await, "boxed"), MSG);
+        // A plain job does not ask first by default, so boxing it alone is refused.
+        let mut new = ask_job("plain-box");
+        new.boxed = Some(true);
+        assert_eq!(field_refusal(r.create_job(&d, new).await, "boxed"), MSG);
+        // Both on: accepted.
+        let mut new = ask_job("box-ask");
+        new.boxed = Some(true);
+        new.ask_first = Some(true);
+        let j = r.create_job(&d, new).await.unwrap();
+        assert!(j.boxed && j.ask_first);
+        // Turning ask first off on a boxed job is refused on the merged values.
+        assert_eq!(
+            field_refusal(
+                r.update_job(
+                    &d,
+                    &j.id,
+                    JobPatch {
+                        ask_first: Some(false),
+                        ..Default::default()
+                    },
+                )
+                .await,
+                "boxed"
+            ),
+            MSG
+        );
+        // Both off together (Tool list): accepted.
+        let off = r
+            .update_job(
+                &d,
+                &j.id,
+                JobPatch {
+                    ask_first: Some(false),
+                    boxed: Some(false),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!off.boxed && !off.ask_first);
+        // Boxing a job that doesn't ask first is refused.
+        assert_eq!(
+            field_refusal(
+                r.update_job(
+                    &d,
+                    &j.id,
+                    JobPatch {
+                        boxed: Some(true),
+                        ..Default::default()
+                    },
+                )
+                .await,
+                "boxed"
+            ),
+            MSG
+        );
+        assert!(!r.get_job(&j.id).await.unwrap().boxed);
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn boxed_on_codex_refused() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = test_dirs(&tmp);
+        const MSG: &str = "Boxed needs Claude Code.";
+        let mut new = ask_job("codex");
+        new.runtime = Some(spec(crate::runtime::RuntimeKind::Codex));
+        new.boxed = Some(true);
+        assert_eq!(field_refusal(r.create_job(&d, new).await, "boxed"), MSG);
+        // The bot's runtime counts when the job has none of its own.
+        let codex_bot = ask_bot(&r, &d, "Codex bot", Some("codex")).await;
+        let mut new = ask_job("codex-bot");
+        new.kronbot_id = Some(codex_bot.clone());
+        new.boxed = Some(true);
+        assert_eq!(field_refusal(r.create_job(&d, new).await, "boxed"), MSG);
+        // A boxed job on Claude can't move to Codex while staying boxed. Ask
+        // first refuses first (it needs Claude Code too); with ask first
+        // already off the box gives its own reason.
+        let mut new = ask_job("claude-boxed");
+        new.kronbot_id = Some(codex_bot);
+        new.runtime = Some(spec(crate::runtime::RuntimeKind::Claude));
+        let j = r.create_job(&d, new).await.unwrap();
+        assert!(j.boxed);
+        assert_eq!(
+            field_refusal(
+                r.update_job(
+                    &d,
+                    &j.id,
+                    JobPatch {
+                        runtime: Some(Some(spec(crate::runtime::RuntimeKind::Codex))),
+                        ask_first: Some(false),
+                        ..Default::default()
+                    },
+                )
+                .await,
+                "boxed"
+            ),
+            MSG
+        );
+        assert!(r.get_job(&j.id).await.unwrap().boxed);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn boxed_on_windows_refused() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = test_dirs(&tmp);
+        let bot = ask_bot(&r, &d, "Winbot", None).await;
+        let mut new = ask_job("win-default");
+        new.kronbot_id = Some(bot);
+        let j = r.create_job(&d, new).await.unwrap();
+        assert!(!j.boxed);
+        assert!(j.ask_first);
+        let mut new = ask_job("win-boxed");
+        new.ask_first = Some(true);
+        new.boxed = Some(true);
+        assert_eq!(
+            field_refusal(r.create_job(&d, new).await, "boxed"),
+            "Boxed needs Linux or macOS."
+        );
+    }
+
+    #[tokio::test]
+    async fn box_folders_round_trip() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = test_dirs(&tmp);
+        let work = tempfile::tempdir().unwrap();
+        let a = work.path().join("a");
+        let b = work.path().join("b");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let a = a.to_string_lossy().to_string();
+        let b = b.to_string_lossy().to_string();
+
+        let mut new = ask_job("folders");
+        new.box_folders = Some(vec![a.clone()]);
+        let j = r.create_job(&d, new).await.unwrap();
+        assert_eq!(j.box_folders, vec![a.clone()]);
+        assert_eq!(r.get_job(&j.id).await.unwrap().box_folders, vec![a.clone()]);
+
+        let two = r
+            .update_job(
+                &d,
+                &j.id,
+                JobPatch {
+                    box_folders: Some(vec![a.clone(), b.clone()]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(two.box_folders, vec![a.clone(), b.clone()]);
+        // Untouched by an unrelated change.
+        let kept = r
+            .update_job(
+                &d,
+                &j.id,
+                JobPatch {
+                    name: Some("folders-renamed".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(kept.box_folders, vec![a.clone(), b.clone()]);
+        // A refused folder leaves the list as it was.
+        field_refusal(
+            r.update_job(
+                &d,
+                &j.id,
+                JobPatch {
+                    box_folders: Some(vec!["rel/dir".into()]),
+                    ..Default::default()
+                },
+            )
+            .await,
+            "box_folders",
+        );
+        // The data folder is refused at create too.
+        let mut new = ask_job("folders-data");
+        new.box_folders = Some(vec![d.data.to_string_lossy().to_string()]);
+        field_refusal(r.create_job(&d, new).await, "box_folders");
+        // Cleared.
+        let cleared = r
+            .update_job(
+                &d,
+                &j.id,
+                JobPatch {
+                    box_folders: Some(vec![]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(cleared.box_folders.is_empty());
+        assert!(r.get_job(&j.id).await.unwrap().box_folders.is_empty());
     }
 }

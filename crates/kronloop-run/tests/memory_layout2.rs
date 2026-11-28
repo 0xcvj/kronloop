@@ -162,6 +162,8 @@ impl H {
                     kronbot_id: None,
                     runtime: None,
                     ask_first: None,
+                    boxed: None,
+                    box_folders: None,
                 },
             ))
             .unwrap();

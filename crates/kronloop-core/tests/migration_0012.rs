@@ -43,7 +43,7 @@ async fn migration_0012_preserves_existing_bots_and_sets_sleep_defaults() {
             .await
             .unwrap()
             .as_deref(),
-        Some("15")
+        Some("16")
     );
     let settings: (
         i64,

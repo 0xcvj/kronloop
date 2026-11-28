@@ -49,6 +49,8 @@ async fn install_failure_rolls_back_db_row() {
         kronbot_id: None,
         runtime: None,
         ask_first: None,
+        boxed: None,
+        box_folders: None,
     };
 
     let result = create_job_with_schedule(

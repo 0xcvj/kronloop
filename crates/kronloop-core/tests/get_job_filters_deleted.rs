@@ -36,6 +36,8 @@ async fn get_job_excludes_soft_deleted_rows() {
         kronbot_id: None,
         runtime: None,
         ask_first: None,
+        boxed: None,
+        box_folders: None,
     };
     let job = repo.create_job(&dirs, new).await.unwrap();
     let id = job.id.clone();

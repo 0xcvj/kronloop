@@ -877,6 +877,8 @@ impl Repo {
                         runtime: None,
                         // Maintenance runs never get the ask-first hook.
                         ask_first: Some(false),
+                        boxed: Some(false),
+                        box_folders: None,
                     },
                     installer,
                     runner_path,

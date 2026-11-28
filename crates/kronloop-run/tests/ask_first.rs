@@ -111,6 +111,8 @@ impl H {
                     kronbot_id: None,
                     runtime: None,
                     ask_first: Some(true),
+                    boxed: None,
+                    box_folders: None,
                 },
             )
             .await

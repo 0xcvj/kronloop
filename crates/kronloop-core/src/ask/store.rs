@@ -517,7 +517,7 @@ mod tests {
                 .await
                 .unwrap()
                 .as_deref(),
-            Some("15")
+            Some("16")
         );
         for (table, column) in [("jobs", "ask_first"), ("runs", "preallowed_ask_id")] {
             let n: i64 = sqlx::query_scalar(&format!(
