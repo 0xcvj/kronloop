@@ -84,7 +84,7 @@ The sandbox covers shell commands only; Read, Write, Edit, MultiEdit, NotebookEd
 
 ### 4.5 Fail closed
 
-- The runner checks the box before starting a boxed run: on Linux the same `bwrap` probe Claude Code uses (user + network namespaces); on macOS `sandbox-exec` present. If it fails, the run does not start: disposition `deferred_box_unavailable`, run log and health say why and how to fix ("Add bubblewrap's AppArmor profile, see code.claude.com/docs/en/sandboxing", the text Claude Code itself prints).
+- The runner checks the box before starting a boxed run: on Linux the same `bwrap` probe Claude Code uses (user + network namespaces); on macOS `sandbox-exec` present. If it fails, the run does not start: disposition `probe_failed` with detail `box_unavailable: <reason>` (no new disposition, so no table rebuild), run log and health say why and how to fix ("Add bubblewrap's AppArmor profile, see code.claude.com/docs/en/sandboxing", the text Claude Code itself prints).
 - Health shows "Box unavailable" (Error) when any boxed job exists and the probe fails.
 
 ---
