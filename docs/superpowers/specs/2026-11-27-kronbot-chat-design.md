@@ -18,7 +18,7 @@
 You open a Kronbot in the app and talk to it about its work, with the same identity and memory its scheduled jobs use. Example: the Threads Writer bot: "why did last night's post fail?", "tone the Friday post down". It is not a general chatbot (bots-design anti-goal: "Kronloop starts to feel like Hermes").
 
 **Goals**
-- Chat with any Kronbot on any of its runtimes: Claude Code, Codex CLI, Gemini CLI.
+- Chat with any Kronbot on its runtime: Claude Code on the subscription, or Claude Code on a local model through Ollama (changed 2026-11-28, `2026-11-28-kronbot-claude-ollama-design.md`).
 - Replies stream. Conversations persist and survive an app restart.
 - Every turn is a `runs` row (`trigger = 'chat'`), so History, tokens, the audit log and the status bar count chat like any run. No hidden quota use.
 - Memory works as in a run: the turn loads the bot's memory and may change it; every change is a revision with diff and revert (Jace, 2026-11-06: free edits with diff and one-click revert).
@@ -32,11 +32,11 @@ You open a Kronbot in the app and talk to it about its work, with the same ident
 
 **One process per turn**, no long-lived process (bots-design §7b, kept). Each runtime keeps the conversation in its own session store; Kronloop stores the session id.
 
-| | Claude Code | Codex CLI | Gemini CLI |
-|---|---|---|---|
-| First turn | `claude -p --session-id <uuid> --output-format stream-json --include-partial-messages …` | `codex exec --json …`, session id read from the first event | `gemini --output-format stream-json …` |
-| Next turns | `--resume <id>` | `codex exec resume <id> --json …` | `--resume <id>` |
-| Verified? | Flags in `--help`; **not tested with a model** | **Not verified**, lane checks `--help` | **Not verified**, lane checks `--help`; if Gemini has no resume, Kronloop replays a short transcript (last 10 messages, ≤ 4,000 characters) in the prompt and says so in the chat header |
+| | Claude Code (subscription or local Ollama model) |
+|---|---|
+| First turn | `claude -p --session-id <uuid> --output-format stream-json --include-partial-messages …` (a local model adds the Ollama env and `--model <m>`, as for jobs) |
+| Next turns | `--resume <id>` |
+| Verified? | Flags in `--help`; **not tested with a model** |
 
 Each runtime gets a small adapter in core: build the arguments, parse its event stream into Kronloop's own events (`delta`, `tool_use`, `tool_result`, `done { tokens, session_id }`, `error`). The UI only sees Kronloop events.
 
@@ -50,7 +50,7 @@ Each runtime gets a small adapter in core: build the arguments, parse its event 
 
 **Trust.** The owner's typed message is the owner's words, but the reply and any memory change are the bot's: revisions from a chat turn have author `bot`, source `chat`, and the turn's trust label from the same rules as a run (`clean` / `exposed` / `external` if web tools were used). Facts the owner states in chat do not get owner rank automatically; the owner can use the existing Owner page or "Trust" on a revision for that. *[Claude's call: one trust path, no chat back door to owner rank.]*
 
-**Permissions** (changed 2026-11-28 by the ask-first design, `2026-11-27-kronbot-ask-first-design.md` §9). Chat turns run with "Full access, ask first": Claude Code with `--permission-mode bypassPermissions`, `--setting-sources user` and Kronloop's `PreToolUse` hook. A matching action shows the ask card in the conversation and the turn waits until the owner answers (capped by the hook's own limit; the hook fails closed). Never `--dangerously-skip-permissions` in chat. The earlier "Run again with <tool> allowed" button is removed. Gemini and Codex are being removed from Kronloop (ask-first A8, A10), so the runtime columns above shrink to Claude Code (and Claude Code on a local Ollama model).
+**Permissions** (changed 2026-11-28 by the ask-first design, `2026-11-27-kronbot-ask-first-design.md` §9). Chat turns run with "Full access, ask first": Claude Code with `--permission-mode bypassPermissions`, `--setting-sources user` and Kronloop's `PreToolUse` hook. A matching action shows the ask card in the conversation and the turn waits until the owner answers (capped by the hook's own limit; the hook fails closed). Never `--dangerously-skip-permissions` in chat. The earlier "Run again with <tool> allowed" button is removed. Gemini and Codex are removed from Kronloop (ask-first A8, A10; Codex stays only behind the off-by-default `codex` build feature), so the runtime table above has Claude Code only (subscription or a local Ollama model).
 
 **Stop.** Kills the process group (same stop code as the runner, M0 Task 3). The turn is saved as `stopped by you`; memory changes made before the stop go through the normal commit with author `bot` (as an orphaned write would); the session stays resumable.
 
@@ -116,7 +116,7 @@ Deleting a chat deletes its turns and their text. The `runs` rows stay (usage hi
 - A **Chat** tab on the Kronbot page, first tab for layout 2 bots: conversation list on the left, thread on the right.
 - Streaming reply; tool calls collapsed into one line each ("Read projects/move.md").
 - Under each reply: time (device time), duration, tokens, and a "Memory changed" chip when the turn made revisions.
-- The header names the runtime and account ("Runs on your Claude subscription", or Codex/Gemini).
+- The header names the runtime ("Runs on your Claude subscription", or "Runs on <model> through Ollama").
 - A "waiting for <job>" line while the lock wait runs; then the failure line with a "Try again" button.
 - Inside a run (`in_run()`), every chat write command is refused, like the memory writes.
 
@@ -124,7 +124,7 @@ Deleting a chat deletes its turns and their text. The `runs` rows stay (usage hi
 
 ## 5. Tests (quick only: no model, fake CLIs, about 2 s each)
 
-Fake `claude`, `codex` and `gemini` scripts on `PATH` print recorded event streams (fixtures for each format, including a tool call, a permission error, a usage-limit error and a crash halfway). Named tests (the plan lists them per task):
+A fake `claude` script on `PATH` print recorded event streams (fixtures for each format, including a tool call, a permission error, a usage-limit error and a crash halfway). Named tests (the plan lists them per task):
 - Each adapter: arguments for the first and the next turn; events parsed into Kronloop events; session id captured; a malformed line is skipped and logged, not fatal.
 - A turn: run row with `trigger = 'chat'` and `chat_turn_id`; tokens and duration stored; memory edit → revision with source `chat`, author `bot`, the turn's trust label; the frozen goldens unchanged.
 - Lock: a running job → wait, then "busy"; a sleep due during a turn defers.
@@ -133,14 +133,14 @@ Fake `claude`, `codex` and `gemini` scripts on `PATH` print recorded event strea
 - Permission error → retry with the tool: only that turn has the extra tool.
 - Every row of §4: one success test and one failure test, in core, CLI, Tauri and UI (vitest pairs `<action>_calls_ipc_and_shows_backend_state` / `<action>_failure_shows_reason_and_restores`).
 
-**Jace's checks by hand (preview data only):** one real chat on Claude (a model call, so only Jace), then Codex and Gemini if signed in; stop a turn; close the app mid-turn and reopen.
+**Jace's checks by hand (preview data only):** one real chat on Claude (a model call, so only Jace), then one on a local Ollama model if one is installed; stop a turn; close the app mid-turn and reopen.
 
 ---
 
 ## 6. Phasing (about 3 sessions)
 
 1. **C1 Core + CLI on Claude:** migration 0013, the turn service, Claude adapter, lock, stop, restart clean-up, `kronloopctl chat`. Gate: the CLI chats end to end against the fake CLI.
-2. **C2 Codex and Gemini adapters:** verify their `--help` first; the transcript fallback for Gemini if needed.
+2. **C2 Local model:** the same Claude adapter with the Ollama env (no separate adapter; Codex and Gemini adapters dropped 2026-11-28).
 3. **C3 Desktop:** Tauri commands and events, the Chat tab, every button end to end.
 
 Then stop and evaluate with Jace before anything else (Telegram, files in chat).
@@ -157,4 +157,4 @@ Then stop and evaluate with Jace before anything else (Telegram, files in chat).
 
 ## 8. Calls made in this draft (Claude's)
 
-One process per turn; Kronloop event model over three adapters; chat turns take the bot lock like a writing run; no owner rank from chat; chats bound to one runtime; runs and revisions survive chat deletion; chat does not count against the upkeep budget; Gemini transcript fallback only if `--resume` is missing.
+One process per turn; Kronloop event model over the Claude adapter; chat turns take the bot lock like a writing run; no owner rank from chat; chats bound to one runtime; runs and revisions survive chat deletion; chat does not count against the upkeep budget.
