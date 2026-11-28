@@ -89,7 +89,10 @@ fn job_add_runtime_codex_refused() {
     let out = add_with(&td, &["--runtime", "codex"]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(64), "{err}");
-    assert!(err.contains("Codex is not available in this build"), "{err}");
+    assert!(
+        err.contains("Codex is not available in this build"),
+        "{err}"
+    );
     assert!(no_jobs(&td));
 }
 

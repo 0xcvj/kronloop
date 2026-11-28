@@ -198,7 +198,10 @@ pub fn job_runtime_label(
     let spec = kronloop_core::kronbot::invocation::effective_runtime_of(job.runtime.as_ref(), bot);
     let bot_model = bot
         .filter(|b| {
-            let bot_spec = b.default_runtime.clone().unwrap_or_else(RuntimeSpec::claude);
+            let bot_spec = b
+                .default_runtime
+                .clone()
+                .unwrap_or_else(RuntimeSpec::claude);
             same_runtime(&bot_spec, &spec)
         })
         .and_then(|b| b.default_model.as_deref());

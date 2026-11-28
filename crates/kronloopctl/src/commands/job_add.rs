@@ -25,7 +25,9 @@ pub async fn run(rt: &Runtime, args: JobAdd, json: bool) -> anyhow::Result<()> {
         // choice first: a refused job must not be created at all.
         let kind = runtime
             .as_ref()
-            .map_or(kronloop_core::runtime::RuntimeKind::Claude, |spec| spec.kind);
+            .map_or(kronloop_core::runtime::RuntimeKind::Claude, |spec| {
+                spec.kind
+            });
         kronloop_core::schema::check_boxed(p.boxed, p.ask_first, kind)?;
         kronloop_core::schema::check_ask_first(p.ask_first, p.dangerously_skip_permissions, kind)?;
     }

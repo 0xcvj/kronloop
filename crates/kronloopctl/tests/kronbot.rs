@@ -697,7 +697,10 @@ fn job_get_text_shows_ollama_model() {
     .unwrap();
     drop(db);
     let show = text(&["kronbot", "show", "writer"]);
-    assert!(show.contains("Runtime: Gemini is no longer supported"), "{show}");
+    assert!(
+        show.contains("Runtime: Gemini is no longer supported"),
+        "{show}"
+    );
     let plain = text(&["job", "get", "plain"]);
     assert!(
         plain.contains("Runtime:     Gemini is no longer supported"),
