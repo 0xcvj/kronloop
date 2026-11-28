@@ -8,6 +8,9 @@ use tokio::io::{AsyncWriteExt, BufWriter};
 pub enum Stream {
     Stdout,
     Stderr,
+    /// A line Kronloop itself writes (ask first, warnings, bookkeeping),
+    /// not the CLI's output: tagged `KRL`, so it doesn't read as an error.
+    Kronloop,
 }
 
 /// Secret values shorter than this are not masked: they would hide ordinary
@@ -59,6 +62,7 @@ impl TimestampingWriter {
         let tag = match stream {
             Stream::Stdout => "OUT",
             Stream::Stderr => "ERR",
+            Stream::Kronloop => "KRL",
         };
         let prefix = format!("[{ts}] {tag} ");
         self.inner.write_all(prefix.as_bytes()).await?;
@@ -160,6 +164,25 @@ mod tests {
         assert!(!s.contains("ghp_secret_token_value"), "{s}");
         assert!(s.contains("OUT token=*** and again ***\n"), "{s}");
         assert!(s.contains("ERR short stays\n"), "{s}");
+    }
+
+    /// Kronloop's own lines are `KRL`; the CLI's stderr stays `ERR`.
+    #[tokio::test]
+    async fn kronloop_lines_are_krl_and_stderr_is_err() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("run.log");
+        let mut w = TimestampingWriter::open(&path).await.unwrap();
+        w.write_line(b"ask first: denied by app", Stream::Kronloop)
+            .await
+            .unwrap();
+        w.write_line(b"not signed in", Stream::Stderr)
+            .await
+            .unwrap();
+        drop(w);
+        let s = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = s.lines().collect();
+        assert!(lines[0].ends_with("] KRL ask first: denied by app"), "{s}");
+        assert!(lines[1].ends_with("] ERR not signed in"), "{s}");
     }
 
     #[cfg(unix)]

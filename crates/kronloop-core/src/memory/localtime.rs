@@ -172,7 +172,7 @@ pub fn rfc3339_local_ms(ms: i64) -> Option<String> {
 
 /// The stamp of a log line for people to read: local wall time with
 /// milliseconds and the local offset (`2026-11-27 09:41:03.123 +01:00`).
-/// Nothing parses it back; readers of a log split on `"] OUT "` / `"] ERR "`.
+/// Nothing parses it back; readers of a log split on `"] OUT "` / `"] ERR "` / `"] KRL "`.
 pub fn log_stamp(ms: i64) -> Option<String> {
     in_zone!(log_stamp_in(ms))
 }

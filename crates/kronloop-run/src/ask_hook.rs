@@ -395,7 +395,7 @@ pub async fn write_log(path: &Path, masks: &[String], line: &str) {
     match TimestampingWriter::open(path).await {
         Ok(writer) => {
             let mut writer = writer.with_masks(masks.iter().cloned());
-            if let Err(error) = writer.write_line(line.as_bytes(), Stream::Stderr).await {
+            if let Err(error) = writer.write_line(line.as_bytes(), Stream::Kronloop).await {
                 tracing::warn!("ask first: log write failed: {error}");
             }
         }

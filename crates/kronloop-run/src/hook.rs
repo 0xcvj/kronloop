@@ -115,6 +115,6 @@ pub async fn run(
 
 async fn append(log_path: &Path, msg: &str) {
     if let Ok(mut writer) = TimestampingWriter::open(log_path).await {
-        let _ = writer.write_line(msg.as_bytes(), Stream::Stderr).await;
+        let _ = writer.write_line(msg.as_bytes(), Stream::Kronloop).await;
     }
 }
