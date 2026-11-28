@@ -25,14 +25,15 @@ fn check_box_folders_in(folders: &[String], dirs: &Dirs) -> CoreResult<()> {
 fn check_boxed_cwd_in(
     boxed: bool,
     cwd: Option<&str>,
-    kronbot_job: bool,
+    kronbot_id: Option<&str>,
     dirs: &Dirs,
 ) -> CoreResult<()> {
     if !boxed {
         return Ok(());
     }
     let home = crate::paths::home_dir()?;
-    crate::schema::check_boxed_cwd(cwd, kronbot_job, &dirs.data, &home)
+    let bot_dir = kronbot_id.map(|id| dirs.kronbot_dir(id));
+    crate::schema::check_boxed_cwd(cwd, bot_dir.as_deref(), &dirs.data, &home)
 }
 
 #[derive(Debug, Clone)]
@@ -145,7 +146,7 @@ impl Repo {
                 && ask_first,
         );
         crate::schema::check_boxed(boxed, ask_first, runtime_kind)?;
-        check_boxed_cwd_in(boxed, new.cwd.as_deref(), new.kronbot_id.is_some(), dirs)?;
+        check_boxed_cwd_in(boxed, new.cwd.as_deref(), new.kronbot_id.as_deref(), dirs)?;
         let box_folders = new.box_folders.clone().unwrap_or_default();
         check_box_folders_in(&box_folders, dirs)?;
         let id = uuid::Uuid::now_v7().to_string();
@@ -305,7 +306,7 @@ impl Repo {
             }
             crate::schema::check_boxed(boxed, ask_first, runtime_kind)?;
         }
-        check_boxed_cwd_in(boxed, cwd.as_deref(), kronbot_id.is_some(), dirs)?;
+        check_boxed_cwd_in(boxed, cwd.as_deref(), kronbot_id.as_deref(), dirs)?;
         let box_folders = match patch.box_folders {
             Some(folders) => {
                 check_box_folders_in(&folders, dirs)?;
@@ -2221,6 +2222,88 @@ mod tests {
             )
             .await;
         field_refusal(reboxed, "cwd");
+    }
+
+    /// A boxed job of `bot` working in `cwd`.
+    #[cfg(not(windows))]
+    fn bot_job_in(name: &str, bot: &str, cwd: &std::path::Path) -> NewJob {
+        let mut new = ask_job(name);
+        new.kronbot_id = Some(bot.into());
+        new.cwd = Some(cwd.to_string_lossy().into_owned());
+        new
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn boxed_job_cwd_in_own_bot_folder_ok() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = test_dirs(&tmp);
+        let bot = ask_bot(&r, &d, "Owner", None).await;
+        let work = d.kronbot_dir(&bot).join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let j = r
+            .create_job(&d, bot_job_in("own-work", &bot, &work))
+            .await
+            .unwrap();
+        assert!(j.boxed);
+        // The bot's folder itself too.
+        let own = d.kronbot_dir(&bot);
+        assert!(
+            r.create_job(&d, bot_job_in("own", &bot, &own))
+                .await
+                .unwrap()
+                .boxed
+        );
+        // The rest of the data folder stays refused.
+        std::fs::create_dir_all(&d.logs).unwrap();
+        let msg = field_refusal(
+            r.create_job(&d, bot_job_in("data", &bot, &d.logs)).await,
+            "cwd",
+        );
+        assert!(msg.contains("data folder"), "{msg}");
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn boxed_job_cwd_in_other_bot_folder_refused() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = test_dirs(&tmp);
+        let mine = ask_bot(&r, &d, "Mine", None).await;
+        let other = ask_bot(&r, &d, "Other", None).await;
+        let work = d.kronbot_dir(&other).join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let msg = field_refusal(
+            r.create_job(&d, bot_job_in("theirs", &mine, &work)).await,
+            "cwd",
+        );
+        assert!(msg.contains("data folder"), "{msg}");
+        // A plain boxed job never gets a bot folder.
+        let mut new = bot_job_in("plain", &other, &work);
+        new.kronbot_id = None;
+        new.boxed = Some(true);
+        new.ask_first = Some(true);
+        field_refusal(r.create_job(&d, new).await, "cwd");
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn boxed_job_cwd_in_snapshots_refused() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = test_dirs(&tmp);
+        let bot = ask_bot(&r, &d, "Snapper", None).await;
+        let snaps = d.kronbot_snapshots_dir(&bot);
+        let inside = snaps.join("s1");
+        std::fs::create_dir_all(&inside).unwrap();
+        for cwd in [&snaps, &inside] {
+            let msg = field_refusal(
+                r.create_job(&d, bot_job_in("snaps", &bot, cwd)).await,
+                "cwd",
+            );
+            assert!(msg.contains("data folder"), "{msg}");
+        }
     }
 
     #[tokio::test]

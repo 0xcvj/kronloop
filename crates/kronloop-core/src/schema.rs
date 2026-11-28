@@ -132,21 +132,39 @@ fn both_forms(p: &std::path::Path) -> [std::path::PathBuf; 2] {
 }
 
 /// A boxed job's working folder follows the `box_folders` rules (field
-/// `cwd`). A Kronbot job may leave it unset: its bot's folder is used.
+/// `cwd`), except that a folder inside the job's own bot folder (`bot_dir`,
+/// compared by real paths) is allowed, unless it is under that folder's
+/// `memory-snapshots/`. A Kronbot job may leave it unset: its bot's folder
+/// is used. `bot_dir` is `None` for a plain job.
 pub fn check_boxed_cwd(
     cwd: Option<&str>,
-    kronbot_job: bool,
+    bot_dir: Option<&std::path::Path>,
     data_dir: &std::path::Path,
     home: &std::path::Path,
 ) -> CoreResult<()> {
-    match cwd {
-        None if kronbot_job => Ok(()),
-        None => Err(err("cwd", "A boxed job needs a working folder.")),
-        Some(cwd) => check_box_folders(&[cwd.to_string()], data_dir, home).map_err(|e| match e {
-            CoreError::Validation { message, .. } => err("cwd", message),
-            other => other,
-        }),
+    let Some(cwd) = cwd else {
+        return match bot_dir {
+            Some(_) => Ok(()),
+            None => Err(err("cwd", "A boxed job needs a working folder.")),
+        };
+    };
+    let path = std::path::Path::new(cwd);
+    if let (true, Some(bot), Ok(real)) = (
+        path.is_absolute(),
+        bot_dir.and_then(|b| std::fs::canonicalize(b).ok()),
+        std::fs::canonicalize(path),
+    ) {
+        if real.is_dir()
+            && real.starts_with(&bot)
+            && !real.starts_with(bot.join("memory-snapshots"))
+        {
+            return Ok(());
+        }
     }
+    check_box_folders(&[cwd.to_string()], data_dir, home).map_err(|e| match e {
+        CoreError::Validation { message, .. } => err("cwd", message),
+        other => other,
+    })
 }
 
 /// The folders a boxed job may change besides its working folder: each one

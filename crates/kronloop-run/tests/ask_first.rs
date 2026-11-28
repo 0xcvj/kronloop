@@ -1256,3 +1256,59 @@ async fn boxed_run_refused_when_cwd_not_allowed() {
     );
     assert!(!log.contains("bubblewrap"), "{log}");
 }
+
+#[tokio::test]
+async fn boxed_run_refused_when_box_folder_not_allowed() {
+    let h = h().await;
+    let b = box_dirs();
+    let job = h.boxed_job("folders", &b.work).await;
+    let site = b.home.parent().unwrap().join("site");
+    std::fs::create_dir_all(&site).unwrap();
+    let job = h
+        .repo
+        .update_job(
+            &h.dirs,
+            &job.id,
+            kronloop_core::job::JobPatch {
+                box_folders: Some(vec![site.to_string_lossy().into_owned()]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    // After the save, the folder is swapped for a symlink to home.
+    std::fs::remove_dir(&site).unwrap();
+    std::os::unix::fs::symlink(&b.home, &site).unwrap();
+    let marker = h.root().join("claude-started");
+    let path = h.claude_path(&format!("touch '{}'\n", marker.display()));
+    let home = b.home.to_string_lossy().into_owned();
+    let out = h.run_job(
+        &job,
+        &[],
+        &path,
+        &[("HOME", home.as_str()), ("KRONLOOP_BOX_PROBE", "ok")],
+    );
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(!marker.exists(), "the CLI must never start");
+    let run = h.last_run(&job).await;
+    assert_eq!(
+        run.disposition,
+        kronloop_core::run::Disposition::ProbeFailed
+    );
+    let why = format!(
+        "{}: your home folder can't be a bot's folder",
+        site.display()
+    );
+    assert_eq!(
+        run.disposition_detail.as_deref(),
+        Some(format!("box_unavailable: folder not allowed: {why}").as_str())
+    );
+    let log = std::fs::read_to_string(&run.log_path).unwrap();
+    assert!(
+        log.contains(&format!(
+            "Box unavailable: a folder it may change is not allowed ({why})."
+        )),
+        "{log}"
+    );
+    assert!(!log.contains("bubblewrap"), "{log}");
+}

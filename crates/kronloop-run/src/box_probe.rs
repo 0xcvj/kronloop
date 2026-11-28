@@ -19,36 +19,52 @@ pub fn refused_detail(reason: &str) -> String {
     format!("box_unavailable: {reason}")
 }
 
+/// The text of a refusal from the save-time rules, without its final `.`.
+fn reason_of(error: kronloop_core::CoreError) -> String {
+    let message = match error {
+        kronloop_core::CoreError::Validation { message, .. } => message,
+        other => other.to_string(),
+    };
+    message.trim().trim_end_matches('.').to_string()
+}
+
 /// `None` when a boxed run may start. Checked in order: the working folder
-/// (the same rules as at save; a folder deleted since, or a job saved
-/// before the rule, fails here), the box itself, then the probe.
+/// and the folders it may change (the same rules as at save; a folder
+/// deleted or swapped for a symlink since, or a job saved before the rule,
+/// fails here), the box itself, then the probe.
 pub fn boxed_run_refusal(dirs: &Dirs, job: &Job) -> Option<Refusal> {
     let plain = |reason: &str| Refusal {
         detail: refused_detail(reason),
         text: format!("Box unavailable: {reason}."),
     };
-    match (job.cwd.as_deref(), job.kronbot_id.is_some()) {
-        (None, false) => return Some(plain("the job has no working folder")),
-        (Some(cwd), kronbot_job) => {
-            let home = match kronloop_core::paths::home_dir() {
-                Ok(home) => home,
-                Err(error) => return Some(plain(&error.to_string())),
-            };
-            let checked =
-                kronloop_core::schema::check_boxed_cwd(Some(cwd), kronbot_job, &dirs.data, &home);
-            if let Err(error) = checked {
-                let message = match error {
-                    kronloop_core::CoreError::Validation { message, .. } => message,
-                    other => other.to_string(),
-                };
-                let reason = message.trim().trim_end_matches('.');
-                return Some(Refusal {
-                    detail: refused_detail(&format!("working folder not allowed: {reason}")),
-                    text: format!("Box unavailable: the working folder is not allowed ({reason})."),
-                });
-            }
-        }
-        (None, true) => {}
+    if job.cwd.is_none() && job.kronbot_id.is_none() {
+        return Some(plain("the job has no working folder"));
+    }
+    let home = match kronloop_core::paths::home_dir() {
+        Ok(home) => home,
+        Err(error) => return Some(plain(&error.to_string())),
+    };
+    let bot_dir = job.kronbot_id.as_deref().map(|id| dirs.kronbot_dir(id));
+    if let Err(error) = kronloop_core::schema::check_boxed_cwd(
+        job.cwd.as_deref(),
+        bot_dir.as_deref(),
+        &dirs.data,
+        &home,
+    ) {
+        let reason = reason_of(error);
+        return Some(Refusal {
+            detail: refused_detail(&format!("working folder not allowed: {reason}")),
+            text: format!("Box unavailable: the working folder is not allowed ({reason})."),
+        });
+    }
+    if let Err(error) =
+        kronloop_core::schema::check_box_folders(&job.box_folders, &dirs.data, &home)
+    {
+        let reason = reason_of(error);
+        return Some(Refusal {
+            detail: refused_detail(&format!("folder not allowed: {reason}")),
+            text: format!("Box unavailable: a folder it may change is not allowed ({reason})."),
+        });
     }
     if let Err(error) = crate::ask_hook::job_box(dirs, job) {
         return Some(plain(&format!("{error:#}")));
