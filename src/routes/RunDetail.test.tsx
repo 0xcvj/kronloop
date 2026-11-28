@@ -79,3 +79,10 @@ it("run_detail_without_refusals_is_unchanged", async () => {
   expect(await screen.findByText("Succeeded")).toBeInTheDocument();
   expect(screen.queryByRole("note", { name: "Refused actions" })).not.toBeInTheDocument();
 });
+
+it("run_detail_log_shows_kronloop_lines_in_the_plain_style", async () => {
+  const krl = "[2026-11-28 14:57:03.120 +01:00] KRL ask first: denied by app";
+  renderRun([], { tail_log: () => `${krl}\n[2026-11-28 14:57:04.000 +01:00] ERR not signed in` });
+  const line = await screen.findByText(krl);
+  expect(line.className).toBe("");
+});
