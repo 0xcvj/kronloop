@@ -467,7 +467,12 @@ fn unsupported_runtime(bot: &Kronbot) -> Option<(String, String)> {
         .unwrap_or_else(kronloop_core::runtime::RuntimeSpec::claude);
     kronloop_core::runtime::runtime_support(&spec)
         .err()
-        .map(|u| (format!("runtime_unsupported: {}", u.detail), u.message.into()))
+        .map(|u| {
+            (
+                format!("runtime_unsupported: {}", u.detail),
+                u.message.into(),
+            )
+        })
 }
 
 /// Ends a claimed sleep without a run: the row `Deferred`, plus a deferred
@@ -1305,7 +1310,10 @@ pub async fn run_priming_check(repo: &Repo, dirs: &Dirs, bot_id: &str) -> anyhow
         return Ok(0);
     }
     if let Some((detail, message)) = unsupported_runtime(&bot) {
-        tracing::warn!("priming check: {}: {message} ({detail}); nothing ran", bot.name);
+        tracing::warn!(
+            "priming check: {}: {message} ({detail}); nothing ran",
+            bot.name
+        );
         return Ok(0);
     }
     let Some(_upkeep) = UpkeepLock::acquire_within(dirs, upkeep_wait()).await? else {
@@ -1419,7 +1427,10 @@ pub async fn run_manual_test(repo: &Repo, dirs: &Dirs, bot_id: &str) -> anyhow::
         return Ok(0);
     }
     if let Some((detail, message)) = unsupported_runtime(&bot) {
-        tracing::warn!("memory test: {}: {message} ({detail}); nothing ran", bot.name);
+        tracing::warn!(
+            "memory test: {}: {message} ({detail}); nothing ran",
+            bot.name
+        );
         return Ok(1);
     }
     let Some(_upkeep) = UpkeepLock::acquire_within(dirs, upkeep_wait()).await? else {

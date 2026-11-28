@@ -98,10 +98,7 @@ pub fn ask_first_args(
 /// already hold `--settings <json object>` (ask first, Boxed), its `"env"`
 /// object gets the keys added or overwritten; otherwise `--settings
 /// {"env": …}` is appended. Exactly one `--settings` afterwards.
-pub fn merge_settings_env(
-    args: &mut Vec<String>,
-    env: serde_json::Map<String, serde_json::Value>,
-) {
+pub fn merge_settings_env(args: &mut Vec<String>, env: serde_json::Map<String, serde_json::Value>) {
     // The flag is followed by a JSON object; a prompt that happens to read
     // `--settings` is followed by something else and is skipped.
     let found = args.windows(2).position(|w| {
@@ -856,32 +853,22 @@ mod tests {
             }
         }
         let line = "Your memory folder (read only): /data/kronbots/b/memory";
-        let mut b = bot();
+        let b = bot();
         let claude = build_upkeep_invocation_with(input(&b, cwd, mem));
         assert_eq!(claude.cwd.as_deref(), Some("/data/kronbots/b/upkeep/x"));
         assert!(claude
             .args
             .contains(&"Read(//data/kronbots/b/memory/**)".to_string()));
         assert!(claude.args.last().unwrap().contains(line));
-        b.default_runtime = Some(runtime(RuntimeKind::Codex));
-        let codex = build_upkeep_invocation_with(input(&b, cwd, mem));
-        assert_eq!(codex.cwd.as_deref(), Some("/data/kronbots/b/upkeep/x"));
-        assert!(codex.args.windows(2).any(|w| w == ["-s", "read-only"]));
-        assert!(codex.stdin.as_deref().unwrap().contains(line));
-        b.default_runtime = Some(runtime(RuntimeKind::Retired(
-            crate::runtime::RetiredRuntime::Gemini,
-        )));
-        let gemini = build_upkeep_invocation_with(input(&b, cwd, mem));
-        assert_eq!(gemini.cwd.as_deref(), Some("/data/kronbots/b/upkeep/x"));
-        assert!(gemini
-            .args
-            .windows(2)
-            .any(|w| w == ["--approval-mode", "plan"]));
-        assert!(gemini
-            .args
-            .windows(2)
-            .any(|w| w == ["--include-directories", "/data/kronbots/b/memory"]));
-        assert!(gemini.stdin.as_deref().unwrap().contains(line));
+        #[cfg(feature = "codex")]
+        {
+            let mut b = b;
+            b.default_runtime = Some(runtime(RuntimeKind::Codex));
+            let codex = build_upkeep_invocation_with(input(&b, cwd, mem));
+            assert_eq!(codex.cwd.as_deref(), Some("/data/kronbots/b/upkeep/x"));
+            assert!(codex.args.windows(2).any(|w| w == ["-s", "read-only"]));
+            assert!(codex.stdin.as_deref().unwrap().contains(line));
+        }
     }
 
     #[test]
@@ -1018,7 +1005,10 @@ mod tests {
         j.dangerously_skip_permissions = false;
         j
     }
-    use crate::runtime::{LocalProvider, RuntimeKind};
+    #[cfg(feature = "codex")]
+    use crate::runtime::LocalProvider;
+    use crate::runtime::RuntimeKind;
+    #[cfg(feature = "codex")]
     #[test]
     fn codex_plain_golden() {
         let mut j = runtime_job(RuntimeKind::Codex);
@@ -1040,6 +1030,7 @@ mod tests {
             ]
         );
     }
+    #[cfg(feature = "codex")]
     #[test]
     fn codex_local_ollama_golden() {
         let mut j = runtime_job(RuntimeKind::Codex);
@@ -1067,6 +1058,7 @@ mod tests {
             .windows(2)
             .any(|a| a == ["--local-provider", "lmstudio"]));
     }
+    #[cfg(feature = "codex")]
     #[test]
     fn codex_profile_golden() {
         let mut j = runtime_job(RuntimeKind::Codex);
@@ -1085,6 +1077,7 @@ mod tests {
             ]
         );
     }
+    #[cfg(feature = "codex")]
     #[test]
     fn codex_skip_permissions_uses_bypass_flag() {
         let mut j = runtime_job(RuntimeKind::Codex);
@@ -1100,6 +1093,7 @@ mod tests {
             ]
         );
     }
+    #[cfg(feature = "codex")]
     #[test]
     fn codex_normal_permissions() {
         assert_eq!(
@@ -1114,49 +1108,7 @@ mod tests {
             ]
         );
     }
-    #[test]
-    fn gemini_plain_golden() {
-        let mut j = runtime_job(RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini));
-        j.model = Some("gemini-2.5-pro".into());
-        let i = build_invocation(&j, "<prompt>".into(), None, None);
-        assert_eq!(i.program, "gemini");
-        assert_eq!(
-            i.runtime,
-            RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini)
-        );
-        assert_eq!(
-            i.args,
-            [
-                "-m",
-                "gemini-2.5-pro",
-                "--approval-mode",
-                "auto_edit",
-                "--prompt=<prompt>"
-            ]
-        );
-    }
-    #[test]
-    fn gemini_skip_permissions_uses_yolo() {
-        let mut j = runtime_job(RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini));
-        j.dangerously_skip_permissions = true;
-        assert_eq!(
-            build_invocation(&j, "task".into(), None, None).args,
-            ["--yolo", "--prompt=task"]
-        );
-    }
-    #[test]
-    fn gemini_normal_permissions() {
-        assert_eq!(
-            build_invocation(
-                &runtime_job(RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini)),
-                "task".into(),
-                None,
-                None
-            )
-            .args,
-            ["--approval-mode", "auto_edit", "--prompt=task"]
-        );
-    }
+    #[cfg(feature = "codex")]
     #[test]
     fn codex_kronbot_composes_prompt_and_add_dir() {
         let mut b = bot();
@@ -1187,41 +1139,18 @@ mod tests {
         assert_eq!(i.secret_keys, ["A", "B", "C"]);
         assert_eq!(i.cwd, Some("/job".into()));
     }
-    #[test]
-    fn gemini_kronbot_uses_include_directories() {
-        let mut b = bot();
-        b.default_tools = None;
-        let i = build_invocation(
-            &runtime_job(RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini)),
-            "task".into(),
-            Some(&b),
-            Some(Path::new("/memory")),
-        );
-        assert_eq!(
-            i.args,
-            vec![
-                "--approval-mode".to_owned(),
-                "auto_edit".into(),
-                "--include-directories".into(),
-                "/memory".into(),
-                format!(
-                    "--prompt=# You are Writer, Write\nBe brief\n\n{}\n\n---\n\n# Task\ntask",
-                    memory_contract(Path::new("/memory"), 4000)
-                )
-            ]
-        );
-    }
+    #[cfg(feature = "codex")]
     #[test]
     fn bot_model_not_leaked_across_runtimes() {
         let mut b = bot();
         b.default_model = Some("opus".into());
-        for kind in [
-            RuntimeKind::Codex,
-            RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini),
-        ] {
-            let i = build_invocation(&runtime_job(kind), "task".into(), Some(&b), None);
-            assert!(!i.args.iter().any(|a| a == "opus" || a == "-m"));
-        }
+        let i = build_invocation(
+            &runtime_job(RuntimeKind::Codex),
+            "task".into(),
+            Some(&b),
+            None,
+        );
+        assert!(!i.args.iter().any(|a| a == "opus" || a == "-m"));
         b.default_runtime = Some(runtime(RuntimeKind::Codex));
         b.default_model = Some("gpt-6.1-sol".into());
         let mut j = runtime_job(RuntimeKind::Claude);
@@ -1250,21 +1179,18 @@ mod tests {
         j.runtime = Some(runtime(RuntimeKind::Claude));
         assert_eq!(effective_runtime(&j, Some(&b)).kind, RuntimeKind::Claude);
     }
+    #[cfg(feature = "codex")]
     #[test]
     fn ignored_tools_flag_set_for_codex() {
-        for kind in [
-            RuntimeKind::Codex,
-            RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini),
-        ] {
-            let mut j = runtime_job(kind);
-            j.allowed_tools = Some(vec!["Read".into(), "Bash".into()]);
-            assert!(build_invocation(&j, "".into(), None, None).ignored_tools);
-            j.allowed_tools = None;
-            assert!(!build_invocation(&j, "".into(), None, None).ignored_tools);
-            assert!(build_invocation(&j, "".into(), Some(&bot()), None).ignored_tools);
-        }
+        let mut j = runtime_job(RuntimeKind::Codex);
+        j.allowed_tools = Some(vec!["Read".into(), "Bash".into()]);
+        assert!(build_invocation(&j, "".into(), None, None).ignored_tools);
+        j.allowed_tools = None;
+        assert!(!build_invocation(&j, "".into(), None, None).ignored_tools);
+        assert!(build_invocation(&j, "".into(), Some(&bot()), None).ignored_tools);
         assert!(!build_invocation(&job(), "".into(), None, None).ignored_tools);
     }
+    #[cfg(feature = "codex")]
     #[test]
     fn prompt_starting_with_dash_stays_a_prompt() {
         let i = build_invocation(
@@ -1274,13 +1200,6 @@ mod tests {
             None,
         );
         assert_eq!(&i.args[i.args.len() - 2..], ["--", "- item one"]);
-        let i = build_invocation(
-            &runtime_job(RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini)),
-            "- item one".into(),
-            None,
-            None,
-        );
-        assert_eq!(i.args.last().unwrap(), "--prompt=- item one");
     }
     #[test]
     fn compose_prompt_optional_sections() {
@@ -1291,10 +1210,7 @@ mod tests {
             "# You are Writer\nBe brief\n\n---\n\n# Task\ntask"
         );
         b.memory_enabled = false;
-        for kind in [
-            RuntimeKind::Codex,
-            RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini),
-        ] {
+        for kind in [RuntimeKind::Claude, RuntimeKind::Codex] {
             let i = build_invocation(
                 &runtime_job(kind),
                 "task".into(),
@@ -1305,6 +1221,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "codex")]
     #[test]
     fn tool_allowlist_on_other_runtime_fails_closed_to_read_only() {
         let mut j = runtime_job(RuntimeKind::Codex);
@@ -1313,14 +1230,6 @@ mod tests {
         let a = build_invocation(&j, "t".into(), None, None).args;
         assert!(a.windows(2).any(|w| w == ["-s", "read-only"]), "{a:?}");
         assert!(!a.iter().any(|x| x == "workspace-write"));
-        let mut g = runtime_job(RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini));
-        g.allowed_tools = Some(vec!["Read".into()]);
-        g.dangerously_skip_permissions = false;
-        let a = build_invocation(&g, "t".into(), None, None).args;
-        assert!(
-            a.windows(2).any(|w| w == ["--approval-mode", "plan"]),
-            "{a:?}"
-        );
         // Explicit skip-permissions still wins.
         j.dangerously_skip_permissions = true;
         let a = build_invocation(&j, "t".into(), None, None).args;
@@ -1429,6 +1338,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "codex")]
     #[test]
     fn layout2_codex_prompt_on_stdin_not_in_args() {
         let b = bot();
@@ -1465,37 +1375,13 @@ mod tests {
     }
 
     #[test]
-    fn layout2_gemini_stdin_and_prompt_flag() {
-        let mut b = bot();
-        b.default_tools = None;
-        let j = runtime_job(RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini));
-        let i = l2(&j, &b, "MEMORY BLOCK", false, true);
-        assert_eq!(i.program, "gemini");
-        assert_eq!(
-            i.args,
-            [
-                "--approval-mode",
-                "auto_edit",
-                "--include-directories",
-                MEM,
-                "--prompt=Do the round"
-            ]
-        );
-        let stdin = i.stdin.unwrap();
-        assert_eq!(stdin, compose_identity(&b, Some("MEMORY BLOCK")));
-        assert!(stdin.starts_with("# You are Writer, Write\nBe brief"));
-        assert!(!stdin.contains("Do the round"));
-        assert!(!forced_read_only(&j, &b));
-    }
-
-    #[test]
     fn no_memory_text_in_argv_layout2() {
         let mut b = bot();
         let text = "OWNER PROFILE SENTINEL\nfact SENTINEL-2";
         for kind in [
             RuntimeKind::Claude,
+            #[cfg(feature = "codex")]
             RuntimeKind::Codex,
-            RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini),
         ] {
             let mut j = l2_job();
             j.runtime = Some(runtime(kind));
@@ -1533,14 +1419,17 @@ mod tests {
                 .any(|a| a == "--dangerously-skip-permissions"));
         }
         // On Codex the text only reaches stdin.
-        let mut c = runtime_job(RuntimeKind::Codex);
-        c.allowed_tools = None;
-        let mut cb = bot();
-        cb.default_tools = None;
-        assert_eq!(
-            l2(&c, &cb, "", false, true).args,
-            l2(&c, &cb, hostile, false, true).args
-        );
+        #[cfg(feature = "codex")]
+        {
+            let mut c = runtime_job(RuntimeKind::Codex);
+            c.allowed_tools = None;
+            let mut cb = bot();
+            cb.default_tools = None;
+            assert_eq!(
+                l2(&c, &cb, "", false, true).args,
+                l2(&c, &cb, hostile, false, true).args
+            );
+        }
     }
 
     #[test]
@@ -1733,11 +1622,14 @@ mod tests {
         assert!(!i.ask_first);
         assert!(!i.args.iter().any(|a| a == "bypassPermissions"));
         // Another runtime never gets the Claude hook.
-        let mut j = runtime_job(RuntimeKind::Codex);
-        j.ask_first = true;
-        let i = build_invocation_with_hook(&j, "t".into(), None, None, Some(&hook()));
-        assert!(!i.ask_first);
-        assert!(!i.args.iter().any(|a| a == "--settings"));
+        #[cfg(feature = "codex")]
+        {
+            let mut j = runtime_job(RuntimeKind::Codex);
+            j.ask_first = true;
+            let i = build_invocation_with_hook(&j, "t".into(), None, None, Some(&hook()));
+            assert!(!i.ask_first);
+            assert!(!i.args.iter().any(|a| a == "--settings"));
+        }
     }
 
     fn boxed_hook() -> (AskHook, serde_json::Value) {
@@ -1855,6 +1747,230 @@ mod tests {
                 || a == "--settings"
                 || a == "--permission-mode"
                 || a == "--dangerously-skip-permissions"));
+        }
+    }
+
+    // ---- Claude Code on Ollama (local runs) ----
+
+    fn settings_count(args: &[String]) -> usize {
+        args.iter().filter(|a| *a == "--settings").count()
+    }
+
+    fn local_job(model: &str) -> Job {
+        let mut j = job();
+        j.runtime = Some(RuntimeSpec::ollama());
+        j.model = Some(model.into());
+        j
+    }
+
+    fn local_bot(model: &str) -> Kronbot {
+        let mut b = bot();
+        b.default_runtime = Some(RuntimeSpec::ollama());
+        b.default_model = Some(model.into());
+        b
+    }
+
+    #[test]
+    fn merge_settings_env_adds_or_merges_one_settings() {
+        let env = crate::ollama::settings_env("m");
+        let mut args = vec!["-p".to_string(), "--settings".into(), "--model".into()];
+        merge_settings_env(&mut args, env.clone());
+        assert_eq!(settings_count(&args), 2, "the prompt word stays a prompt");
+        assert_eq!(args[3], "--settings");
+        assert_eq!(
+            settings_of(&args[3..])["env"],
+            serde_json::Value::Object(env.clone())
+        );
+        let mut args = vec![
+            "--settings".to_string(),
+            r#"{"hooks":{},"env":{"KEEP":"1","ANTHROPIC_BASE_URL":"https://x"}}"#.into(),
+        ];
+        merge_settings_env(&mut args, env.clone());
+        assert_eq!(settings_count(&args), 1);
+        let settings = settings_of(&args);
+        assert_eq!(settings["hooks"], serde_json::json!({}));
+        assert_eq!(settings["env"]["KEEP"], "1");
+        assert_eq!(
+            settings["env"]["ANTHROPIC_BASE_URL"],
+            crate::ollama::OLLAMA_BASE_URL
+        );
+    }
+
+    #[test]
+    fn local_job_has_settings_env() {
+        let j = local_job("qwen3:4b");
+        for i in [
+            build_invocation(&j, "task".into(), None, None),
+            build_invocation(&j, "task".into(), Some(&bot()), Some(Path::new("/memory"))),
+        ] {
+            assert_eq!(i.program, "claude");
+            assert_eq!(i.spec, RuntimeSpec::ollama());
+            assert_eq!(i.model.as_deref(), Some("qwen3:4b"));
+            assert!(i.args.windows(2).any(|w| w == ["--model", "qwen3:4b"]));
+            assert_eq!(settings_count(&i.args), 1, "{:?}", i.args);
+            assert_eq!(
+                settings_of(&i.args)["env"],
+                serde_json::Value::Object(crate::ollama::settings_env("qwen3:4b"))
+            );
+        }
+        // The bot's prompt stays last.
+        let i = build_invocation(&j, "task".into(), Some(&bot()), None);
+        assert_eq!(&i.args[i.args.len() - 2..], ["-p", "task"]);
+    }
+
+    #[test]
+    fn local_ask_first_merges_into_one_settings() {
+        let (h, sandbox) = boxed_hook();
+        let mut j = local_job("qwen3:4b");
+        j.dangerously_skip_permissions = false;
+        j.ask_first = true;
+        j.boxed = true;
+        let i = build_invocation_with_hook(&j, "t".into(), Some(&bot()), None, Some(&h));
+        assert!(i.ask_first);
+        assert_eq!(settings_count(&i.args), 1, "{:?}", i.args);
+        let settings = settings_of(&i.args);
+        assert_eq!(settings["disableAllHooks"], false);
+        assert!(settings["hooks"]["PreToolUse"].is_array());
+        assert_eq!(settings["sandbox"], sandbox);
+        assert_eq!(
+            settings["env"],
+            serde_json::Value::Object(crate::ollama::settings_env("qwen3:4b"))
+        );
+        // Layout 2 too.
+        let mut j2 = l2_job();
+        j2.runtime = Some(RuntimeSpec::ollama());
+        j2.model = Some("qwen3:4b".into());
+        j2.ask_first = true;
+        j2.boxed = true;
+        let b = bot();
+        let i = build_invocation_layout2(Layout2Input {
+            job: &j2,
+            task: "Do the round".into(),
+            bot: &b,
+            memory_dir: Path::new(MEM),
+            context_file: Path::new(CTX),
+            context_text: "",
+            pin_settings: true,
+            claude_block_via_file: true,
+            ask_hook: Some(&h),
+        });
+        assert_eq!(settings_count(&i.args), 1, "{:?}", i.args);
+        let settings = settings_of(&i.args);
+        assert!(settings["hooks"].is_object() && settings["sandbox"].is_object());
+        assert_eq!(settings["env"]["CLAUDE_CODE_SUBAGENT_MODEL"], "qwen3:4b");
+    }
+
+    #[test]
+    fn local_layout2_and_upkeep_have_settings_env() {
+        let b = local_bot("qwen3:4b");
+        let mut j = l2_job();
+        j.runtime = None;
+        j.model = None;
+        let expected = serde_json::Value::Object(crate::ollama::settings_env("qwen3:4b"));
+        let i = l2(&j, &b, "MEMORY BLOCK", true, true);
+        assert!(i.pinned_settings);
+        assert!(i
+            .args
+            .windows(3)
+            .any(|w| w[0] == "--setting-sources" && w[1].is_empty()));
+        assert!(i.args.windows(2).any(|w| w == ["--model", "qwen3:4b"]));
+        assert_eq!(settings_count(&i.args), 1);
+        assert_eq!(settings_of(&i.args)["env"], expected);
+        assert_eq!(&i.args[i.args.len() - 2..], ["-p", "Do the round"]);
+        let work = Path::new("/data/kronbots/b/consolidations/c/work");
+        let u = build_upkeep_invocation(&b, UpkeepKind::Sleep, work, "do it", Some("qwen3:4b"));
+        assert_eq!(u.spec, RuntimeSpec::ollama());
+        assert_eq!(u.model.as_deref(), Some("qwen3:4b"));
+        assert_eq!(
+            &u.args[..3],
+            ["--strict-mcp-config", "--setting-sources", ""]
+        );
+        assert_eq!(settings_count(&u.args), 1);
+        assert_eq!(settings_of(&u.args)["env"], expected);
+        assert_eq!(&u.args[u.args.len() - 2..], ["-p", "do it"]);
+    }
+
+    #[test]
+    fn subscription_args_unchanged() {
+        // The goldens above hold the exact args; here: a subscription run
+        // carries its spec and model and never gets a settings env.
+        let i = build_invocation(&job(), "t".into(), Some(&bot()), None);
+        assert_eq!(i.spec, RuntimeSpec::claude());
+        assert_eq!(i.model.as_deref(), Some("sonnet"));
+        assert_eq!(settings_count(&i.args), 0);
+        let u = build_upkeep_invocation(&bot(), UpkeepKind::Sleep, Path::new("/w"), "x", None);
+        assert_eq!(u.spec, RuntimeSpec::claude());
+        assert_eq!(u.model, None);
+        assert_eq!(settings_count(&u.args), 0);
+        let l = l2(&l2_job(), &bot(), "", true, true);
+        assert_eq!(settings_count(&l.args), 0);
+    }
+
+    #[test]
+    fn claude_job_under_local_bot_is_subscription() {
+        let b = local_bot("qwen3:4b");
+        let mut j = job();
+        j.model = None;
+        j.runtime = Some(RuntimeSpec::claude());
+        let i = build_invocation(&j, "t".into(), Some(&b), None);
+        assert_eq!(i.spec, RuntimeSpec::claude());
+        assert_eq!(i.model, None);
+        assert_eq!(settings_count(&i.args), 0, "{:?}", i.args);
+        assert!(
+            !i.args.iter().any(|a| a.contains("qwen3:4b")),
+            "{:?}",
+            i.args
+        );
+        // Null: same as the Kronbot, so local with the bot's model.
+        j.runtime = None;
+        let i = build_invocation(&j, "t".into(), Some(&b), None);
+        assert_eq!(i.spec, RuntimeSpec::ollama());
+        assert!(i.args.windows(2).any(|w| w == ["--model", "qwen3:4b"]));
+        assert_eq!(settings_count(&i.args), 1);
+    }
+
+    #[test]
+    fn bot_model_not_used_across_local_and_subscription() {
+        // Subscription bot, local job without a model: no "opus" on Ollama.
+        let mut b = bot();
+        b.default_model = Some("opus".into());
+        let mut j = job();
+        j.model = None;
+        j.runtime = Some(RuntimeSpec::ollama());
+        let i = build_invocation(&j, "t".into(), Some(&b), None);
+        assert_eq!(i.model, None);
+        assert!(!i.args.iter().any(|a| a.contains("opus")), "{:?}", i.args);
+        let mut l = l2_job();
+        l.model = None;
+        l.runtime = Some(RuntimeSpec::ollama());
+        let i = l2(&l, &b, "", false, true);
+        assert_eq!(i.model, None);
+        assert!(!i.args.iter().any(|a| a.contains("opus")), "{:?}", i.args);
+        // Local bot, subscription job: the Ollama model stays off the CLI.
+        let b = local_bot("qwen3:4b");
+        l.runtime = Some(RuntimeSpec::claude());
+        let i = l2(&l, &b, "", false, true);
+        assert_eq!(i.model, None);
+        assert!(
+            !i.args.iter().any(|a| a.contains("qwen3:4b")),
+            "{:?}",
+            i.args
+        );
+    }
+
+    #[cfg(not(feature = "codex"))]
+    #[test]
+    fn unsupported_specs_build_claude_shape_without_the_feature() {
+        for kind in [
+            RuntimeKind::Codex,
+            RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini),
+        ] {
+            let i = build_invocation(&runtime_job(kind), "t".into(), None, None);
+            assert_eq!(i.program, "claude");
+            assert_eq!(i.runtime, kind);
+            assert_eq!(i.spec.kind, kind);
+            assert!(crate::runtime::runtime_support(&i.spec).is_err());
+            assert!(!i.ignored_tools);
         }
     }
 }
