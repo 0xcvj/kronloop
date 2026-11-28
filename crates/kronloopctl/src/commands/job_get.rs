@@ -19,6 +19,10 @@ pub async fn run(rt: &Runtime, args: JobGet, json: bool) -> anyhow::Result<()> {
             "id:            {}\nname:          {}\ncron:          {}\nenabled:       {}\nrun_once:      {}\nenv_mode:      {}\nmemory_access: {}",
             j.id, j.name, j.cron, j.enabled, j.run_once, env_mode, memory_access,
         );
+        println!("Permissions: {}", super::job_update::Permissions::label(&j));
+        if !j.box_folders.is_empty() {
+            println!("Folders:     {}", j.box_folders.join(", "));
+        }
     }
     Ok(())
 }

@@ -33,16 +33,105 @@ pub(crate) fn apply_env_access(
     }
 }
 
-/// Fold `--ask-first on|off` into a patch. The store refuses it with the
-/// reason (Claude Code only; not with Skip all checks).
-pub(crate) fn apply_ask_first(
+/// The owner's Permissions choice as the three job fields it sets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Permissions {
+    pub ask_first: bool,
+    pub boxed: bool,
+    pub dangerously_skip_permissions: bool,
+}
+
+impl Permissions {
+    /// `boxed` | `full` | `tools` | `skip` (clap has restricted the value).
+    fn parse(value: &str) -> Self {
+        let (ask_first, boxed, skip) = match value {
+            "boxed" => (true, true, false),
+            "full" => (true, false, false),
+            "skip" => (false, false, true),
+            _ => (false, false, false),
+        };
+        Self {
+            ask_first,
+            boxed,
+            dangerously_skip_permissions: skip,
+        }
+    }
+
+    /// `--permissions`, or its alias `--ask-first on|off`: `on` = `full`
+    /// unless the job is already boxed, `off` = `tools`.
+    pub(crate) fn from_flags(
+        permissions: Option<&str>,
+        ask_first: Option<&str>,
+        already_boxed: bool,
+    ) -> Option<Self> {
+        let value = match (permissions, ask_first) {
+            (Some(p), _) => p,
+            (None, Some("on")) if already_boxed => "boxed",
+            (None, Some("on")) => "full",
+            (None, Some(_)) => "tools",
+            (None, None) => return None,
+        };
+        Some(Self::parse(value))
+    }
+
+    /// The owner-facing name, as in the editor.
+    pub(crate) fn label(job: &kronloop_core::job::Job) -> &'static str {
+        if job.dangerously_skip_permissions {
+            "Skip all checks"
+        } else if job.boxed {
+            "Boxed, ask first"
+        } else if job.ask_first {
+            "Full access, ask first"
+        } else {
+            "Tool list"
+        }
+    }
+}
+
+/// Fold `--permissions` (or `--ask-first`) into a patch. The store refuses
+/// a choice the job can't have, with the reason (e.g. Claude Code only).
+pub(crate) fn apply_permissions(
+    permissions: Option<&str>,
     ask_first: Option<&str>,
+    current: &kronloop_core::job::Job,
     patch: &mut JobPatch,
     changed: &mut BTreeSet<&'static str>,
 ) {
-    if let Some(v) = ask_first {
-        patch.ask_first = Some(v == "on");
-        changed.insert("ask_first");
+    let Some(p) = Permissions::from_flags(permissions, ask_first, current.boxed) else {
+        return;
+    };
+    patch.ask_first = Some(p.ask_first);
+    patch.boxed = Some(p.boxed);
+    patch.dangerously_skip_permissions = Some(p.dangerously_skip_permissions);
+    changed.insert("ask_first");
+    if p.boxed != current.boxed {
+        changed.insert("boxed");
+    }
+    if p.dangerously_skip_permissions != current.dangerously_skip_permissions {
+        changed.insert("dangerously_skip_permissions");
+    }
+}
+
+/// `--folders a,b` as the list to store; `none` clears it.
+pub(crate) fn folders_list(folders: Option<Vec<String>>) -> Option<Vec<String>> {
+    folders.map(|list| {
+        if list.len() == 1 && list[0] == "none" {
+            Vec::new()
+        } else {
+            list
+        }
+    })
+}
+
+/// Fold `--folders` into a patch. The store checks every folder.
+pub(crate) fn apply_folders(
+    folders: Option<Vec<String>>,
+    patch: &mut JobPatch,
+    changed: &mut BTreeSet<&'static str>,
+) {
+    if let Some(list) = folders_list(folders) {
+        patch.box_folders = Some(list);
+        changed.insert("box_folders");
     }
 }
 
@@ -118,7 +207,14 @@ pub async fn run(rt: &Runtime, args: JobUpdate, json: bool) -> anyhow::Result<()
         &mut patch,
         &mut changed,
     );
-    apply_ask_first(args.ask_first.as_deref(), &mut patch, &mut changed);
+    apply_permissions(
+        args.permissions.as_deref(),
+        args.ask_first.as_deref(),
+        &j,
+        &mut patch,
+        &mut changed,
+    );
+    apply_folders(args.folders, &mut patch, &mut changed);
 
     if changed.is_empty() {
         return Err(anyhow::Error::new(UsageError::new("no fields to update")));
