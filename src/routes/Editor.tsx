@@ -13,8 +13,8 @@ import { useCreateJob, useJob, usePrompt, useUpdateJob, useDeleteJob, useSecretN
 import { ipc } from "@/lib/ipc";
 import { isWindows } from "@/lib/platform";
 import { useQueryClient } from "@tanstack/react-query";
-import { useHealth } from "@/lib/queries";
-import { RuntimeFields, Segmented, modelPlaceholder, runtimeLabel } from "@/components/RuntimeFields";
+import { useHealth, useOllamaModels, useSupportedRuntimes } from "@/lib/queries";
+import { LOCAL_NEEDS_MODEL, RuntimeFields, Segmented, isLocal, modelPlaceholder, runtimeLabel, runtimeSupported, sameRuntime } from "@/components/RuntimeFields";
 import type { EnvMode, MemoryAccess, RuntimeSpec } from "@/types/relay";
 import type { NewJob } from "@/types/relay";
 import { SchedulePicker } from "@/components/SchedulePicker";
@@ -63,6 +63,9 @@ export default function Editor() {
   const [runtime, setRuntime] = useState<RuntimeSpec | null>(null);
   const { data: health } = useHealth();
   const effectiveRuntime = runtime ?? selectedKronbot?.default_runtime ?? null;
+  const { data: supported = ["claude"] } = useSupportedRuntimes();
+  const supportsCodex = supported.includes("codex");
+  const { data: ollamaModels = [] } = useOllamaModels(isLocal(effectiveRuntime));
   const [createdId, setCreatedId] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -125,6 +128,12 @@ export default function Editor() {
   // A new Kronbot job starts Boxed (Full on Windows); an unanswered choice on
   // another runtime falls back to the tool list.
   const isClaude = (effectiveRuntime?.kind ?? "claude") === "claude";
+  const isCodex = effectiveRuntime?.kind === "codex" && supportsCodex;
+  // A Kronbot's default model applies only when the runtime kind and local provider match.
+  const botModel = selectedKronbot && sameRuntime(effectiveRuntime, selectedKronbot.default_runtime) ? selectedKronbot.default_model : null;
+  const needsModel = isLocal(effectiveRuntime) && !form.model && !botModel;
+  // An old Gemini/Codex row opens with a notice and no choice; saving waits for one.
+  const canSave = runtimeSupported(effectiveRuntime, supported) && !needsModel;
   const onWindows = isWindows();
   const askFirst = !form.dangerously_skip_permissions && isClaude && (form.ask_first ?? (isNew && !!kronbotId));
   const permission: Permission = form.dangerously_skip_permissions ? "skip"
@@ -222,11 +231,17 @@ export default function Editor() {
       </div>
       <RuntimeFields
         ollamaDown={(health?.runtimes ?? []).some(r => r.segment.level !== "ok" && r.segment.label.toLowerCase().includes("ollama"))}
-        modelField={<div className="space-y-2"><Label htmlFor="job-model">Model</Label><Input id="job-model" className="font-mono" value={form.model ?? ""} placeholder={((effectiveRuntime?.kind ?? "claude") === (selectedKronbot?.default_runtime?.kind ?? "claude") ? selectedKronbot?.default_model : null) ?? modelPlaceholder(effectiveRuntime)} onChange={e => setForm({ ...form, model: e.target.value || null })} /></div>}
+        supported={supported} ollamaModels={ollamaModels}
+        inherited={selectedKronbot ? selectedKronbot.default_runtime ?? null : undefined} inheritedModel={selectedKronbot?.default_model}
+        modelField={({ list }) => <div className="space-y-2">
+          <Label htmlFor="job-model">Model</Label>
+          <Input id="job-model" className="font-mono" list={list} required={needsModel} aria-invalid={needsModel || undefined} aria-describedby={needsModel ? "job-model-needed" : undefined}
+            value={form.model ?? ""} placeholder={botModel ?? modelPlaceholder(effectiveRuntime, ollamaModels)} onChange={e => setForm({ ...form, model: e.target.value || null })} />
+          {needsModel && <p id="job-model-needed" className="text-[12.5px] font-medium text-destructive">{LOCAL_NEEDS_MODEL}</p>}
+        </div>}
         toolsField={permission === "tools" && <div className="space-y-2"><Label htmlFor="job-tools">Tools (comma separated)</Label><Input id="job-tools" value={form.allowed_tools?.join(", ") ?? ""} placeholder={selectedKronbot?.default_tools?.join(", ") ?? "Claude Code default"} onChange={e => setForm({ ...form, allowed_tools: e.target.value ? e.target.value.split(",").map(tool => tool.trim()) : null })} /></div>}
-        value={effectiveRuntime} onChange={next => setRuntime(next ?? (selectedKronbot?.default_runtime && selectedKronbot.default_runtime.kind !== "claude" ? { kind: "claude" } : null))} />
-      {runtime && selectedKronbot && <button type="button" className="text-xs underline text-muted-foreground" onClick={() => setRuntime(null)}>Use Kronbot runtime ({runtimeLabel(selectedKronbot.default_runtime)})</button>}
-        {effectiveRuntime && effectiveRuntime.kind !== "claude" && (form.allowed_tools?.length ?? 0) > 0 && (
+        value={runtime} onChange={setRuntime} />
+        {isCodex && (form.allowed_tools?.length ?? 0) > 0 && (
           <div role="note" className="flex items-center gap-3 rounded-md border-l-[3px] border-amber-500 bg-amber-100 px-3 py-2 text-sm font-medium text-amber-800">
             <span className="flex-1">This job has a Claude Code tool list, which {runtimeLabel(effectiveRuntime)} can't enforce, so it runs read-only. Clear the list to let it edit files.</span>
             <button type="button" className="shrink-0 underline" onClick={() => setForm({ ...form, allowed_tools: null })}>Clear tool list</button>
@@ -261,8 +276,8 @@ export default function Editor() {
         <p className="text-[12.5px] text-muted-foreground max-w-md">
           {permission === "boxed" ? "Claude Code works in a box: its commands change only the folders below. Actions on your Ask me first list (Settings) wait for your OK."
             : permission === "full" ? "Claude Code can do anything you can. Actions on your Ask me first list (Settings) wait for your OK."
-            : permission === "skip" ? (effectiveRuntime?.kind === "gemini" ? "Gemini runs with --yolo: every tool and shell command is allowed." : effectiveRuntime?.kind === "codex" ? "Codex runs without approvals or file limits." : "Claude Code runs with --dangerously-skip-permissions: every tool is allowed, nothing asks.")
-            : effectiveRuntime?.kind === "gemini" ? "File edits only." : effectiveRuntime?.kind === "codex" ? "Workspace writes only." : "Only the tools in the list. Empty: Claude Code's default."}
+            : permission === "skip" ? (isCodex ? "Codex runs without approvals or file limits." : "Claude Code runs with --dangerously-skip-permissions: every tool is allowed, nothing asks.")
+            : isCodex ? "Workspace writes only." : "Only the tools in the list. Empty: Claude Code's default."}
         </p>
         {(permission === "boxed" || permission === "full") && notifier?.notifier === "none" && (
           <div role="note" aria-label="No alerts" className="flex items-center gap-2.5 rounded-md border-l-[3px] border-amber-500 bg-amber-100 px-3.5 py-2.5 text-[13px] font-medium text-amber-800">
@@ -341,7 +356,7 @@ export default function Editor() {
       {saved && <p role="status" className="text-sm text-muted-foreground">Saved</p>}
       {saveError && <p role="alert" className="text-destructive">{saveError}</p>}
       <div className="flex gap-2">
-        <Button onClick={onSave} disabled={saving}>{saving && <Loader2Icon className="size-4 motion-safe:animate-spin" />}{saving ? "Saving…" : "Save"}</Button>
+        <Button onClick={onSave} disabled={saving || !canSave}>{saving && <Loader2Icon className="size-4 motion-safe:animate-spin" />}{saving ? "Saving…" : "Save"}</Button>
         <Button variant="outline" onClick={onCancel}>Cancel</Button>
         {!isNew && (
           <Button variant="destructive" className="ml-auto" disabled={remove.isPending}

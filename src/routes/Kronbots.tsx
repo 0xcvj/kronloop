@@ -1,6 +1,6 @@
 import { invalidateAfter } from "@/lib/invalidate";
 import { Loader2Icon, InfoIcon } from "lucide-react";
-import { RuntimeFields, runtimeLabel, runtimeDescription, modelPlaceholder } from "@/components/RuntimeFields";
+import { LOCAL_NEEDS_MODEL, RuntimeFields, isLocal, runtimeLabel, runtimeDescription, runtimeSupported, modelPlaceholder } from "@/components/RuntimeFields";
 import { memoryApi, relativeTime } from "@/components/MemoryDiff";
 import { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { ipc, isDeferred, deferredLabel } from "@/lib/ipc";
-import { qk, useJobs, useKronbots, useMemoryHealth, useSecretNames, useUpdateKronbot } from "@/lib/queries";
+import { qk, useJobs, useKronbots, useMemoryHealth, useOllamaModels, useSecretNames, useSupportedRuntimes, useUpdateKronbot } from "@/lib/queries";
 import { MemoryDot } from "@/components/StatusBar";
 import type { HealthLevel, Job, Kronbot, NewKronbot, RunFilters } from "@/types/relay";
 
@@ -51,7 +51,7 @@ function KronbotCard({ bot, jobs }: { bot: Kronbot; jobs: Job[] }) {
   const status = results.some(result => result.isError) ? "Unavailable" : last ? last.ended_at === null ? "Running" : isDeferred(last) ? deferredLabel(last.disposition) : last.timed_out ? "Timed out" : last.exit_code === 0 ? "Success" : "Failed" : results.some(result => result.isPending) ? "Loading…" : "No runs yet";
   return <Link to={`/kronbots/${bot.id}`} className="block rounded-lg border bg-card p-5 space-y-3 hover:border-foreground/30 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
     <div className="flex items-center gap-3"><KronbotAvatar name={bot.name} color={bot.avatar_color} size={40} /><div className="min-w-0"><h2 className="text-[15px] font-semibold truncate">{bot.name}</h2><p className="text-xs text-muted-foreground line-clamp-2">{bot.role || "No role yet"}</p></div></div>
-    <div className="flex items-center gap-2 text-xs text-muted-foreground"><span className="inline-flex h-5 items-center rounded border px-1.5 text-[11px] font-medium">{runtimeDescription(bot.default_runtime)}</span><span>{jobs.length} {jobs.length === 1 ? "job" : "jobs"}</span><span className="ml-auto">Last run: {status}</span></div>
+    <div className="flex items-center gap-2 text-xs text-muted-foreground"><span className="inline-flex h-5 items-center rounded border px-1.5 text-[11px] font-medium">{runtimeDescription(bot.default_runtime, bot.default_model)}</span><span>{jobs.length} {jobs.length === 1 ? "job" : "jobs"}</span><span className="ml-auto">Last run: {status}</span></div>
     <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground"><span>{latest ? `Memory updated ${relativeTime(latest.created_at)}` : "No memory yet"}</span>{health && <span className="inline-flex items-center gap-1.5" title={health.lines.join("; ") || undefined}><MemoryDot level={health.level} /><span className={health.level === "error" ? "text-destructive" : undefined}>{MEMORY_LEVEL_WORDS[health.level]}</span></span>}{memory && Array.from(memory.memory).length > memory.char_limit && <span className="rounded border border-destructive/30 px-2 py-0.5 text-destructive">over budget</span>}</div>
   </Link>;
 }
@@ -70,6 +70,12 @@ export function KronbotForm({ bot, onSaved }: { bot?: Kronbot; onSaved?: (id: st
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   const [saved, setSaved] = useState(false);
+  const { data: supported = ["claude"] } = useSupportedRuntimes();
+  const local = isLocal(form.default_runtime);
+  const { data: ollamaModels = [] } = useOllamaModels(local);
+  // A local bot needs its default model; an old Gemini/Codex bot waits for a new choice.
+  const needsModel = local && !form.default_model;
+  const canSave = runtimeSupported(form.default_runtime, supported) && !needsModel;
   async function save(event: React.FormEvent) {
     event.preventDefault();
     setSaving(true); setError(undefined);
@@ -98,9 +104,14 @@ export function KronbotForm({ bot, onSaved }: { bot?: Kronbot; onSaved?: (id: st
     <div className="space-y-1"><Label htmlFor="kronbot-instructions">Instructions</Label><Textarea form="kronbot-profile" id="kronbot-instructions" rows={5} value={form.instructions} onChange={e => setForm({ ...form, instructions: e.target.value })} /></div>
     <div className="space-y-1"><Label htmlFor="kronbot-style">Working style</Label><Textarea form="kronbot-profile" id="kronbot-style" rows={2} value={form.working_style} onChange={e => setForm({ ...form, working_style: e.target.value })} /></div>
     <details className="rounded-md border bg-card p-4"><summary className="cursor-pointer text-sm font-semibold">Advanced</summary><div className="space-y-4 pt-4">
-      <RuntimeFields value={form.default_runtime} onChange={default_runtime => setForm({ ...form, default_runtime })} />
-      {form.default_runtime && form.default_runtime.kind !== "claude" && <p role="note" className="rounded-md border border-l-[3px] border-l-muted-foreground bg-muted px-3.5 py-2.5 text-[13px] font-medium"><InfoIcon aria-hidden="true" className="size-4 inline mr-2 text-muted-foreground" />Instructions and memory are added to each prompt, because {runtimeLabel(form.default_runtime)} has no agent setting. Memory still records every change you can revert.</p>}
-      <div className="space-y-1"><Label htmlFor="kronbot-model">Default model</Label><Input form="kronbot-profile" id="kronbot-model" placeholder={modelPlaceholder(form.default_runtime)} value={form.default_model ?? ""} onChange={e => setForm({ ...form, default_model: e.target.value || null })} /></div>
+      <RuntimeFields value={form.default_runtime} onChange={default_runtime => setForm({ ...form, default_runtime })} supported={supported} ollamaModels={ollamaModels} subject="This Kronbot"
+        modelField={({ list }) => <div className="space-y-1">
+          <Label htmlFor="kronbot-model">Default model</Label>
+          <Input form="kronbot-profile" id="kronbot-model" list={list} required={local} aria-invalid={needsModel || undefined} aria-describedby={needsModel ? "kronbot-model-needed" : undefined}
+            placeholder={modelPlaceholder(form.default_runtime, ollamaModels)} value={form.default_model ?? ""} onChange={e => setForm({ ...form, default_model: e.target.value || null })} />
+          {needsModel && <p id="kronbot-model-needed" className="text-[12.5px] font-medium text-destructive">{LOCAL_NEEDS_MODEL}</p>}
+        </div>} />
+      {form.default_runtime?.kind === "codex" && supported.includes("codex") && <p role="note" className="rounded-md border border-l-[3px] border-l-muted-foreground bg-muted px-3.5 py-2.5 text-[13px] font-medium"><InfoIcon aria-hidden="true" className="size-4 inline mr-2 text-muted-foreground" />Instructions and memory are added to each prompt, because {runtimeLabel(form.default_runtime)} has no agent setting. Memory still records every change you can revert.</p>}
       {(!form.default_runtime || form.default_runtime.kind === "claude") && <div className="space-y-1"><Label htmlFor="kronbot-tools">Default tools (comma separated)</Label><Input form="kronbot-profile" id="kronbot-tools" placeholder="Claude Code default" value={form.default_tools?.join(", ") ?? ""} onChange={e => setForm({ ...form, default_tools: e.target.value ? e.target.value.split(",").map(tool => tool.trim()) : null })} /></div>}
       <fieldset className="space-y-2"><legend className="text-[11px] font-bold uppercase tracking-[0.08em] text-muted-foreground">Default secrets</legend>{Array.from(new Set([...secretNames, ...form.default_secret_keys])).map(name => <label key={name} className="flex items-center gap-2 text-sm"><input form="kronbot-profile" type="checkbox" checked={form.default_secret_keys.includes(name)} onChange={e => setForm({ ...form, default_secret_keys: e.target.checked ? [...form.default_secret_keys, name] : form.default_secret_keys.filter(key => key !== name) })} />{name}</label>)}</fieldset>
       <SecretsPanel />
@@ -117,6 +128,6 @@ export function KronbotForm({ bot, onSaved }: { bot?: Kronbot; onSaved?: (id: st
     </div></details>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {saved && <p role="status" className="text-sm text-muted-foreground">Kronbot saved. <Link className="underline" to={`/kronbots/${bot?.id ?? createdId}`}>View Kronbot</Link></p>}
-    <div className="flex gap-2"><Button type="submit" form="kronbot-profile" disabled={saving || updateMemory.isPending}>{saving && <Loader2Icon className="size-4 motion-safe:animate-spin" />}{saving ? "Saving…" : bot || createdId ? "Save Kronbot" : "Create Kronbot"}</Button><Link to={bot ? `/kronbots/${bot.id}` : "/kronbots"}><Button type="button" variant="outline">Cancel</Button></Link></div>
+    <div className="flex gap-2"><Button type="submit" form="kronbot-profile" disabled={saving || updateMemory.isPending || !canSave}>{saving && <Loader2Icon className="size-4 motion-safe:animate-spin" />}{saving ? "Saving…" : bot || createdId ? "Save Kronbot" : "Create Kronbot"}</Button><Link to={bot ? `/kronbots/${bot.id}` : "/kronbots"}><Button type="button" variant="outline">Cancel</Button></Link></div>
   </div>;
 }

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 
-export const AGENTS = ["Claude Code", "Codex", "Gemini"] as const;
+export const AGENTS = ["Claude Code", "local model"] as const;
 export const ROTATE_MS = 2400;
 
 function prefersReducedMotion(): boolean {
@@ -53,7 +53,7 @@ export function EmptyState() {
         Your <RotatingAgent /> prompts, on your schedule.
       </h2>
       <p className="text-muted-foreground max-w-md">
-        Kronloop runs your Claude Code, Codex and Gemini prompts on a schedule you control. Write your first job, and we'll take care of the rest.
+        Kronloop runs your Claude Code prompts on a schedule you control, on your subscription or on a local model through Ollama. Write your first job, and we'll take care of the rest.
       </p>
       <Link to="/editor/new"><Button size="lg">Create your first job</Button></Link>
     </div>
