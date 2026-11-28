@@ -99,6 +99,8 @@ pub fn run() {
             commands::scheduler::uninstall_job,
             commands::scheduler::list_installed,
             commands::scheduler::repair_entries,
+            commands::runtimes::supported_runtimes,
+            commands::runtimes::ollama_models,
             commands::system::detect_claude_binary,
             commands::system::health_check,
             commands::system::pick_directory,
