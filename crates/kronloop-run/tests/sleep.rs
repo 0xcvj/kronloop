@@ -1875,3 +1875,85 @@ async fn manual_test_budget_used_up_asks_no_model() {
     assert!(log.contains("layer 2 answer not started"), "{log}");
     assert!(log.contains("layer 2: no result"), "{log}");
 }
+
+/// A local (Ollama) bot's sleep: the model call gets the Ollama env and the
+/// bot's model, like a job run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_bot_sleep_env() {
+    let h = H::new().await;
+    h.sql(&format!(
+        "UPDATE kronbots SET default_runtime='{{\"kind\":\"claude\",\"local_provider\":\"ollama\"}}', \
+         default_model='qwen3:4b' WHERE id='{}'",
+        h.bot.id
+    ));
+    h.note(&h.bot, "The CI runs on Fridays.", None).await;
+    h.abstention_question().await;
+    h.hook(
+        "sleep",
+        &format!(
+            "env > \"$HOOKS/sleep-env\"\nprintf '%s\\n' \"$@\" > \"$HOOKS/sleep-args\"\n{DROP_ALL}"
+        ),
+    );
+    h.hook("answer", ANSWER_DONT_KNOW);
+    h.sleep(&h.bot, SleepTrigger::Schedule).await;
+    let calls = h.calls();
+    assert!(calls.contains(&"sleep qwen3:4b".to_string()), "{calls:?}");
+    let hooks = h.root().join("hooks");
+    let env = std::fs::read_to_string(hooks.join("sleep-env")).unwrap();
+    for line in [
+        "ANTHROPIC_BASE_URL=http://127.0.0.1:11434",
+        "ANTHROPIC_AUTH_TOKEN=ollama",
+        "CLAUDE_CODE_SUBAGENT_MODEL=qwen3:4b",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+    ] {
+        assert!(env.lines().any(|l| l == line), "{line} missing:\n{env}");
+    }
+    let args = std::fs::read_to_string(hooks.join("sleep-args")).unwrap();
+    assert_eq!(
+        args.lines().filter(|a| *a == "--settings").count(),
+        1,
+        "{args}"
+    );
+    assert!(
+        args.contains("\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:11434\""),
+        "{args}"
+    );
+}
+
+/// A Gemini bot's sleep is refused like a job run: `probe_failed`, the
+/// reason in the log, no model call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gemini_bot_sleep_refused() {
+    let h = H::new().await;
+    h.sql(&format!(
+        "UPDATE kronbots SET default_runtime='{{\"kind\":\"gemini\"}}' WHERE id='{}'",
+        h.bot.id
+    ));
+    h.note(&h.bot, "The CI runs on Fridays.", None).await;
+    assert_eq!(h.sleep(&h.bot, SleepTrigger::Schedule).await, 0);
+    assert!(h.calls().is_empty(), "{:?}", h.calls());
+    assert_eq!(h.states(&h.bot), ["deferred"]);
+    let (disposition, detail, log_path): (String, Option<String>, String) = h
+        .conn()
+        .query_row(
+            "SELECT disposition, disposition_detail, log_path FROM runs \
+             ORDER BY started_at DESC, rowid DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(disposition, "probe_failed");
+    assert_eq!(detail.as_deref(), Some("runtime_unsupported: gemini"));
+    let log = std::fs::read_to_string(log_path).unwrap();
+    assert!(log.contains("Gemini is no longer supported"), "{log}");
+    // No retry time: the next due-check doesn't start it again at once.
+    let retry: Option<i64> = h
+        .conn()
+        .query_row(
+            "SELECT retry_at FROM memory_consolidations WHERE bot_id=?1",
+            [&h.bot.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(retry, None);
+}

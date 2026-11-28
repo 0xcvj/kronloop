@@ -372,6 +372,7 @@ async fn draft_in(
     work: &Path,
     drafts: &Path,
 ) -> anyhow::Result<(PathBuf, usize)> {
+    memory_ops::refuse_unsupported_runtime(bot)?;
     copy_memory(rt, &bot.id, work).await?;
     rt.repo
         .record_upkeep_invocation(&bot.id, None, "draft", T_DRAFT as i64)
@@ -406,12 +407,11 @@ async fn draft_in(
         )
     })?;
     let host = std::env::vars().collect();
-    // Task 2: real spec
     let env = kronloop_core::env_mode::child_env(
         EnvMode::Clean,
         &host,
-        &kronloop_core::runtime::RuntimeSpec::claude(),
-        None,
+        &invocation.spec,
+        invocation.model.as_deref(),
         None,
     );
     let outcome = kronloop_run::spawn::spawn_and_stream(kronloop_run::spawn::SpawnSpec {

@@ -417,6 +417,36 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
         ask_hook::job_hook(&dirs, &job).as_ref(),
     );
 
+    // A runtime this build doesn't run (Gemini, Codex without the feature,
+    // LM Studio, an unknown kind) never starts a CLI: refused like a box that
+    // can't start, saying why (Claude/Ollama spec §4.5).
+    if let Err(unsupported) = kronloop_core::runtime::runtime_support(&invocation.spec) {
+        tracing::warn!("{}", unsupported.message);
+        let refused = repo
+            .record_deferred_run(
+                &dirs,
+                trigger,
+                &kronloop_core::run::RunOrigin::Job {
+                    job_id: job.id.clone(),
+                },
+                kronbot.as_ref().map(|bot| bot.id.as_str()),
+                kronloop_core::run::Disposition::ProbeFailed,
+                &format!("runtime_unsupported: {}", unsupported.detail),
+            )
+            .await;
+        match refused {
+            Ok(refused) => {
+                memory_run::write_lines(
+                    std::path::Path::new(&refused.log_path),
+                    &[unsupported.message.to_string()],
+                )
+                .await
+            }
+            Err(error) => tracing::warn!("Runtime refusal bookkeeping failed: {error}"),
+        }
+        return Ok(0);
+    }
+
     // Boxed: the box must be able to start, or the CLI never does (spec
     // §4.5). Like a deferral, no half-open run row is left behind.
     if job.boxed {
@@ -540,12 +570,11 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
     };
 
     let host_env: BTreeMap<String, String> = std::env::vars().collect();
-    // Task 2: real spec
     let mut env = kronloop_core::env_mode::child_env(
         job.env_mode,
         &host_env,
-        &kronloop_core::runtime::RuntimeSpec::claude(),
-        None,
+        &invocation.spec,
+        invocation.model.as_deref(),
         job.env.as_ref(),
     );
     // The runner sets the run marker and keeps the trigger in both modes, after
@@ -621,6 +650,11 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
         .transpose()?;
 
     let invocation_ask_first = invocation.ask_first;
+    // A local run's env map already holds the inherited host env minus the
+    // names it reserves; the child must start from that map alone, or the
+    // removed sign-in and provider variables come back from the process env.
+    let clear_env =
+        job.env_mode == kronloop_core::job::EnvMode::Clean || invocation.spec.is_local();
     let spec = spawn::SpawnSpec {
         program,
         args: invocation.args,
@@ -629,7 +663,7 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
         log_path: log_path.clone(),
         timeout: Duration::from_secs(job.timeout_sec as u64),
         manage_process_group: kronbot.as_ref().is_some_and(|bot| bot.memory_enabled),
-        clear_env: job.env_mode == kronloop_core::job::EnvMode::Clean,
+        clear_env,
         stdin: invocation.stdin.clone(),
         on_spawn: bot_lock.as_ref().map(|lock| {
             let lock = std::sync::Arc::clone(lock);

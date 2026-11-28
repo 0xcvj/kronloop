@@ -1,21 +1,30 @@
 use super::{agent::agents_json, Kronbot};
 use crate::job::Job;
-use crate::runtime::{LocalProvider, RuntimeKind, RuntimeSpec};
+#[cfg(feature = "codex")]
+use crate::runtime::LocalProvider;
+use crate::runtime::{same_runtime, RuntimeKind, RuntimeSpec};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invocation {
     pub program: &'static str,
+    /// `spec.kind`.
     pub runtime: RuntimeKind,
+    /// The effective runtime of this run (job over bot over Claude). The
+    /// runner checks it with [`crate::runtime::runtime_support`] before
+    /// starting anything, and hands it to [`crate::env_mode::child_env`].
+    pub spec: RuntimeSpec,
+    /// The effective model passed to the CLI (`--model` / `-m`), if any.
+    pub model: Option<String>,
     pub ignored_tools: bool,
     pub args: Vec<String>,
     pub secret_keys: Vec<String>,
     pub cwd: Option<String>,
-    /// Layout 2: text written to the CLI's stdin (Codex: the whole prompt;
-    /// Gemini: identity and memory). `None`: stdin as before.
+    /// Layout 2: text written to the CLI's stdin (Codex: the whole prompt).
+    /// `None`: stdin as before.
     pub stdin: Option<String>,
-    /// The runtime itself cannot write memory this run (Codex `-s read-only`,
-    /// Gemini `--approval-mode plan`). Layout 2 only.
+    /// The runtime itself cannot write memory this run (Codex
+    /// `-s read-only`). Layout 2 and upkeep only.
     pub memory_read_only: bool,
     /// `--strict-mcp-config` and `--setting-sources ""` were added (Claude,
     /// layout 2, a run that qualifies for `clean`).
@@ -85,6 +94,49 @@ pub fn ask_first_args(
     ]
 }
 
+/// Put `env` into the run's one `--settings` JSON (spec §4.9): when `args`
+/// already hold `--settings <json object>` (ask first, Boxed), its `"env"`
+/// object gets the keys added or overwritten; otherwise `--settings
+/// {"env": …}` is appended. Exactly one `--settings` afterwards.
+pub fn merge_settings_env(args: &mut Vec<String>, env: serde_json::Map<String, serde_json::Value>) {
+    // The flag is followed by a JSON object; a prompt that happens to read
+    // `--settings` is followed by something else and is skipped.
+    let found = args.windows(2).position(|w| {
+        w[0] == "--settings"
+            && serde_json::from_str::<serde_json::Value>(&w[1]).is_ok_and(|v| v.is_object())
+    });
+    match found {
+        Some(i) => {
+            let mut settings: serde_json::Value =
+                serde_json::from_str(&args[i + 1]).expect("checked above");
+            let object = settings.as_object_mut().expect("checked above");
+            let merged = object
+                .entry("env")
+                .or_insert_with(|| serde_json::Value::Object(Default::default()));
+            if !merged.is_object() {
+                *merged = serde_json::Value::Object(Default::default());
+            }
+            let merged = merged.as_object_mut().expect("set above");
+            for (key, value) in env {
+                merged.insert(key, value);
+            }
+            args[i + 1] = settings.to_string();
+        }
+        None => {
+            args.push("--settings".into());
+            args.push(serde_json::json!({ "env": env }).to_string());
+        }
+    }
+}
+
+/// A local spec gets the Ollama env block in its `--settings` (flag
+/// settings beat the user's settings files); a subscription run is left as is.
+fn add_local_settings_env(args: &mut Vec<String>, spec: &RuntimeSpec, model: Option<&str>) {
+    if spec.is_local() {
+        merge_settings_env(args, crate::ollama::settings_env(model.unwrap_or("")));
+    }
+}
+
 /// Only a missing or soft-deleted Kronbot permits plain-job fallback.
 pub fn is_kronbot_not_found(error: &crate::CoreError) -> bool {
     matches!(error, crate::CoreError::Db(sqlx::Error::RowNotFound))
@@ -108,11 +160,7 @@ pub fn effective_runtime_of(
     runtime
         .cloned()
         .or_else(|| kronbot.and_then(|b| b.default_runtime.clone()))
-        .unwrap_or(RuntimeSpec {
-            kind: RuntimeKind::Claude,
-            codex_profile: None,
-            local_provider: None,
-        })
+        .unwrap_or_else(RuntimeSpec::claude)
 }
 
 pub fn compose_prompt(bot: &Kronbot, contract: Option<&str>, task: &str) -> String {
@@ -161,14 +209,14 @@ pub fn build_invocation_with_hook(
 ) -> Invocation {
     let spec = effective_runtime(job, kronbot);
     let bot_model = kronbot
-        .filter(|b| effective_runtime_for_bot(b) == spec.kind)
+        .filter(|b| same_runtime(&effective_runtime_for_bot(b), &spec))
         .and_then(|b| b.default_model.as_ref());
     let model = job.model.as_ref().or(bot_model);
     let tools = job
         .allowed_tools
         .as_ref()
         .or_else(|| kronbot.and_then(|b| b.default_tools.as_ref()));
-    let ignored_tools = tools.is_some() && spec.kind != RuntimeKind::Claude;
+    let ignored_tools = is_codex(&spec) && tools.is_some();
     let mut args = Vec::new();
     let mut secret_keys = job.secret_keys.clone();
     if let Some(bot) = kronbot {
@@ -179,72 +227,39 @@ pub fn build_invocation_with_hook(
             }
         }
     }
-    if spec.kind != RuntimeKind::Claude {
-        if spec.kind == RuntimeKind::Codex {
-            args.extend(["exec".into(), "--skip-git-repo-check".into()]);
-        }
+    #[cfg(feature = "codex")]
+    if spec.kind == RuntimeKind::Codex {
+        args.extend(["exec".into(), "--skip-git-repo-check".into()]);
         if let Some(model) = model {
             args.extend(["-m".into(), model.clone()]);
         }
-        if spec.kind == RuntimeKind::Codex {
-            if let Some(profile) = &spec.codex_profile {
-                args.extend(["--profile".into(), profile.clone()]);
-            }
-            if let Some(provider) = spec.local_provider {
-                args.extend([
-                    "--oss".into(),
-                    "--local-provider".into(),
-                    match provider {
-                        LocalProvider::Ollama => "ollama",
-                        LocalProvider::Lmstudio => "lmstudio",
-                    }
-                    .into(),
-                ]);
-            }
-            // Fail closed: a Claude tool allowlist can't be enforced here, so a job that
-            // has one runs read-only rather than with Codex's normal write access.
-            // Skip-permissions stays the user's explicit choice for full access.
-            if job.dangerously_skip_permissions {
-                args.push("--dangerously-bypass-approvals-and-sandbox".into());
-            } else if ignored_tools {
-                args.extend(["-s".into(), "read-only".into()]);
-            } else {
-                args.extend(["-s".into(), "workspace-write".into()]);
-            }
-        } else if job.dangerously_skip_permissions {
-            args.push("--yolo".into());
+        codex_runtime_args(&mut args, &spec);
+        // Fail closed: a Claude tool allowlist can't be enforced here, so a job that
+        // has one runs read-only rather than with Codex's normal write access.
+        // Skip-permissions stays the user's explicit choice for full access.
+        if job.dangerously_skip_permissions {
+            args.push("--dangerously-bypass-approvals-and-sandbox".into());
         } else if ignored_tools {
-            // Gemini's plan mode is read-only (same fail-closed rule as Codex).
-            args.extend(["--approval-mode".into(), "plan".into()]);
+            args.extend(["-s".into(), "read-only".into()]);
         } else {
-            args.extend(["--approval-mode".into(), "auto_edit".into()]);
+            args.extend(["-s".into(), "workspace-write".into()]);
         }
         let memory = kronbot
             .filter(|b| b.memory_enabled)
             .and_then(|b| memory_dir.map(|dir| (b, dir)));
         let contract = memory.map(|(b, dir)| memory_contract(dir, b.memory_char_limit));
         if let Some((_, dir)) = memory {
-            args.extend([
-                if spec.kind == RuntimeKind::Codex {
-                    "--add-dir"
-                } else {
-                    "--include-directories"
-                }
-                .into(),
-                dir.to_string_lossy().into_owned(),
-            ]);
+            args.extend(["--add-dir".into(), dir.to_string_lossy().into_owned()]);
         }
         let prompt = kronbot
             .map(|b| compose_prompt(b, contract.as_deref(), &prompt))
             .unwrap_or(prompt);
-        if spec.kind == RuntimeKind::Codex {
-            args.extend(["--".into(), prompt]);
-        } else {
-            args.push(format!("--prompt={prompt}"));
-        }
+        args.extend(["--".into(), prompt]);
         return Invocation {
             program: spec.kind.binary(),
             runtime: spec.kind,
+            model: model.cloned(),
+            spec,
             ignored_tools,
             args,
             secret_keys,
@@ -255,12 +270,15 @@ pub fn build_invocation_with_hook(
             ask_first: false,
         };
     }
+    // Claude Code (subscription or local). Without the `codex` feature a
+    // Codex or retired spec builds this shape too, but the runner refuses
+    // it before anything starts.
     if let Some(bot) = kronbot {
         args.extend([
             "--agents".into(),
             {
                 let mut agent_bot = bot.clone();
-                if effective_runtime_for_bot(bot) != spec.kind {
+                if !same_runtime(&effective_runtime_for_bot(bot), &spec) {
                     agent_bot.default_model = None;
                 }
                 agents_json(&agent_bot).to_string()
@@ -299,12 +317,15 @@ pub fn build_invocation_with_hook(
             args.push("--dangerously-skip-permissions".into());
         }
     }
+    add_local_settings_env(&mut args, &spec, model.map(String::as_str));
     if kronbot.is_some() {
         args.extend(["-p".into(), prompt]);
     }
     Invocation {
         program: "claude",
         runtime: spec.kind,
+        model: model.cloned(),
+        spec,
         ignored_tools,
         args,
         secret_keys,
@@ -313,6 +334,30 @@ pub fn build_invocation_with_hook(
         memory_read_only: false,
         pinned_settings: false,
         ask_first: ask.is_some(),
+    }
+}
+
+/// A Codex spec (only ever true with the `codex` feature).
+fn is_codex(spec: &RuntimeSpec) -> bool {
+    cfg!(feature = "codex") && spec.kind == RuntimeKind::Codex
+}
+
+/// Codex `--profile` and `--oss --local-provider` from the spec.
+#[cfg(feature = "codex")]
+fn codex_runtime_args(args: &mut Vec<String>, spec: &RuntimeSpec) {
+    if let Some(profile) = &spec.codex_profile {
+        args.extend(["--profile".into(), profile.clone()]);
+    }
+    if let Some(provider) = spec.local_provider {
+        args.extend([
+            "--oss".into(),
+            "--local-provider".into(),
+            match provider {
+                LocalProvider::Ollama => "ollama",
+                LocalProvider::Lmstudio => "lmstudio",
+            }
+            .into(),
+        ]);
     }
 }
 
@@ -341,10 +386,10 @@ pub fn layout2_tools<'a>(job: &'a Job, bot: &'a Kronbot) -> Option<&'a Vec<Strin
 }
 
 /// The runtime cannot write memory this run: a Claude tool allowlist on
-/// Codex or Gemini fails closed to read-only (`-s read-only`, `plan`),
-/// unless the job asked for skip-permissions.
+/// Codex fails closed to read-only (`-s read-only`), unless the job asked
+/// for skip-permissions.
 pub fn forced_read_only(job: &Job, bot: &Kronbot) -> bool {
-    effective_runtime(job, Some(bot)).kind != RuntimeKind::Claude
+    is_codex(&effective_runtime(job, Some(bot)))
         && layout2_tools(job, bot).is_some()
         && !job.dangerously_skip_permissions
 }
@@ -423,7 +468,7 @@ pub fn scoped_file_tools(
 }
 
 /// Layout 2 (spec §5.1): the memory block travels by file (Claude) or stdin
-/// (Codex, Gemini), never in the arguments. Plain jobs and layout 1 bots
+/// (Codex), never in the arguments. Plain jobs and layout 1 bots
 /// use [`build_invocation`].
 pub fn build_invocation_layout2(input: Layout2Input<'_>) -> Invocation {
     let Layout2Input {
@@ -439,12 +484,12 @@ pub fn build_invocation_layout2(input: Layout2Input<'_>) -> Invocation {
     } = input;
     let ask = ask_hook.filter(|_| job.ask_first);
     let spec = effective_runtime(job, Some(bot));
-    let bot_model = (effective_runtime_for_bot(bot) == spec.kind)
+    let bot_model = same_runtime(&effective_runtime_for_bot(bot), &spec)
         .then_some(bot.default_model.as_ref())
         .flatten();
     let model = job.model.as_ref().or(bot_model);
     let tools = layout2_tools(job, bot);
-    let ignored_tools = tools.is_some() && spec.kind != RuntimeKind::Claude;
+    let ignored_tools = is_codex(&spec) && tools.is_some();
     let mut secret_keys: Vec<String> = Vec::new();
     for key in job.secret_keys.iter().chain(&bot.default_secret_keys) {
         if !secret_keys.contains(key) {
@@ -453,55 +498,29 @@ pub fn build_invocation_layout2(input: Layout2Input<'_>) -> Invocation {
     }
     let memory_dir_arg = memory_dir.to_string_lossy().into_owned();
     let mut args: Vec<String> = Vec::new();
-    if spec.kind != RuntimeKind::Claude {
-        if spec.kind == RuntimeKind::Codex {
-            args.extend(["exec".into(), "--skip-git-repo-check".into()]);
-        }
+    #[cfg(feature = "codex")]
+    if spec.kind == RuntimeKind::Codex {
+        args.extend(["exec".into(), "--skip-git-repo-check".into()]);
         if let Some(model) = model {
             args.extend(["-m".into(), model.clone()]);
         }
         let read_only = ignored_tools && !job.dangerously_skip_permissions;
-        let stdin = if spec.kind == RuntimeKind::Codex {
-            if let Some(profile) = &spec.codex_profile {
-                args.extend(["--profile".into(), profile.clone()]);
-            }
-            if let Some(provider) = spec.local_provider {
-                args.extend([
-                    "--oss".into(),
-                    "--local-provider".into(),
-                    match provider {
-                        LocalProvider::Ollama => "ollama",
-                        LocalProvider::Lmstudio => "lmstudio",
-                    }
-                    .into(),
-                ]);
-            }
-            if job.dangerously_skip_permissions {
-                args.push("--dangerously-bypass-approvals-and-sandbox".into());
-            } else if read_only {
-                args.extend(["-s".into(), "read-only".into()]);
-            } else {
-                args.extend(["-s".into(), "workspace-write".into()]);
-            }
-            args.extend(["--add-dir".into(), memory_dir_arg]);
-            // No prompt argument: `codex exec` reads the prompt from stdin.
-            compose_prompt(bot, Some(context_text), &task)
+        codex_runtime_args(&mut args, &spec);
+        if job.dangerously_skip_permissions {
+            args.push("--dangerously-bypass-approvals-and-sandbox".into());
+        } else if read_only {
+            args.extend(["-s".into(), "read-only".into()]);
         } else {
-            if job.dangerously_skip_permissions {
-                args.push("--yolo".into());
-            } else if read_only {
-                args.extend(["--approval-mode".into(), "plan".into()]);
-            } else {
-                args.extend(["--approval-mode".into(), "auto_edit".into()]);
-            }
-            args.extend(["--include-directories".into(), memory_dir_arg]);
-            // The task is appended to what Gemini reads on stdin.
-            args.push(format!("--prompt={task}"));
-            compose_identity(bot, Some(context_text))
-        };
+            args.extend(["-s".into(), "workspace-write".into()]);
+        }
+        args.extend(["--add-dir".into(), memory_dir_arg]);
+        // No prompt argument: `codex exec` reads the prompt from stdin.
+        let stdin = compose_prompt(bot, Some(context_text), &task);
         return Invocation {
             program: spec.kind.binary(),
             runtime: spec.kind,
+            model: model.cloned(),
+            spec,
             ignored_tools,
             args,
             secret_keys,
@@ -513,7 +532,7 @@ pub fn build_invocation_layout2(input: Layout2Input<'_>) -> Invocation {
         };
     }
     let mut agent_bot = bot.clone();
-    if effective_runtime_for_bot(bot) != spec.kind {
+    if !same_runtime(&effective_runtime_for_bot(bot), &spec) {
         agent_bot.default_model = None;
     }
     args.extend([
@@ -579,10 +598,13 @@ pub fn build_invocation_layout2(input: Layout2Input<'_>) -> Invocation {
             args.push("--dangerously-skip-permissions".into());
         }
     }
+    add_local_settings_env(&mut args, &spec, model.map(String::as_str));
     args.extend(["-p".into(), task]);
     Invocation {
         program: "claude",
         runtime: spec.kind,
+        model: model.cloned(),
+        spec,
         ignored_tools,
         args,
         secret_keys,
@@ -641,7 +663,7 @@ pub struct UpkeepInput<'a> {
     pub pin_settings: bool,
     /// A memory block for the answering runs: the file it was written to
     /// and its text. Claude reads it by file (`block_via_file`) or as an
-    /// argument; Codex and Gemini get it on stdin before the prompt.
+    /// argument; Codex gets it on stdin before the prompt.
     pub context: Option<(&'a Path, &'a str)>,
     pub block_via_file: bool,
 }
@@ -649,9 +671,10 @@ pub struct UpkeepInput<'a> {
 /// An upkeep run (sleep, fix pass, test answer, judge, draft, priming
 /// probe): never skip-permissions, no secrets, no `--agents`, no extra
 /// directory, cwd = `workdir`. ([`build_upkeep_invocation_with`] can split
-/// the cwd from the folder it reads: then Gemini gets that folder with
-/// `--include-directories` and every runtime gets its path in the prompt.) Claude gets path-scoped file tools for
-/// `workdir` only. With pinning on (the default).
+/// the cwd from the folder it reads: then every runtime gets its path in
+/// the prompt.) Claude gets path-scoped file tools for `workdir` only. With
+/// pinning on (the default). A local bot also gets the Ollama env block in
+/// `--settings`.
 pub fn build_upkeep_invocation(
     bot: &Kronbot,
     kind: UpkeepKind,
@@ -686,8 +709,8 @@ pub fn build_upkeep_invocation_with(input: UpkeepInput<'_>) -> Invocation {
         context,
         block_via_file,
     } = input;
-    let runtime = effective_runtime_for_bot(bot);
-    let spec = bot.default_runtime.clone();
+    let spec = effective_runtime_for_bot(bot);
+    let runtime = spec.kind;
     let mut args: Vec<String> = Vec::new();
     let cwd = Some(workdir.to_string_lossy().into_owned());
     let prompt = if read_dir == workdir {
@@ -698,54 +721,28 @@ pub fn build_upkeep_invocation_with(input: UpkeepInput<'_>) -> Invocation {
             read_dir.display()
         )
     };
-    if runtime != RuntimeKind::Claude {
+    #[cfg(feature = "codex")]
+    if runtime == RuntimeKind::Codex {
         let full = match context {
             Some((_, text)) => format!("{text}\n\n---\n\n{prompt}"),
             None => prompt,
         };
-        if runtime == RuntimeKind::Codex {
-            args.extend(["exec".into(), "--skip-git-repo-check".into()]);
-            if let Some(model) = model {
-                args.extend(["-m".into(), model.to_string()]);
-            }
-            if let Some(spec) = &spec {
-                if let Some(profile) = &spec.codex_profile {
-                    args.extend(["--profile".into(), profile.clone()]);
-                }
-                if let Some(provider) = spec.local_provider {
-                    args.extend([
-                        "--oss".into(),
-                        "--local-provider".into(),
-                        match provider {
-                            LocalProvider::Ollama => "ollama",
-                            LocalProvider::Lmstudio => "lmstudio",
-                        }
-                        .into(),
-                    ]);
-                }
-            }
-            let sandbox = if kind.writes() {
-                "workspace-write"
-            } else {
-                "read-only"
-            };
-            args.extend(["-s".into(), sandbox.into()]);
-        } else {
-            if let Some(model) = model {
-                args.extend(["-m".into(), model.to_string()]);
-            }
-            let mode = if kind.writes() { "auto_edit" } else { "plan" };
-            args.extend(["--approval-mode".into(), mode.into()]);
-            if read_dir != workdir {
-                args.extend([
-                    "--include-directories".into(),
-                    read_dir.to_string_lossy().into_owned(),
-                ]);
-            }
+        args.extend(["exec".into(), "--skip-git-repo-check".into()]);
+        if let Some(model) = model {
+            args.extend(["-m".into(), model.to_string()]);
         }
+        codex_runtime_args(&mut args, &spec);
+        let sandbox = if kind.writes() {
+            "workspace-write"
+        } else {
+            "read-only"
+        };
+        args.extend(["-s".into(), sandbox.into()]);
         return Invocation {
             program: runtime.binary(),
             runtime,
+            spec,
+            model: model.map(str::to_owned),
             ignored_tools: false,
             args,
             secret_keys: Vec::new(),
@@ -788,10 +785,13 @@ pub fn build_upkeep_invocation_with(input: UpkeepInput<'_>) -> Invocation {
     if let Some(model) = model {
         args.extend(["--model".into(), model.to_string()]);
     }
+    add_local_settings_env(&mut args, &spec, model);
     args.extend(["-p".into(), prompt]);
     Invocation {
         program: "claude",
         runtime,
+        spec,
+        model: model.map(str::to_owned),
         ignored_tools: false,
         args,
         secret_keys: Vec::new(),
@@ -803,11 +803,13 @@ pub fn build_upkeep_invocation_with(input: UpkeepInput<'_>) -> Invocation {
     }
 }
 
-fn effective_runtime_for_bot(bot: &Kronbot) -> RuntimeKind {
+/// A Kronbot's own runtime: its `default_runtime`, else Claude Code on the
+/// subscription. Upkeep runs use it; a job's model inherits the bot's
+/// `default_model` only when [`same_runtime`] holds against it.
+fn effective_runtime_for_bot(bot: &Kronbot) -> RuntimeSpec {
     bot.default_runtime
-        .as_ref()
-        .map(|s| s.kind)
-        .unwrap_or(RuntimeKind::Claude)
+        .clone()
+        .unwrap_or_else(RuntimeSpec::claude)
 }
 
 #[cfg(test)]
@@ -851,32 +853,22 @@ mod tests {
             }
         }
         let line = "Your memory folder (read only): /data/kronbots/b/memory";
-        let mut b = bot();
+        let b = bot();
         let claude = build_upkeep_invocation_with(input(&b, cwd, mem));
         assert_eq!(claude.cwd.as_deref(), Some("/data/kronbots/b/upkeep/x"));
         assert!(claude
             .args
             .contains(&"Read(//data/kronbots/b/memory/**)".to_string()));
         assert!(claude.args.last().unwrap().contains(line));
-        b.default_runtime = Some(runtime(RuntimeKind::Codex));
-        let codex = build_upkeep_invocation_with(input(&b, cwd, mem));
-        assert_eq!(codex.cwd.as_deref(), Some("/data/kronbots/b/upkeep/x"));
-        assert!(codex.args.windows(2).any(|w| w == ["-s", "read-only"]));
-        assert!(codex.stdin.as_deref().unwrap().contains(line));
-        b.default_runtime = Some(runtime(RuntimeKind::Retired(
-            crate::runtime::RetiredRuntime::Gemini,
-        )));
-        let gemini = build_upkeep_invocation_with(input(&b, cwd, mem));
-        assert_eq!(gemini.cwd.as_deref(), Some("/data/kronbots/b/upkeep/x"));
-        assert!(gemini
-            .args
-            .windows(2)
-            .any(|w| w == ["--approval-mode", "plan"]));
-        assert!(gemini
-            .args
-            .windows(2)
-            .any(|w| w == ["--include-directories", "/data/kronbots/b/memory"]));
-        assert!(gemini.stdin.as_deref().unwrap().contains(line));
+        #[cfg(feature = "codex")]
+        {
+            let mut b = b;
+            b.default_runtime = Some(runtime(RuntimeKind::Codex));
+            let codex = build_upkeep_invocation_with(input(&b, cwd, mem));
+            assert_eq!(codex.cwd.as_deref(), Some("/data/kronbots/b/upkeep/x"));
+            assert!(codex.args.windows(2).any(|w| w == ["-s", "read-only"]));
+            assert!(codex.stdin.as_deref().unwrap().contains(line));
+        }
     }
 
     #[test]
@@ -1013,7 +1005,10 @@ mod tests {
         j.dangerously_skip_permissions = false;
         j
     }
-    use crate::runtime::{LocalProvider, RuntimeKind};
+    #[cfg(feature = "codex")]
+    use crate::runtime::LocalProvider;
+    use crate::runtime::RuntimeKind;
+    #[cfg(feature = "codex")]
     #[test]
     fn codex_plain_golden() {
         let mut j = runtime_job(RuntimeKind::Codex);
@@ -1035,6 +1030,7 @@ mod tests {
             ]
         );
     }
+    #[cfg(feature = "codex")]
     #[test]
     fn codex_local_ollama_golden() {
         let mut j = runtime_job(RuntimeKind::Codex);
@@ -1062,6 +1058,7 @@ mod tests {
             .windows(2)
             .any(|a| a == ["--local-provider", "lmstudio"]));
     }
+    #[cfg(feature = "codex")]
     #[test]
     fn codex_profile_golden() {
         let mut j = runtime_job(RuntimeKind::Codex);
@@ -1080,6 +1077,7 @@ mod tests {
             ]
         );
     }
+    #[cfg(feature = "codex")]
     #[test]
     fn codex_skip_permissions_uses_bypass_flag() {
         let mut j = runtime_job(RuntimeKind::Codex);
@@ -1095,6 +1093,7 @@ mod tests {
             ]
         );
     }
+    #[cfg(feature = "codex")]
     #[test]
     fn codex_normal_permissions() {
         assert_eq!(
@@ -1109,49 +1108,7 @@ mod tests {
             ]
         );
     }
-    #[test]
-    fn gemini_plain_golden() {
-        let mut j = runtime_job(RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini));
-        j.model = Some("gemini-2.5-pro".into());
-        let i = build_invocation(&j, "<prompt>".into(), None, None);
-        assert_eq!(i.program, "gemini");
-        assert_eq!(
-            i.runtime,
-            RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini)
-        );
-        assert_eq!(
-            i.args,
-            [
-                "-m",
-                "gemini-2.5-pro",
-                "--approval-mode",
-                "auto_edit",
-                "--prompt=<prompt>"
-            ]
-        );
-    }
-    #[test]
-    fn gemini_skip_permissions_uses_yolo() {
-        let mut j = runtime_job(RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini));
-        j.dangerously_skip_permissions = true;
-        assert_eq!(
-            build_invocation(&j, "task".into(), None, None).args,
-            ["--yolo", "--prompt=task"]
-        );
-    }
-    #[test]
-    fn gemini_normal_permissions() {
-        assert_eq!(
-            build_invocation(
-                &runtime_job(RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini)),
-                "task".into(),
-                None,
-                None
-            )
-            .args,
-            ["--approval-mode", "auto_edit", "--prompt=task"]
-        );
-    }
+    #[cfg(feature = "codex")]
     #[test]
     fn codex_kronbot_composes_prompt_and_add_dir() {
         let mut b = bot();
@@ -1182,41 +1139,18 @@ mod tests {
         assert_eq!(i.secret_keys, ["A", "B", "C"]);
         assert_eq!(i.cwd, Some("/job".into()));
     }
-    #[test]
-    fn gemini_kronbot_uses_include_directories() {
-        let mut b = bot();
-        b.default_tools = None;
-        let i = build_invocation(
-            &runtime_job(RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini)),
-            "task".into(),
-            Some(&b),
-            Some(Path::new("/memory")),
-        );
-        assert_eq!(
-            i.args,
-            vec![
-                "--approval-mode".to_owned(),
-                "auto_edit".into(),
-                "--include-directories".into(),
-                "/memory".into(),
-                format!(
-                    "--prompt=# You are Writer, Write\nBe brief\n\n{}\n\n---\n\n# Task\ntask",
-                    memory_contract(Path::new("/memory"), 4000)
-                )
-            ]
-        );
-    }
+    #[cfg(feature = "codex")]
     #[test]
     fn bot_model_not_leaked_across_runtimes() {
         let mut b = bot();
         b.default_model = Some("opus".into());
-        for kind in [
-            RuntimeKind::Codex,
-            RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini),
-        ] {
-            let i = build_invocation(&runtime_job(kind), "task".into(), Some(&b), None);
-            assert!(!i.args.iter().any(|a| a == "opus" || a == "-m"));
-        }
+        let i = build_invocation(
+            &runtime_job(RuntimeKind::Codex),
+            "task".into(),
+            Some(&b),
+            None,
+        );
+        assert!(!i.args.iter().any(|a| a == "opus" || a == "-m"));
         b.default_runtime = Some(runtime(RuntimeKind::Codex));
         b.default_model = Some("gpt-6.1-sol".into());
         let mut j = runtime_job(RuntimeKind::Claude);
@@ -1245,21 +1179,18 @@ mod tests {
         j.runtime = Some(runtime(RuntimeKind::Claude));
         assert_eq!(effective_runtime(&j, Some(&b)).kind, RuntimeKind::Claude);
     }
+    #[cfg(feature = "codex")]
     #[test]
     fn ignored_tools_flag_set_for_codex() {
-        for kind in [
-            RuntimeKind::Codex,
-            RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini),
-        ] {
-            let mut j = runtime_job(kind);
-            j.allowed_tools = Some(vec!["Read".into(), "Bash".into()]);
-            assert!(build_invocation(&j, "".into(), None, None).ignored_tools);
-            j.allowed_tools = None;
-            assert!(!build_invocation(&j, "".into(), None, None).ignored_tools);
-            assert!(build_invocation(&j, "".into(), Some(&bot()), None).ignored_tools);
-        }
+        let mut j = runtime_job(RuntimeKind::Codex);
+        j.allowed_tools = Some(vec!["Read".into(), "Bash".into()]);
+        assert!(build_invocation(&j, "".into(), None, None).ignored_tools);
+        j.allowed_tools = None;
+        assert!(!build_invocation(&j, "".into(), None, None).ignored_tools);
+        assert!(build_invocation(&j, "".into(), Some(&bot()), None).ignored_tools);
         assert!(!build_invocation(&job(), "".into(), None, None).ignored_tools);
     }
+    #[cfg(feature = "codex")]
     #[test]
     fn prompt_starting_with_dash_stays_a_prompt() {
         let i = build_invocation(
@@ -1269,13 +1200,6 @@ mod tests {
             None,
         );
         assert_eq!(&i.args[i.args.len() - 2..], ["--", "- item one"]);
-        let i = build_invocation(
-            &runtime_job(RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini)),
-            "- item one".into(),
-            None,
-            None,
-        );
-        assert_eq!(i.args.last().unwrap(), "--prompt=- item one");
     }
     #[test]
     fn compose_prompt_optional_sections() {
@@ -1286,10 +1210,7 @@ mod tests {
             "# You are Writer\nBe brief\n\n---\n\n# Task\ntask"
         );
         b.memory_enabled = false;
-        for kind in [
-            RuntimeKind::Codex,
-            RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini),
-        ] {
+        for kind in [RuntimeKind::Claude, RuntimeKind::Codex] {
             let i = build_invocation(
                 &runtime_job(kind),
                 "task".into(),
@@ -1300,6 +1221,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "codex")]
     #[test]
     fn tool_allowlist_on_other_runtime_fails_closed_to_read_only() {
         let mut j = runtime_job(RuntimeKind::Codex);
@@ -1308,14 +1230,6 @@ mod tests {
         let a = build_invocation(&j, "t".into(), None, None).args;
         assert!(a.windows(2).any(|w| w == ["-s", "read-only"]), "{a:?}");
         assert!(!a.iter().any(|x| x == "workspace-write"));
-        let mut g = runtime_job(RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini));
-        g.allowed_tools = Some(vec!["Read".into()]);
-        g.dangerously_skip_permissions = false;
-        let a = build_invocation(&g, "t".into(), None, None).args;
-        assert!(
-            a.windows(2).any(|w| w == ["--approval-mode", "plan"]),
-            "{a:?}"
-        );
         // Explicit skip-permissions still wins.
         j.dangerously_skip_permissions = true;
         let a = build_invocation(&j, "t".into(), None, None).args;
@@ -1424,6 +1338,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "codex")]
     #[test]
     fn layout2_codex_prompt_on_stdin_not_in_args() {
         let b = bot();
@@ -1460,37 +1375,13 @@ mod tests {
     }
 
     #[test]
-    fn layout2_gemini_stdin_and_prompt_flag() {
-        let mut b = bot();
-        b.default_tools = None;
-        let j = runtime_job(RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini));
-        let i = l2(&j, &b, "MEMORY BLOCK", false, true);
-        assert_eq!(i.program, "gemini");
-        assert_eq!(
-            i.args,
-            [
-                "--approval-mode",
-                "auto_edit",
-                "--include-directories",
-                MEM,
-                "--prompt=Do the round"
-            ]
-        );
-        let stdin = i.stdin.unwrap();
-        assert_eq!(stdin, compose_identity(&b, Some("MEMORY BLOCK")));
-        assert!(stdin.starts_with("# You are Writer, Write\nBe brief"));
-        assert!(!stdin.contains("Do the round"));
-        assert!(!forced_read_only(&j, &b));
-    }
-
-    #[test]
     fn no_memory_text_in_argv_layout2() {
         let mut b = bot();
         let text = "OWNER PROFILE SENTINEL\nfact SENTINEL-2";
         for kind in [
             RuntimeKind::Claude,
+            #[cfg(feature = "codex")]
             RuntimeKind::Codex,
-            RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini),
         ] {
             let mut j = l2_job();
             j.runtime = Some(runtime(kind));
@@ -1528,14 +1419,17 @@ mod tests {
                 .any(|a| a == "--dangerously-skip-permissions"));
         }
         // On Codex the text only reaches stdin.
-        let mut c = runtime_job(RuntimeKind::Codex);
-        c.allowed_tools = None;
-        let mut cb = bot();
-        cb.default_tools = None;
-        assert_eq!(
-            l2(&c, &cb, "", false, true).args,
-            l2(&c, &cb, hostile, false, true).args
-        );
+        #[cfg(feature = "codex")]
+        {
+            let mut c = runtime_job(RuntimeKind::Codex);
+            c.allowed_tools = None;
+            let mut cb = bot();
+            cb.default_tools = None;
+            assert_eq!(
+                l2(&c, &cb, "", false, true).args,
+                l2(&c, &cb, hostile, false, true).args
+            );
+        }
     }
 
     #[test]
@@ -1728,11 +1622,14 @@ mod tests {
         assert!(!i.ask_first);
         assert!(!i.args.iter().any(|a| a == "bypassPermissions"));
         // Another runtime never gets the Claude hook.
-        let mut j = runtime_job(RuntimeKind::Codex);
-        j.ask_first = true;
-        let i = build_invocation_with_hook(&j, "t".into(), None, None, Some(&hook()));
-        assert!(!i.ask_first);
-        assert!(!i.args.iter().any(|a| a == "--settings"));
+        #[cfg(feature = "codex")]
+        {
+            let mut j = runtime_job(RuntimeKind::Codex);
+            j.ask_first = true;
+            let i = build_invocation_with_hook(&j, "t".into(), None, None, Some(&hook()));
+            assert!(!i.ask_first);
+            assert!(!i.args.iter().any(|a| a == "--settings"));
+        }
     }
 
     fn boxed_hook() -> (AskHook, serde_json::Value) {
@@ -1850,6 +1747,230 @@ mod tests {
                 || a == "--settings"
                 || a == "--permission-mode"
                 || a == "--dangerously-skip-permissions"));
+        }
+    }
+
+    // ---- Claude Code on Ollama (local runs) ----
+
+    fn settings_count(args: &[String]) -> usize {
+        args.iter().filter(|a| *a == "--settings").count()
+    }
+
+    fn local_job(model: &str) -> Job {
+        let mut j = job();
+        j.runtime = Some(RuntimeSpec::ollama());
+        j.model = Some(model.into());
+        j
+    }
+
+    fn local_bot(model: &str) -> Kronbot {
+        let mut b = bot();
+        b.default_runtime = Some(RuntimeSpec::ollama());
+        b.default_model = Some(model.into());
+        b
+    }
+
+    #[test]
+    fn merge_settings_env_adds_or_merges_one_settings() {
+        let env = crate::ollama::settings_env("m");
+        let mut args = vec!["-p".to_string(), "--settings".into(), "--model".into()];
+        merge_settings_env(&mut args, env.clone());
+        assert_eq!(settings_count(&args), 2, "the prompt word stays a prompt");
+        assert_eq!(args[3], "--settings");
+        assert_eq!(
+            settings_of(&args[3..])["env"],
+            serde_json::Value::Object(env.clone())
+        );
+        let mut args = vec![
+            "--settings".to_string(),
+            r#"{"hooks":{},"env":{"KEEP":"1","ANTHROPIC_BASE_URL":"https://x"}}"#.into(),
+        ];
+        merge_settings_env(&mut args, env.clone());
+        assert_eq!(settings_count(&args), 1);
+        let settings = settings_of(&args);
+        assert_eq!(settings["hooks"], serde_json::json!({}));
+        assert_eq!(settings["env"]["KEEP"], "1");
+        assert_eq!(
+            settings["env"]["ANTHROPIC_BASE_URL"],
+            crate::ollama::OLLAMA_BASE_URL
+        );
+    }
+
+    #[test]
+    fn local_job_has_settings_env() {
+        let j = local_job("qwen3:4b");
+        for i in [
+            build_invocation(&j, "task".into(), None, None),
+            build_invocation(&j, "task".into(), Some(&bot()), Some(Path::new("/memory"))),
+        ] {
+            assert_eq!(i.program, "claude");
+            assert_eq!(i.spec, RuntimeSpec::ollama());
+            assert_eq!(i.model.as_deref(), Some("qwen3:4b"));
+            assert!(i.args.windows(2).any(|w| w == ["--model", "qwen3:4b"]));
+            assert_eq!(settings_count(&i.args), 1, "{:?}", i.args);
+            assert_eq!(
+                settings_of(&i.args)["env"],
+                serde_json::Value::Object(crate::ollama::settings_env("qwen3:4b"))
+            );
+        }
+        // The bot's prompt stays last.
+        let i = build_invocation(&j, "task".into(), Some(&bot()), None);
+        assert_eq!(&i.args[i.args.len() - 2..], ["-p", "task"]);
+    }
+
+    #[test]
+    fn local_ask_first_merges_into_one_settings() {
+        let (h, sandbox) = boxed_hook();
+        let mut j = local_job("qwen3:4b");
+        j.dangerously_skip_permissions = false;
+        j.ask_first = true;
+        j.boxed = true;
+        let i = build_invocation_with_hook(&j, "t".into(), Some(&bot()), None, Some(&h));
+        assert!(i.ask_first);
+        assert_eq!(settings_count(&i.args), 1, "{:?}", i.args);
+        let settings = settings_of(&i.args);
+        assert_eq!(settings["disableAllHooks"], false);
+        assert!(settings["hooks"]["PreToolUse"].is_array());
+        assert_eq!(settings["sandbox"], sandbox);
+        assert_eq!(
+            settings["env"],
+            serde_json::Value::Object(crate::ollama::settings_env("qwen3:4b"))
+        );
+        // Layout 2 too.
+        let mut j2 = l2_job();
+        j2.runtime = Some(RuntimeSpec::ollama());
+        j2.model = Some("qwen3:4b".into());
+        j2.ask_first = true;
+        j2.boxed = true;
+        let b = bot();
+        let i = build_invocation_layout2(Layout2Input {
+            job: &j2,
+            task: "Do the round".into(),
+            bot: &b,
+            memory_dir: Path::new(MEM),
+            context_file: Path::new(CTX),
+            context_text: "",
+            pin_settings: true,
+            claude_block_via_file: true,
+            ask_hook: Some(&h),
+        });
+        assert_eq!(settings_count(&i.args), 1, "{:?}", i.args);
+        let settings = settings_of(&i.args);
+        assert!(settings["hooks"].is_object() && settings["sandbox"].is_object());
+        assert_eq!(settings["env"]["CLAUDE_CODE_SUBAGENT_MODEL"], "qwen3:4b");
+    }
+
+    #[test]
+    fn local_layout2_and_upkeep_have_settings_env() {
+        let b = local_bot("qwen3:4b");
+        let mut j = l2_job();
+        j.runtime = None;
+        j.model = None;
+        let expected = serde_json::Value::Object(crate::ollama::settings_env("qwen3:4b"));
+        let i = l2(&j, &b, "MEMORY BLOCK", true, true);
+        assert!(i.pinned_settings);
+        assert!(i
+            .args
+            .windows(3)
+            .any(|w| w[0] == "--setting-sources" && w[1].is_empty()));
+        assert!(i.args.windows(2).any(|w| w == ["--model", "qwen3:4b"]));
+        assert_eq!(settings_count(&i.args), 1);
+        assert_eq!(settings_of(&i.args)["env"], expected);
+        assert_eq!(&i.args[i.args.len() - 2..], ["-p", "Do the round"]);
+        let work = Path::new("/data/kronbots/b/consolidations/c/work");
+        let u = build_upkeep_invocation(&b, UpkeepKind::Sleep, work, "do it", Some("qwen3:4b"));
+        assert_eq!(u.spec, RuntimeSpec::ollama());
+        assert_eq!(u.model.as_deref(), Some("qwen3:4b"));
+        assert_eq!(
+            &u.args[..3],
+            ["--strict-mcp-config", "--setting-sources", ""]
+        );
+        assert_eq!(settings_count(&u.args), 1);
+        assert_eq!(settings_of(&u.args)["env"], expected);
+        assert_eq!(&u.args[u.args.len() - 2..], ["-p", "do it"]);
+    }
+
+    #[test]
+    fn subscription_args_unchanged() {
+        // The goldens above hold the exact args; here: a subscription run
+        // carries its spec and model and never gets a settings env.
+        let i = build_invocation(&job(), "t".into(), Some(&bot()), None);
+        assert_eq!(i.spec, RuntimeSpec::claude());
+        assert_eq!(i.model.as_deref(), Some("sonnet"));
+        assert_eq!(settings_count(&i.args), 0);
+        let u = build_upkeep_invocation(&bot(), UpkeepKind::Sleep, Path::new("/w"), "x", None);
+        assert_eq!(u.spec, RuntimeSpec::claude());
+        assert_eq!(u.model, None);
+        assert_eq!(settings_count(&u.args), 0);
+        let l = l2(&l2_job(), &bot(), "", true, true);
+        assert_eq!(settings_count(&l.args), 0);
+    }
+
+    #[test]
+    fn claude_job_under_local_bot_is_subscription() {
+        let b = local_bot("qwen3:4b");
+        let mut j = job();
+        j.model = None;
+        j.runtime = Some(RuntimeSpec::claude());
+        let i = build_invocation(&j, "t".into(), Some(&b), None);
+        assert_eq!(i.spec, RuntimeSpec::claude());
+        assert_eq!(i.model, None);
+        assert_eq!(settings_count(&i.args), 0, "{:?}", i.args);
+        assert!(
+            !i.args.iter().any(|a| a.contains("qwen3:4b")),
+            "{:?}",
+            i.args
+        );
+        // Null: same as the Kronbot, so local with the bot's model.
+        j.runtime = None;
+        let i = build_invocation(&j, "t".into(), Some(&b), None);
+        assert_eq!(i.spec, RuntimeSpec::ollama());
+        assert!(i.args.windows(2).any(|w| w == ["--model", "qwen3:4b"]));
+        assert_eq!(settings_count(&i.args), 1);
+    }
+
+    #[test]
+    fn bot_model_not_used_across_local_and_subscription() {
+        // Subscription bot, local job without a model: no "opus" on Ollama.
+        let mut b = bot();
+        b.default_model = Some("opus".into());
+        let mut j = job();
+        j.model = None;
+        j.runtime = Some(RuntimeSpec::ollama());
+        let i = build_invocation(&j, "t".into(), Some(&b), None);
+        assert_eq!(i.model, None);
+        assert!(!i.args.iter().any(|a| a.contains("opus")), "{:?}", i.args);
+        let mut l = l2_job();
+        l.model = None;
+        l.runtime = Some(RuntimeSpec::ollama());
+        let i = l2(&l, &b, "", false, true);
+        assert_eq!(i.model, None);
+        assert!(!i.args.iter().any(|a| a.contains("opus")), "{:?}", i.args);
+        // Local bot, subscription job: the Ollama model stays off the CLI.
+        let b = local_bot("qwen3:4b");
+        l.runtime = Some(RuntimeSpec::claude());
+        let i = l2(&l, &b, "", false, true);
+        assert_eq!(i.model, None);
+        assert!(
+            !i.args.iter().any(|a| a.contains("qwen3:4b")),
+            "{:?}",
+            i.args
+        );
+    }
+
+    #[cfg(not(feature = "codex"))]
+    #[test]
+    fn unsupported_specs_build_claude_shape_without_the_feature() {
+        for kind in [
+            RuntimeKind::Codex,
+            RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini),
+        ] {
+            let i = build_invocation(&runtime_job(kind), "t".into(), None, None);
+            assert_eq!(i.program, "claude");
+            assert_eq!(i.runtime, kind);
+            assert_eq!(i.spec.kind, kind);
+            assert!(crate::runtime::runtime_support(&i.spec).is_err());
+            assert!(!i.ignored_tools);
         }
     }
 }

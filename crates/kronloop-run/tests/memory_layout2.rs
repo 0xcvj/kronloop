@@ -326,8 +326,10 @@ fn identity_then_owner_profile_first_on_all_three_runtimes() {
     }
     assert!(!args.iter().any(|a| a.contains("PROFILE-MARKER-9")));
 
-    // Codex and Gemini: identity, then profile, then the rest, on stdin.
-    for kind in ["codex", "gemini"] {
+    // Codex: identity, then profile, then the rest, on stdin.
+    #[cfg(feature = "codex")]
+    {
+        let kind = "codex";
         let job = h.job(&format!("{kind}-job"), "Check the deploy plan.");
         h.sql(&format!(
             "UPDATE jobs SET runtime='{{\"kind\":\"{kind}\"}}', allowed_tools=NULL WHERE id='{job}'"
@@ -667,6 +669,7 @@ fn run_loading_external_memory_is_exposed_playbook_hit_held() {
 
 // ---- read-only ----
 
+#[cfg(feature = "codex")]
 #[test]
 fn forced_read_only_runtime_logs_memory_read_only() {
     let h = H::new();
