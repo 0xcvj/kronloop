@@ -24,6 +24,14 @@ pub enum RuleKey {
     InstallSoftware,
     /// An owner's own command prefix; the string is the rule's id.
     Custom(String),
+    /// A boxed job's file tool writes outside its folders (Boxed spec
+    /// §4.4). Never stored in `ask_rules` and never returned by `check`:
+    /// `boxing::check_box` raises it.
+    OutsideFolders,
+    /// A boxed job's shell command asks to run outside its box
+    /// (`dangerouslyDisableSandbox`). Like `OutsideFolders`, only
+    /// `boxing::check_box` raises it.
+    OutsideBox,
 }
 
 impl RuleKey {
@@ -37,6 +45,8 @@ impl RuleKey {
             RuleKey::RunAsAdmin => "run_as_admin".into(),
             RuleKey::InstallSoftware => "install_software".into(),
             RuleKey::Custom(id) => format!("custom:{id}"),
+            RuleKey::OutsideFolders => "outside_folders".into(),
+            RuleKey::OutsideBox => "outside_box".into(),
         }
     }
 
@@ -48,6 +58,8 @@ impl RuleKey {
             "spend_money" => RuleKey::SpendMoney,
             "run_as_admin" => RuleKey::RunAsAdmin,
             "install_software" => RuleKey::InstallSoftware,
+            "outside_folders" => RuleKey::OutsideFolders,
+            "outside_box" => RuleKey::OutsideBox,
             _ => {
                 let id = s.strip_prefix("custom:")?;
                 if id.is_empty() {
@@ -70,6 +82,8 @@ impl RuleKey {
             RuleKey::RunAsAdmin => "Run as admin",
             RuleKey::InstallSoftware => "Install or remove software",
             RuleKey::Custom(_) => "Own pattern",
+            RuleKey::OutsideFolders => "Write outside its folders",
+            RuleKey::OutsideBox => "Run outside its box",
         }
     }
 
@@ -83,6 +97,8 @@ impl RuleKey {
             RuleKey::RunAsAdmin => "runs as admin",
             RuleKey::InstallSoftware => "installs or removes software",
             RuleKey::Custom(_) => "matches your rule",
+            RuleKey::OutsideFolders => "writes outside its folders",
+            RuleKey::OutsideBox => "runs a command outside its box",
         }
     }
 
@@ -96,7 +112,15 @@ impl RuleKey {
             RuleKey::RunAsAdmin => 4,
             RuleKey::InstallSoftware => 5,
             RuleKey::Custom(_) => 6,
+            RuleKey::OutsideFolders => 7,
+            RuleKey::OutsideBox => 8,
         }
+    }
+
+    /// The two box keys: they apply whenever a job is boxed, are not in
+    /// `ask_rules` and can't be switched off.
+    pub fn is_box_rule(&self) -> bool {
+        matches!(self, RuleKey::OutsideFolders | RuleKey::OutsideBox)
     }
 }
 
@@ -147,7 +171,10 @@ pub struct Match {
 /// The first enabled rule that matches `call`, in the order of the key
 /// list (custom rules last, in the order given).
 pub fn check(call: &ToolCall, rules: &[Rule]) -> Option<Match> {
-    let mut enabled: Vec<&Rule> = rules.iter().filter(|r| r.enabled).collect();
+    let mut enabled: Vec<&Rule> = rules
+        .iter()
+        .filter(|r| r.enabled && !r.key.is_box_rule())
+        .collect();
     enabled.sort_by_key(|r| r.key.rank());
     if enabled.is_empty() {
         return None;
@@ -462,6 +489,7 @@ fn bash_matches(rule: &Rule, c: &Cmd) -> bool {
         RuleKey::RunAsAdmin => c.admin || matches!(c.name(), "sudo" | "doas" | "su" | "pkexec"),
         RuleKey::InstallSoftware => installs_software(c),
         RuleKey::Custom(_) => custom_matches(rule.pattern.as_deref(), c),
+        RuleKey::OutsideFolders | RuleKey::OutsideBox => false,
     }
 }
 
