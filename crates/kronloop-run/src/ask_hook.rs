@@ -48,9 +48,12 @@ pub const REFUSED_BY_OWNER: &str = "Refused by your owner.";
 pub const REFUSED_TOO_LITTLE_TIME: &str = "Refused: the job has too little time left to ask.";
 pub const REFUSED_COULD_NOT_CHECK: &str = "Refused: Kronloop could not check this action.";
 pub const REFUSED_OFF_LIMITS: &str = "Refused: that file is off limits to bots.";
+pub const REFUSED_COMMAND_TOO_LONG: &str =
+    "Refused: that command is too long to show for approval. Split it into shorter steps.";
 
-/// A box summary (a path or a command) is cut at this many characters,
-/// like the matcher's.
+/// A box summary is at most this many characters, like the matcher's. A
+/// path is cut; a command to run outside the box must fit whole, because
+/// "Allow once" runs all of it unboxed.
 const BOX_SUMMARY_MAX_CHARS: usize = 500;
 
 /// "Refused: no answer within <N> minutes."
@@ -122,20 +125,9 @@ pub fn job_box(dirs: &Dirs, job: &Job) -> Result<BoxConfig> {
     ))
 }
 
-/// `text` cut to the summary length; a cut command says how long it was.
-fn box_summary(text: &str, command: bool) -> String {
-    let total = text.chars().count();
-    if total <= BOX_SUMMARY_MAX_CHARS {
-        return text.to_string();
-    }
-    if !command {
-        return text.chars().take(BOX_SUMMARY_MAX_CHARS).collect();
-    }
-    let marker = format!(" … (full command: {total} characters)");
-    let room = BOX_SUMMARY_MAX_CHARS.saturating_sub(marker.chars().count());
-    let mut out: String = text.chars().take(room).collect();
-    out.push_str(&marker);
-    out
+/// A path cut to the summary length.
+fn path_summary(path: &str) -> String {
+    path.chars().take(BOX_SUMMARY_MAX_CHARS).collect()
 }
 
 /// Claude's `PreToolUse` deny answer.
@@ -237,12 +229,23 @@ async fn decide(input: &[u8], hook_limit: Instant) -> Result<Option<String>> {
         BoxVerdict::AskOutsideFolders { path } => {
             let key = RuleKey::OutsideFolders;
             let name = rule_name(&key, None);
-            (key, box_summary(&path, false), name)
+            (key, path_summary(&path), name)
         }
         BoxVerdict::AskOutsideBox { command } => {
+            // Fail closed: the owner approves exactly what runs unboxed, so
+            // a command the card can't show whole is refused, not cut.
+            let shown = log_writer::mask_text(&command, &masks);
+            let total = shown.chars().count();
+            if total > BOX_SUMMARY_MAX_CHARS {
+                log(format!(
+                    "ask first: refused, command to run outside its box too long to show ({total} characters)"
+                ))
+                .await;
+                return Ok(Some(REFUSED_COMMAND_TOO_LONG.into()));
+            }
             let key = RuleKey::OutsideBox;
             let name = rule_name(&key, None);
-            (key, box_summary(&command, true), name)
+            (key, command, name)
         }
         BoxVerdict::Inside => {
             let stored = repo.ask_rules_list().await?;

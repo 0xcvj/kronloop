@@ -1114,3 +1114,60 @@ async fn hook_box_checks_skip_unboxed_jobs() {
     }
     assert!(h.asks(&run.id).await.is_empty());
 }
+
+#[tokio::test]
+async fn hook_escape_too_long_is_refused() {
+    let h = h().await;
+    let b = box_dirs();
+    let job = h.boxed_job("boxed", &b.work).await;
+    let run = h.run_row(&job).await;
+    let home = b.home.to_string_lossy().into_owned();
+    // One character over the card: refused at once, no row, one log line.
+    let long = format!("echo {}", "a".repeat(496));
+    assert_eq!(long.chars().count(), 501);
+    let input = hook_json(
+        "Bash",
+        &b.work,
+        serde_json::json!({ "command": long, "dangerouslyDisableSandbox": true }),
+    );
+    let out = h
+        .hook(Some(&run.id), &input, &[("HOME", home.clone())])
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(
+        stdout(&out),
+        deny_json(
+            "Refused: that command is too long to show for approval. Split it into shorter steps."
+        )
+    );
+    assert_eq!(
+        ask_hook::REFUSED_COMMAND_TOO_LONG,
+        "Refused: that command is too long to show for approval. Split it into shorter steps."
+    );
+    assert!(h.asks(&run.id).await.is_empty());
+    let log = std::fs::read_to_string(&run.log_path).unwrap();
+    assert_eq!(
+        log.lines().filter(|l| l.contains("too long")).count(),
+        1,
+        "{log}"
+    );
+    // Exactly at the limit: it asks, and the card shows the whole command.
+    let fits = format!("echo {}", "b".repeat(495));
+    assert_eq!(fits.chars().count(), 500);
+    let input = hook_json(
+        "Bash",
+        &b.work,
+        serde_json::json!({ "command": fits, "dangerouslyDisableSandbox": true }),
+    );
+    let child = h.hook(Some(&run.id), &input, &[("HOME", home)]);
+    let row = h.wait_pending(&run.id).await;
+    assert_eq!(row.rule_key, "outside_box");
+    assert_eq!(row.input, fits);
+    assert!(!row.input.contains('…'));
+    h.repo
+        .ask_decide(&row.id, AskDecision::Denied, "app")
+        .await
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(stdout(&out), deny_json(REFUSED_BY_OWNER));
+}
