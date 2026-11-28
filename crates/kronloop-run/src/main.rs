@@ -287,7 +287,10 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
     }
     // A Kronbot job without a working folder works in its bot's folder: set
     // once here, so the invocation, the box, the hook and the spawn agree
-    // (`jobs.cwd` stays as saved).
+    // (`jobs.cwd` stays as saved). The folder is made if it went missing.
+    if let (None, Some(bot)) = (&job.cwd, &job.kronbot_id) {
+        std::fs::create_dir_all(dirs.kronbot_dir(bot)).context("create the bot's folder")?;
+    }
     let job = job.with_run_cwd(&dirs);
 
     let prompt_path = PathBuf::from(&job.prompt_path);
