@@ -26,6 +26,11 @@ export function AskCard({ request, title }: { request: AskRequest; title: string
     });
   }
 
+  // A boxed job's write outside its folders shows the path it wants to write (the
+  // card's input for a file tool); a command leaving the box has no folder.
+  const folder = request.rule_key === "outside_folders" ? request.input
+    : request.rule_key === "outside_box" ? "outside its box"
+    : request.cwd;
   const isJob = request.chat_turn_id === null;
   const footer = isJob && request.deadline_at !== null
     ? `If you don't answer by ${clock(request.deadline_at)} (${waitMinutes(request.created_at, request.deadline_at)} min), it's refused and the job goes on without it.`
@@ -47,9 +52,9 @@ export function AskCard({ request, title }: { request: AskRequest; title: string
           <dt className="text-muted-foreground">Why it asks</dt>{" "}
           <dd>{ruleWhy(request.rule_key)} · rule: {ruleLabel(request.rule_key, rules)}</dd>
         </div>
-        {request.cwd && <div data-testid="ask-folder" className="flex flex-wrap gap-x-2">
+        {folder && <div data-testid="ask-folder" className="flex flex-wrap gap-x-2">
           <dt className="text-muted-foreground">Folder</dt>{" "}
-          <dd className="font-mono text-xs leading-5">{request.cwd}</dd>
+          {request.rule_key === "outside_box" ? <dd>{folder}</dd> : <dd className="font-mono text-xs leading-5">{folder}</dd>}
         </div>}
       </dl>
       <div className="flex flex-wrap items-center gap-3 pt-1">

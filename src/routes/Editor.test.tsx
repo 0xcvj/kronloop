@@ -8,7 +8,9 @@ import type { Job } from "@/types/relay";
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+const platform = vi.hoisted(() => ({ windows: false }));
+vi.mock("@/lib/platform", () => ({ isWindows: () => platform.windows }));
+afterEach(() => { cleanup(); vi.restoreAllMocks(); platform.windows = false; });
 beforeEach(() => { sessionStorage.clear(); });
 
 function renderFields() {
@@ -91,9 +93,13 @@ function renderNew(path: string, notifier: "none" | "desktop" = "desktop") {
 const permissions = () => screen.getByRole("radiogroup", { name: "Permissions" });
 const choice = (name: string) => within(permissions()).getByRole("radio", { name });
 
-it("editor_permissions_new_kronbot_job_defaults_to_ask_first", async () => {
+it("editor_permissions_new_kronbot_job_defaults_to_boxed", async () => {
   renderNew("/editor/new?kronbot=bot1");
-  await waitFor(() => expect(choice("Full access, ask first")).toHaveAttribute("aria-checked", "true"));
+  await waitFor(() => expect(choice("Boxed, ask first")).toHaveAttribute("aria-checked", "true"));
+  // Four options, Boxed first.
+  expect(within(permissions()).getAllByRole("radio").map(radio => radio.textContent))
+    .toEqual(["Boxed, ask first", "Full access, ask first", "Tool list", "Skip all checks"]);
+  expect(choice("Full access, ask first")).toHaveAttribute("aria-checked", "false");
   expect(choice("Tool list")).toHaveAttribute("aria-checked", "false");
   expect(choice("Skip all checks")).toHaveAttribute("aria-checked", "false");
   // The tools field shows only for "Tool list".
@@ -104,6 +110,71 @@ it("editor_permissions_new_kronbot_job_defaults_to_ask_first", async () => {
   expect(screen.queryByLabelText("Tools (comma separated)")).not.toBeInTheDocument();
 });
 
+it("editor_box_folders_only_for_boxed_add_remove_and_save", async () => {
+  const job = {
+    id: "j1", name: "Morning scan", cron: "0 9 * * *", prompt_path: "", enabled: true, model: null, cwd: "/home/you/site", allowed_tools: null, mcp: null, env: null,
+    timeout_sec: 3600, dangerously_skip_permissions: false, post_run_hook: null, secret_keys: [], deleted_at: null, created_at: 0, updated_at: 0,
+    runtime: null, kronbot_id: "bot1", kind: "user", memory_access: "write", env_mode: "inherit", ask_first: true, boxed: true, box_folders: ["/home/you/notes"],
+  };
+  let refuse = true;
+  routeInvoke(invoke, {
+    get_job: () => job, get_prompt: () => "Scan", list_kronbots: () => [fakeBot()], list_jobs: () => [job], list_secret_names: () => [],
+    memory_get_notifier: () => ({ notifier: "desktop" }), memory_job_collisions: () => [],
+    update_job: () => {
+      if (refuse) { refuse = false; throw { kind: "validation", field: "box_folders", message: "/home/you/notes/.ssh: inside a folder bots can't read" }; }
+      return job;
+    },
+  });
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <MemoryRouter initialEntries={["/editor/j1"]}><Routes><Route path="/editor/:id" element={<Editor />} /></Routes></MemoryRouter>
+  </QueryClientProvider>);
+  await waitFor(() => expect(choice("Boxed, ask first")).toHaveAttribute("aria-checked", "true"));
+  const list = screen.getByRole("list", { name: "Folders it may change" });
+  // The working folder comes first, always in, with no remove button.
+  const rows = within(list).getAllByRole("listitem");
+  expect(rows[0]).toHaveTextContent("/home/you/site");
+  expect(rows[0]).toHaveTextContent("Always included");
+  expect(within(rows[0]).queryByRole("button")).not.toBeInTheDocument();
+  expect(rows[1]).toHaveTextContent("/home/you/notes");
+
+  // Only for Boxed.
+  fireEvent.click(choice("Full access, ask first"));
+  expect(screen.queryByRole("list", { name: "Folders it may change" })).not.toBeInTheDocument();
+  fireEvent.click(choice("Boxed, ask first"));
+
+  // A relative path is refused inline; an absolute one is added.
+  const input = screen.getByLabelText("Folder to add");
+  fireEvent.change(input, { target: { value: "projects/site" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  expect(screen.getByText("Use a full path, like /home/you/project")).toBeInTheDocument();
+  expect(within(screen.getByRole("list", { name: "Folders it may change" })).getAllByRole("listitem")).toHaveLength(2);
+  fireEvent.change(input, { target: { value: "/home/you/drafts" } });
+  expect(screen.queryByText("Use a full path, like /home/you/project")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  expect(screen.getByRole("list", { name: "Folders it may change" })).toHaveTextContent("/home/you/drafts");
+  expect((input as HTMLInputElement).value).toBe("");
+  fireEvent.click(screen.getByRole("button", { name: "Remove /home/you/notes" }));
+  expect(screen.getByRole("list", { name: "Folders it may change" })).not.toHaveTextContent("/home/you/notes");
+
+  // A server refusal on the list shows under the list.
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_job", { id: "j1", patch: expect.objectContaining({ ask_first: true, boxed: true, box_folders: ["/home/you/drafts"], dangerously_skip_permissions: false }) }));
+  expect(await screen.findByTestId("box-folders-error")).toHaveTextContent("/home/you/notes/.ssh: inside a folder bots can't read");
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("Saved")).toBeInTheDocument();
+  expect(screen.queryByTestId("box-folders-error")).not.toBeInTheDocument();
+});
+
+it("editor_permissions_windows_disables_boxed_and_defaults_to_full", async () => {
+  platform.windows = true;
+  renderNew("/editor/new?kronbot=bot1");
+  await waitFor(() => expect(choice("Full access, ask first")).toHaveAttribute("aria-checked", "true"));
+  expect(choice("Boxed, ask first")).toBeDisabled();
+  expect(choice("Boxed, ask first")).toHaveAttribute("aria-checked", "false");
+  expect(screen.getByText("On Windows, bots aren't boxed. Set up WSL to box them.")).toBeInTheDocument();
+  expect(screen.queryByRole("list", { name: "Folders it may change" })).not.toBeInTheDocument();
+});
+
 it("editor_permissions_plain_new_job_defaults_to_tool_list", async () => {
   renderNew("/editor/new");
   await waitFor(() => expect(choice("Tool list")).toHaveAttribute("aria-checked", "true"));
@@ -112,9 +183,11 @@ it("editor_permissions_plain_new_job_defaults_to_tool_list", async () => {
 
 it("editor_permissions_non_claude_runtime_disables_ask_first", async () => {
   renderNew("/editor/new?kronbot=bot1");
-  await waitFor(() => expect(choice("Full access, ask first")).toHaveAttribute("aria-checked", "true"));
+  await waitFor(() => expect(choice("Boxed, ask first")).toHaveAttribute("aria-checked", "true"));
   fireEvent.click(screen.getByRole("radio", { name: "Codex" }));
+  expect(choice("Boxed, ask first")).toBeDisabled();
   expect(choice("Full access, ask first")).toBeDisabled();
+  expect(choice("Boxed, ask first")).toHaveAttribute("aria-checked", "false");
   expect(choice("Full access, ask first")).toHaveAttribute("aria-checked", "false");
   expect(screen.getByText("Needs Claude Code")).toBeInTheDocument();
 });
@@ -131,7 +204,7 @@ it("editor_permissions_notifier_none_hint_links_to_alerts", async () => {
 it("editor_permissions_no_hint_with_desktop_alerts", async () => {
   renderNew("/editor/new?kronbot=bot1", "desktop");
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("memory_get_notifier"));
-  await waitFor(() => expect(choice("Full access, ask first")).toHaveAttribute("aria-checked", "true"));
+  await waitFor(() => expect(choice("Boxed, ask first")).toHaveAttribute("aria-checked", "true"));
   expect(screen.queryByRole("note", { name: "No alerts" })).not.toBeInTheDocument();
 });
 
@@ -151,5 +224,5 @@ it("editor_permissions_skip_all_checks_saves_dangerously_skip_permissions", asyn
   await waitFor(() => expect(choice("Full access, ask first")).toHaveAttribute("aria-checked", "true"));
   fireEvent.click(choice("Skip all checks"));
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_job", { id: "j1", patch: expect.objectContaining({ dangerously_skip_permissions: true, ask_first: false }) }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_job", { id: "j1", patch: expect.objectContaining({ dangerously_skip_permissions: true, ask_first: false, boxed: false }) }));
 });

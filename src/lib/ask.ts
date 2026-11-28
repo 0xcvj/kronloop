@@ -10,20 +10,26 @@ export const BUILT_IN_RULES = [
   { key: "install_software", label: "Install or remove software", why: "installs or removes software", example: "apt, brew, npm -g, pip --user" },
 ] as const;
 
+/** The two box rules: always on while a job is boxed, so Settings shows them without switches. */
+export const BOX_RULES = [
+  { key: "outside_folders", label: "Write outside its folders", why: "writes outside its folders" },
+  { key: "outside_box", label: "Run outside its box", why: "runs a command outside its box" },
+] as const;
+
 export function isCustomRule(key: string): boolean {
   return key.startsWith("custom:");
 }
 
 /** "Push to git"; an own pattern reads "Own pattern <p>" (the pattern from the rule list when known). */
 export function ruleLabel(key: string, rules?: StoredRule[]): string {
-  const builtIn = BUILT_IN_RULES.find(rule => rule.key === key);
+  const builtIn = BUILT_IN_RULES.find(rule => rule.key === key) ?? BOX_RULES.find(rule => rule.key === key);
   if (builtIn) return builtIn.label;
   const pattern = rules?.find(rule => rule.key === key)?.pattern;
   return pattern ? `Own pattern ${pattern}` : "Own pattern";
 }
 
 export function ruleWhy(key: string): string {
-  return BUILT_IN_RULES.find(rule => rule.key === key)?.why ?? "matches your rule";
+  return (BUILT_IN_RULES.find(rule => rule.key === key) ?? BOX_RULES.find(rule => rule.key === key))?.why ?? "matches your rule";
 }
 
 /** "22:29" in the device's own time zone. */
