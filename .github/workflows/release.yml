@@ -56,8 +56,6 @@ jobs:
       #   macOS:   APPLE_CERTIFICATE (base64 .p12), APPLE_CERTIFICATE_PASSWORD,
       #            APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_PASSWORD (app-specific),
       #            APPLE_TEAM_ID   → signed + notarized .dmg
-      #   Windows: WINDOWS_CERTIFICATE (base64 .pfx), WINDOWS_CERTIFICATE_PASSWORD
-      #            → signed .msi/.exe (also set bundle.windows.certificateThumbprint)
       # The APPLE_* secrets go only to the `Build Tauri` step's env (not to
       # GITHUB_ENV, which every later step would see). That step unsets them
       # when APPLE_CERTIFICATE is empty, because Tauri treats an empty
@@ -102,8 +100,6 @@ jobs:
             target/${{ matrix.target }}/release/bundle/**/*.deb
             target/${{ matrix.target }}/release/bundle/**/*.rpm
             target/${{ matrix.target }}/release/bundle/**/*.dmg
-            target/${{ matrix.target }}/release/bundle/**/*.msi
-            target/${{ matrix.target }}/release/bundle/**/*.exe
 
   release:
     needs: build
@@ -142,7 +138,6 @@ jobs:
 
             **Install**
             - **macOS** (Apple Silicon and Intel): open the `.dmg` and drag Kronloop to Applications. These builds are unsigned: on first launch, right-click Kronloop.app → Open → Open.
-            - **Windows**: run the `.msi` (or `-setup.exe`). Unsigned: SmartScreen → More info → Run anyway.
             - **Linux**: `sudo apt install ./Kronloop_*_amd64.deb` (Debian/Ubuntu), the `.rpm` (Fedora), or `chmod +x Kronloop_*.AppImage` and run it.
 
             The `kronloopctl` CLI is installed next to the app (`/usr/bin/kronloopctl` with the .deb/.rpm). Run `kronloopctl --help`.
