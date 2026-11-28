@@ -137,7 +137,7 @@ Settings shape (from the 2.1.332 schema text): `sandbox.{enabled, failIfUnavaila
 | `git init` + `git commit` in the work folder | works |
 | Claude retries with `dangerouslyDisableSandbox: true` | the hook sees the flag in `tool_input`; its deny is obeyed (with `allowUnsandboxedCommands` true and false) |
 | Hook allows that retry | the command runs **outside** the box (so "Allow once" works) |
-| `denyRead` on the data folder + `allowRead` on `kronbots/<me>` + `denyWrite` on its `memory-snapshots` | own notes readable and writable; `kronloop.db` and the other bot's notes invisible; snapshots read-only (checked ~02:10) |
+| `denyRead` on the data folder + `allowRead` on `kronbots/<me>` + `denyWrite` on its `memory-snapshots` | own notes readable and writable; `kronloop.db` and the other bot's notes invisible; snapshots read-only (checked 2026-11-28 ~02:50 CET) |
 | Write tool to a path outside the folders | **written** — file tools are not boxed; the hook must check them (§4.4) |
 
 ## 9. Build order (plan after approval and step 0)
