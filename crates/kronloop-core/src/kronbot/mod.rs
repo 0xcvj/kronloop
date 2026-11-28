@@ -60,10 +60,30 @@ pub struct KronbotPatch {
     pub instructions: Option<String>,
     pub working_style: Option<String>,
     pub avatar_color: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::job::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub default_runtime: Option<Option<crate::runtime::RuntimeSpec>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::job::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub default_model: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::job::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub default_tools: Option<Option<Vec<String>>>,
     pub default_secret_keys: Option<Vec<String>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::job::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub default_cwd: Option<Option<String>>,
     pub memory_enabled: Option<bool>,
     pub memory_char_limit: Option<i64>,

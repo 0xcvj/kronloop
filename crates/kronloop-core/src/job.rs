@@ -138,6 +138,17 @@ pub struct NewJob {
     pub box_folders: Option<Vec<String>>,
 }
 
+/// Patch fields of type `Option<Option<T>>`: a missing key stays `None`
+/// (no change, via `#[serde(default)]`) and an explicit JSON `null` becomes
+/// `Some(None)` (clear). Plain serde reads both as `None`.
+pub fn double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct JobPatch {
     pub memory_access: Option<MemoryAccess>,
@@ -146,19 +157,115 @@ pub struct JobPatch {
     pub cron: Option<String>,
     pub prompt_body: Option<String>,
     pub enabled: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub runtime: Option<Option<crate::runtime::RuntimeSpec>>,
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub model: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub cwd: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub allowed_tools: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub mcp: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub env: Option<Option<std::collections::BTreeMap<String, String>>>,
     pub timeout_sec: Option<i64>,
     pub dangerously_skip_permissions: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub post_run_hook: Option<Option<String>>,
     pub secret_keys: Option<Vec<String>>,
     pub run_once: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub kronbot_id: Option<Option<String>>,
     pub ask_first: Option<bool>,
     pub boxed: Option<bool>,
     pub box_folders: Option<Vec<String>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn patch(json: &str) -> JobPatch {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn job_patch_missing_keys_are_no_change() {
+        assert_eq!(patch("{}"), JobPatch::default());
+    }
+
+    #[test]
+    fn job_patch_null_clears_and_value_sets() {
+        assert_eq!(patch(r#"{"cwd": null}"#).cwd, Some(None));
+        assert_eq!(patch(r#"{"cwd": "/x"}"#).cwd, Some(Some("/x".into())));
+        assert_eq!(patch(r#"{"kronbot_id": null}"#).kronbot_id, Some(None));
+        assert_eq!(
+            patch(r#"{"kronbot_id": "kb1"}"#).kronbot_id,
+            Some(Some("kb1".into()))
+        );
+        let all = patch(
+            r#"{"runtime": null, "model": null, "cwd": null, "allowed_tools": null,
+                "mcp": null, "env": null, "post_run_hook": null, "kronbot_id": null}"#,
+        );
+        assert_eq!(all.runtime, Some(None));
+        assert_eq!(all.model, Some(None));
+        assert_eq!(all.allowed_tools, Some(None));
+        assert_eq!(all.mcp, Some(None));
+        assert_eq!(all.env, Some(None));
+        assert_eq!(all.post_run_hook, Some(None));
+    }
+
+    #[test]
+    fn job_patch_round_trips_clear_and_no_change() {
+        let p = JobPatch {
+            cwd: Some(None),
+            model: Some(Some("m".into())),
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&p).unwrap();
+        assert_eq!(json["cwd"], serde_json::Value::Null);
+        assert!(json.get("kronbot_id").is_none());
+        assert_eq!(serde_json::from_value::<JobPatch>(json).unwrap(), p);
+    }
+
+    #[test]
+    fn job_kronbot_patch_null_clears() {
+        let p: crate::kronbot::KronbotPatch =
+            serde_json::from_str(r#"{"default_cwd": null}"#).unwrap();
+        assert_eq!(p.default_cwd, Some(None));
+        assert_eq!(p.default_model, None);
+    }
 }
