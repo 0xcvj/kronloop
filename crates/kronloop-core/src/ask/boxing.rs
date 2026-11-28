@@ -38,18 +38,35 @@ pub const NEVER_READABLE: &[&str] = &[
 /// snapshots: inside the bot's folder, but not the bot's to write.
 const MEMORY_SNAPSHOTS: &str = "memory-snapshots";
 
-/// Names inside each write root (temp folders excepted) that make code run
-/// later as the owner: git hooks and config, Claude's and editors' project
-/// settings, MCP servers, direnv. A file-tool write there asks like a write
-/// outside the folders.
+/// Paths at the top of each write root (temp folders excepted) that the
+/// shell may not write when they exist as the box is built (`denyWrite`):
+/// they make code run later as the owner (git hooks, config and gitdir
+/// redirects, Claude's and editors' project settings, MCP servers, direnv).
+/// Not all of `.git`, or `git commit` in the box breaks.
+///
+/// Known limits, for the shell only (file tools ask, see
+/// `PROTECTED_DIR_NAMES`): nested repos, anything on this list made during
+/// the run (`git init`), and a `.git` *file* (gitdir redirect) made during
+/// the run are not covered.
 pub const PROTECTED_IN_ROOTS: &[&str] = &[
     ".git/hooks",
     ".git/config",
+    ".git/commondir",
+    ".git/info",
+    ".git/modules",
     ".claude",
     ".mcp.json",
     ".envrc",
     ".vscode",
 ];
+
+/// A file-tool write with one of these as a path component below its write
+/// root (any depth, so nested repos too) asks like a write outside the
+/// folders. Compared case-insensitively on every platform.
+const PROTECTED_DIR_NAMES: &[&str] = &[".git", ".claude", ".vscode"];
+
+/// The same for these file names, at any depth.
+const PROTECTED_FILE_NAMES: &[&str] = &[".mcp.json", ".envrc"];
 
 /// One boxed run's box. All paths are canonical (symlinks followed).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,9 +86,8 @@ pub struct BoxConfig {
     pub tmp_roots: Vec<PathBuf>,
     /// Paths the shell may not write though they are inside a write root:
     /// the bot's `memory-snapshots/`, then the `PROTECTED_IN_ROOTS` that
-    /// exist when the box is built. Limit: a protected path made later
-    /// (`git init` in the run) is writable from the shell; file tools still
-    /// ask for it (`check_box`).
+    /// exist when the box is built (see its known limits; file tools still
+    /// ask, `check_box`).
     pub deny_write: Vec<PathBuf>,
 }
 
@@ -281,9 +297,28 @@ fn writable(p: &Path, cfg: &BoxConfig) -> bool {
             .read_exceptions
             .iter()
             .any(|e| p.starts_with(e.join(MEMORY_SNAPSHOTS)))
-        && !protected(&cfg.write_roots, &cfg.tmp_roots)
-            .iter()
-            .any(|x| p.starts_with(x))
+        && !has_protected_name(p, cfg)
+}
+
+/// `p` is, below a write root that is not a temp folder, inside a
+/// `PROTECTED_DIR_NAMES` folder or a `PROTECTED_FILE_NAMES` file.
+fn has_protected_name(p: &Path, cfg: &BoxConfig) -> bool {
+    cfg.write_roots
+        .iter()
+        .filter(|r| !cfg.tmp_roots.contains(r))
+        .filter_map(|r| p.strip_prefix(r).ok())
+        .any(|rel| {
+            let names: Vec<String> = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+                .collect();
+            names
+                .iter()
+                .any(|n| PROTECTED_DIR_NAMES.contains(&n.as_str()))
+                || names
+                    .last()
+                    .is_some_and(|n| PROTECTED_FILE_NAMES.contains(&n.as_str()))
+        })
 }
 
 fn shown(p: &Path) -> String {
@@ -882,6 +917,100 @@ mod tests {
     }
 
     #[test]
+    fn write_into_nested_repo_git_asks() {
+        let f = fx();
+        for rel in [
+            "sub/lib/.git/config",
+            "vendor/x/.git/hooks/pre-commit",
+            "a/b/c/.claude/settings.json",
+            "pkg/.vscode/tasks.json",
+            "pkg/.mcp.json",
+            "deep/dir/.envrc",
+        ] {
+            let p = f.work.join(rel);
+            assert_eq!(write(&f, &p), ask(&p), "{rel}");
+            let p = f.extra.join(rel);
+            assert_eq!(write(&f, &p), ask(&p), "{rel}");
+        }
+    }
+
+    #[test]
+    fn write_git_objects_via_file_tool_asks() {
+        let f = fx();
+        fs::create_dir_all(f.work.join(".git/objects")).unwrap();
+        for rel in [
+            ".git/objects/ab/cdef0123",
+            ".git/HEAD",
+            ".git/refs/heads/main",
+            ".git/info/attributes",
+            ".git",
+        ] {
+            let p = f.work.join(rel);
+            assert_eq!(write(&f, &p), ask(&p), "{rel}");
+        }
+    }
+
+    #[test]
+    fn protected_names_case_insensitive() {
+        let f = fx();
+        for rel in [
+            ".GIT/hooks/x",
+            ".Claude/settings.json",
+            ".VSCode/tasks.json",
+            ".MCP.json",
+            "sub/.EnvRC",
+            "sub/.Git/config",
+        ] {
+            let p = f.work.join(rel);
+            assert_eq!(write(&f, &p), ask(&p), "{rel}");
+        }
+    }
+
+    #[test]
+    fn sandbox_deny_write_covers_git_redirects() {
+        let f = fx();
+        for d in [
+            ".git/hooks",
+            ".git/info",
+            ".git/modules",
+            ".git/objects",
+            ".vscode",
+        ] {
+            fs::create_dir_all(f.work.join(d)).unwrap();
+        }
+        for file in [".git/config", ".git/commondir", ".git/HEAD", ".mcp.json"] {
+            fs::write(f.work.join(file), "").unwrap();
+        }
+        let cfg = box_config(
+            &f.home,
+            &f.data,
+            &f.bot,
+            &f.work,
+            std::slice::from_ref(&f.extra),
+            std::slice::from_ref(&f.tmp),
+        );
+        let s = |rel: &str| f.work.join(rel).to_string_lossy().to_string();
+        assert_eq!(
+            sandbox_settings(&cfg)["filesystem"]["denyWrite"],
+            json!([
+                f.bot.join("memory-snapshots").to_string_lossy(),
+                s(".git/hooks"),
+                s(".git/config"),
+                s(".git/commondir"),
+                s(".git/info"),
+                s(".git/modules"),
+                s(".mcp.json"),
+                s(".vscode"),
+            ])
+        );
+        // Not all of `.git`: `git commit` in the box writes objects and refs.
+        let deny = &cfg.deny_write;
+        assert!(!deny.contains(&f.work.join(".git")));
+        assert!(!deny.contains(&f.work.join(".git/objects")));
+        assert!(!deny.contains(&f.work.join(".git/HEAD")));
+    }
+
+    #[test]
     fn write_normal_file_in_repo_is_inside() {
         let f = fx();
         fs::create_dir_all(f.work.join(".git/hooks")).unwrap();
@@ -891,7 +1020,7 @@ mod tests {
             ".github/workflows/ci.yml",
             ".claudeignore",
             ".envrc.example",
-            ".git/HEAD",
+            ".gitattributes",
         ] {
             assert_eq!(write(&f, f.work.join(rel)), BoxVerdict::Inside, "{rel}");
         }
