@@ -1,4 +1,4 @@
-import { runtimeDescription } from "@/components/RuntimeFields";
+import { runtimeDescription, sameRuntime } from "@/components/RuntimeFields";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useJobs, useRunNow, useUpdateJob, useDeleteJob, useKronbots, useRuns, useAskPending } from "@/lib/queries";
@@ -141,6 +141,7 @@ export default function Home() {
                   key={j.id}
                   kronbot={kronbots.find(bot => bot.id === j.kronbot_id)}
                   runtime={j.runtime ?? kronbots.find(bot => bot.id === j.kronbot_id)?.default_runtime}
+                  model={jobModel(j, kronbots.find(bot => bot.id === j.kronbot_id))}
                   id={j.id}
                   name={j.name}
                   cron={j.cron}
@@ -193,7 +194,12 @@ function FilterPill({ label, count, active, onClick }: { label: string; count: n
   );
 }
 
-function JobRow({ last, runtime, kronbot, id, name, cron, enabled, isRunning, onRunNow }: { last: { text: string; ok: boolean } | null; runtime?: RuntimeSpec | null; kronbot?: Kronbot; id: string; name: string; cron: string; enabled: boolean; isRunning: boolean; onRunNow: () => void }) {
+/** The model a job runs with: its own, else its Kronbot's default when the runtime matches. */
+function jobModel(job: Job, bot?: Kronbot) {
+  return job.model ?? (bot && sameRuntime(job.runtime ?? bot.default_runtime, bot.default_runtime) ? bot.default_model : null);
+}
+
+function JobRow({ last, runtime, model, kronbot, id, name, cron, enabled, isRunning, onRunNow }: { last: { text: string; ok: boolean } | null; runtime?: RuntimeSpec | null; model?: string | null; kronbot?: Kronbot; id: string; name: string; cron: string; enabled: boolean; isRunning: boolean; onRunNow: () => void }) {
   const update = useUpdateJob(id);
   const remove = useDeleteJob();
   let schedule = cron;
@@ -206,7 +212,7 @@ function JobRow({ last, runtime, kronbot, id, name, cron, enabled, isRunning, on
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2">
           <Link to={`/editor/${id}`} className={`font-semibold hover:underline ${enabled ? "" : "text-muted-foreground"}`}>{name}</Link>
-          {runtime && runtime.kind !== "claude" && <span className="inline-flex h-5 items-center rounded border px-1.5 text-[11px] font-medium text-muted-foreground">{runtimeDescription(runtime)}</span>}
+          {runtime && (runtime.kind !== "claude" || runtime.local_provider) && <span className="inline-flex h-5 items-center rounded border px-1.5 text-[11px] font-medium text-muted-foreground">{runtimeDescription(runtime, model)}</span>}
         </div>
         <p className="mt-0.5 text-[13px] text-muted-foreground">{schedule} · <NextFire cron={cron} enabled={enabled} /></p>
       </div>

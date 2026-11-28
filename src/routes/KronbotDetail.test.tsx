@@ -120,3 +120,19 @@ it("reduced_motion_runs_no_tween", async () => {
     window.matchMedia = original;
   }
 });
+
+it("header_shows_local_runtime_with_model", async () => {
+  routeInvoke(invoke, {
+    get_kronbot: () => fakeBot({ default_runtime: { kind: "claude", local_provider: "ollama" }, default_model: "qwen3:4b" }),
+    list_jobs: () => [],
+    get_memory: () => ({ memory: "", history: "", char_limit: 4000 }),
+    list_memory_revisions: () => [],
+    memory_context_preview: () => contextPreview,
+    memory_list_entities: () => [],
+    memory_list_revisions: () => [],
+  });
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <MemoryRouter initialEntries={["/kronbots/bot1"]}><Routes><Route path="/kronbots/:id" element={<KronbotDetail />} /></Routes></MemoryRouter>
+  </QueryClientProvider>);
+  expect(await screen.findByText("Claude Code · Ollama · qwen3:4b")).toBeInTheDocument();
+});

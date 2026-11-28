@@ -104,3 +104,14 @@ it("a gemini Kronbot shows the notice and waits for a choice", async () => {
   fireEvent.click(screen.getByRole("radio", { name: "Subscription" }));
   expect(screen.getByRole("button", { name: "Save Kronbot" })).toBeEnabled();
 });
+
+it("leaving a gemini Kronbot runtime clears its default model", async () => {
+  api.updateKronbot.mockResolvedValue({ id: "b1" });
+  const bot = { id: "b1", name: "Old", role: "", instructions: "", working_style: "", default_runtime: { kind: "gemini" as const }, default_model: "gemini-2.5-pro", default_tools: null, default_secret_keys: [], default_cwd: null, memory_enabled: true, memory_char_limit: 4000, avatar_color: "#333" };
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><KronbotForm bot={bot as never} /></MemoryRouter></QueryClientProvider>);
+  expect(screen.getByLabelText("Default model")).toHaveValue("gemini-2.5-pro");
+  fireEvent.click(screen.getByRole("radio", { name: "Subscription" }));
+  expect(screen.getByLabelText("Default model")).toHaveValue("");
+  fireEvent.click(screen.getByRole("button", { name: "Save Kronbot" }));
+  await waitFor(() => expect(api.updateKronbot).toHaveBeenCalledWith("b1", expect.objectContaining({ default_runtime: null, default_model: null })));
+});

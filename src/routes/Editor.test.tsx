@@ -305,3 +305,12 @@ it("ollama down warning shows for a local job", async () => {
   });
   expect(await screen.findByText(/Ollama isn't running/)).toBeInTheDocument();
 });
+
+it("leaving a gemini runtime clears its model", async () => {
+  renderStored(storedJob({ kronbot_id: null, runtime: { kind: "gemini" }, model: "gemini-2.5-pro" }));
+  expect(await screen.findByDisplayValue("gemini-2.5-pro")).toBeInTheDocument();
+  fireEvent.click(runsOnChoice("Subscription"));
+  expect(screen.getByLabelText("Model")).toHaveValue("");
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_job", { id: "j1", patch: expect.objectContaining({ runtime: null, model: null }) }));
+});

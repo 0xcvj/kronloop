@@ -104,7 +104,7 @@ export function KronbotForm({ bot, onSaved }: { bot?: Kronbot; onSaved?: (id: st
     <div className="space-y-1"><Label htmlFor="kronbot-instructions">Instructions</Label><Textarea form="kronbot-profile" id="kronbot-instructions" rows={5} value={form.instructions} onChange={e => setForm({ ...form, instructions: e.target.value })} /></div>
     <div className="space-y-1"><Label htmlFor="kronbot-style">Working style</Label><Textarea form="kronbot-profile" id="kronbot-style" rows={2} value={form.working_style} onChange={e => setForm({ ...form, working_style: e.target.value })} /></div>
     <details className="rounded-md border bg-card p-4"><summary className="cursor-pointer text-sm font-semibold">Advanced</summary><div className="space-y-4 pt-4">
-      <RuntimeFields value={form.default_runtime} onChange={default_runtime => setForm({ ...form, default_runtime })} supported={supported} ollamaModels={ollamaModels} subject="This Kronbot"
+      <RuntimeFields value={form.default_runtime} onChange={default_runtime => setForm({ ...form, default_runtime, ...(runtimeSupported(form.default_runtime, supported) ? {} : { default_model: null }) })} supported={supported} ollamaModels={ollamaModels} subject="This Kronbot"
         modelField={({ list }) => <div className="space-y-1">
           <Label htmlFor="kronbot-model">Default model</Label>
           <Input form="kronbot-profile" id="kronbot-model" list={list} required={local} aria-invalid={needsModel || undefined} aria-describedby={needsModel ? "kronbot-model-needed" : undefined}

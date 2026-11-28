@@ -240,7 +240,11 @@ export default function Editor() {
           {needsModel && <p id="job-model-needed" className="text-[12.5px] font-medium text-destructive">{LOCAL_NEEDS_MODEL}</p>}
         </div>}
         toolsField={permission === "tools" && <div className="space-y-2"><Label htmlFor="job-tools">Tools (comma separated)</Label><Input id="job-tools" value={form.allowed_tools?.join(", ") ?? ""} placeholder={selectedKronbot?.default_tools?.join(", ") ?? "Claude Code default"} onChange={e => setForm({ ...form, allowed_tools: e.target.value ? e.target.value.split(",").map(tool => tool.trim()) : null })} /></div>}
-        value={runtime} onChange={setRuntime} />
+        value={runtime} onChange={next => {
+          // Leaving an old Gemini/Codex runtime: its model name means nothing to Claude Code.
+          if (!runtimeSupported(effectiveRuntime, supported)) setForm(prev => ({ ...prev, model: null }));
+          setRuntime(next);
+        }} />
         {isCodex && (form.allowed_tools?.length ?? 0) > 0 && (
           <div role="note" className="flex items-center gap-3 rounded-md border-l-[3px] border-amber-500 bg-amber-100 px-3 py-2 text-sm font-medium text-amber-800">
             <span className="flex-1">This job has a Claude Code tool list, which {runtimeLabel(effectiveRuntime)} can't enforce, so it runs read-only. Clear the list to let it edit files.</span>
