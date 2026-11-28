@@ -233,6 +233,11 @@ async fn decide(input: &[u8], hook_limit: Instant) -> Result<Option<String>> {
             let name = rule_name(&key, None);
             (key, path_summary(&path), name)
         }
+        BoxVerdict::AskProtectedName { path } => {
+            let key = RuleKey::ProtectedName;
+            let name = rule_name(&key, None);
+            (key, path_summary(&path), name)
+        }
         BoxVerdict::AskOutsideBox { command } => {
             // Fail closed: the owner approves exactly what runs unboxed, so
             // a command the card can't show whole is refused, not cut.
