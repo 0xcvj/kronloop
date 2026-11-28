@@ -2,6 +2,55 @@
 
 Written 2026-11-20 at the end of the M1 build session. Updated 2026-11-22 after the first M2 task. Updated 2026-11-24 after M2 wave 2.2 (Tasks 18–20 merged); the session stopped there on Jace's instruction. Updated 2026-11-24 in a second session after M2 waves 2.3–2.5: Tasks 21–24 are merged, so every M2 task is built. Updated 2026-11-27: the full suite ran on the M2 code, and the memory code moved from UTC days to device time (Jace's decision). **Start reading at "Session 2026-11-27 (day)" just below; older state follows.**
 
+## Session 2026-11-28 (00:00–01:15 CET): "Ask me first" BUILT and merged locally — START HERE
+
+Jace: "-go" on the design, "run it" on the plan. Spec `specs/2026-11-27-kronbot-ask-first-design.md` (APPROVED), plan `plans/2026-11-28-kronbot-ask-first.md` (Tasks 0–6, all done). Branch `feat/kronbot-memory`, tip = this handoff commit on top of `d459641`; **NOT pushed** (origin and `main` = `5286921`). Push or merge to main only on his word.
+
+**What exists now**
+- Kronbot jobs have `ask_first` (migration 0015). New Kronbot jobs on Claude default to it; existing jobs unchanged (goldens untouched and green).
+- An ask-first run starts Claude Code with `--permission-mode bypassPermissions --setting-sources user --settings <json>`; the JSON has `"disableAllHooks": false` and a `PreToolUse` hook `kronloop-run --ask-first` (timeout 1020 s).
+- The hook (`crates/kronloop-run/src/ask_hook.rs`) runs the matcher (`kronloop-core::ask::{shell,matcher}`): no match → allow (~11–13 ms with the DB, release build, measured); match → `ask_requests` row, waits up to 15 min (capped by the job's time left − 60 s; < 2 min left → refused at once), answers deny by itself before its own timeout, every error → deny.
+- The runner's watcher (`ask_watch.rs`) shows a notification with Deny / Allow once (Linux `notify-send --action`, macOS dialog) when `memory.notifier = desktop`; cancels pending requests when the run ends.
+- `kronloopctl ask list|allow|deny|rules|again`, `job add/update --ask-first on|off`; Tauri `ask_*` commands; app start cancels orphans.
+- Screens: AskCard, Home "Waiting for you", status bar "N waiting for you", run page refused callout + "Run again, allow this once", Settings → Ask me first (six switches + own patterns), Editor "Permissions" (Full access, ask first / Tool list / Skip all checks).
+- Trust policy back to `standard` (migration 0014, A11); setter `kronloopctl kronbot update <bot> --trust-policy standard|strict` and "Edits by this bot" in the Memory tab's Safety part; unreadable settings fall back to strict.
+
+**Real-CLI facts (coordinator, Jace's go, haiku, < $0.02 total; scratch hooks only, no Kronloop data):** hook runs in bypass mode; 10-min hold OK; **a hook past its timeout is fail-open** (command ran); **a project `.claude/settings*.json` with `disableAllHooks: true` switched the hook off** unless `--setting-sources user` + `"disableAllHooks": false` in `--settings` (then the deny held). Both are in the spec §4.3.
+
+**Checks rerun by the coordinator on the combined tree (01:12 CET):** fmt clean · clippy `-D warnings` clean · core lib `ask::` 46, `kronbot::invocation` 33, `memory::trust` 12, `memory::settings` 6, `health::` 26, `notifier::` 10, `localtime::` 10, `golden` 7, `memory_contract_exact_text` 1, `job` 24 · migrations 0010–0014: 4/2/1/1/1 · runner `--bins` 20, `--lib` 17, `--test ask_first` 16, `memory_layout2` 15, `sleep` 34, `integration` 38+1 failed then **39/39 on rerun** (see confusions) · kronloopctl `ask_cli` 7, `memory_cli` 30, `job_add` 1, `job_update` 3, `job_list` 2, `job_run_now` 1, `kronbot` 12, `exit_codes` 4 · Tauri `commands::ask` 2, `commands::jobs` 6, `commands::memory` 35 · `pnpm typecheck` clean · vitest 30 files, 177 passed. **Full workspace suite NOT run** (needs his go).
+
+**Not verified by anyone:** the app was not built or opened on this code; no Kronloop job ran with ask-first against the real Claude CLI (only scratch hooks); no notification shown on a real desktop; the macOS dialog never ran; MCP tool names in the hook input; that Claude passes the job's env (secrets) to the hook unchanged (the hook masks with what it sees); `"disableAllHooks": false` beating a `disableAllHooks: true` in the user's own `~/.claude/settings.json` (flag > user per docs, checked only for project/local files).
+
+**Open for Jace**
+1. Hand check in the preview (`~/.cache/kronbot-preview/run-preview.sh`, his OK first): a throwaway repo, a job "Full access, ask first" asking for `git push`; answer once by notification, once in the app, once let it time out (short debug wait); look at Settings → Ask me first and the Editor field; one MCP tool call.
+2. Push decision (branch is 30+ commits ahead of origin).
+3. Next builds per spec §12: remove Gemini + Codex (local model via Claude Code on Ollama), then "Contained". Chat P3: his 5 answers are still pending; chat spec §2 already follows ask-first.
+4. **Unsure list / coordinator calls:**
+   - Accepted limits (spec §8; not fixed on purpose): parser edge cases inside `$[ … ]` (quotes, `${…}`) flagged by the automated review after four hardening rounds; `--preallow` self-approval by a same-user bot (in-run refusal + single use only); a bot can edit `~/.claude/settings.json` or the DB itself.
+   - The hook allows a non-matching call when the run id is unknown (risky calls are denied); no run id at all → everything denied.
+   - "Already answered" shows in the card and as a toast (twice).
+   - "Run again, allow this once" acts on the first refused request when a run has several.
+   - Lane-written copy: toasts ("Allowed once.", "Denied. The bot was told.", "<Rule> now asks you first.", …), run-page callout lines, Permissions help lines, "This request no longer exists"; Codex skip text reworded to "Codex runs without approvals or file limits." (copy rule bans "sandbox").
+   - Placement: Home block inside the current Home (not the screen-03 redesign); "Ask me first" is a section on Settings; notifier hint links to `/owner`; shield icon grey (orange only on border, caps, count).
+   - Install examples show "pip --user"; plain `pip install` never asks (hook can't see a venv).
+   - `ask again` / redo refuses unless the request is denied or timed out and unused; new exit code 7 for a refused `--preallow`.
+   - `job add --ask-first on --runtime codex` is checked before creating (nothing saved).
+   - Trust setter lives on `kronbot update`, not `memory config` (that's global).
+
+**Follow-ups (small):** amber "ask first" lines in the run page's log view; `job get` / `kronbot show` text output lack `ask_first` / trust policy (JSON has them); runner start-up doesn't call `ask_cancel_orphans` (app start does); delete merged branches `km/ask-t1`…`t6`.
+
+**Known confusions this session**
+- `concurrent_second_run_exits_5` (runner integration) failed once in a sequential run and passed 3/3 alone and 39/39 on a rerun: it gives the first run only 300 ms to take its lock. Pre-existing timing flake.
+- `pnpm test -- --run <name>` does NOT filter in this repo; use `pnpm exec vitest run <names>`.
+- `kronloopctl --test job_run_now` fails with "DB unreachable" when `target/debug/kronloop-run` predates a migration: `cargo build -p kronloop-run` first.
+- The automated security review fires on every lane commit; on the heuristic parser it never runs out of edge cases — stop once paths fail closed (spec §8), as done here.
+- Editor diagnostics in the IDE showed stale "missing module" errors for files a lane had just added; `pnpm typecheck` was clean.
+- The Task 3 lane found `NewJob` had no `kronbot_id`/`runtime` (jobs are created then patched); fixed by adding both fields (option A), attaching a bot never switches `ask_first` on.
+
+**How the lanes ran:** `opus-implementer`, one per task: km-a T1 then T4, km-c T2 (plus four review rounds), km-b T3 then T5, km-d T6. Merge conflicts only in `ask/mod.rs` and the `schema_version` asserts (resolved to 15 in the T3 lane). No lane stalled.
+
+**Where the next session starts:** Jace's hand check and push decision; then the Gemini/Codex removal design (spec §12.1) or chat P3 once he answers the 5 questions.
+
 ## Update 2026-11-27 (evening): "Ask me first" design — VULN-005 separate user not wanted
 
 Jace: bots are "a normal AI agent with access to everything", needing "approval for ultra risky things". So **VULN-005 (separate OS user) is not wanted** on the laptop; the grndlab plan (memory spec §12.2, Appendix H) stays for a later headless box. Design draft: `docs/superpowers/specs/2026-11-27-kronbot-ask-first-design.md` (checker in each CLI's before-tool hook, ask and wait). Screens: `design/approvals/` (git-ignored, `build.py`). Jace agreed: jobs and chat full access, maintenance runs stay folder-locked; bots keep the clean environment. **Not approved for build yet; step 0 (hook check with real model calls) needs his go.**
