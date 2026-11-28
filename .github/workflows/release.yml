@@ -134,7 +134,7 @@ jobs:
             artifacts/**/*
             SHA256SUMS
           body: |
-            Kronloop runs your AI agents (Claude Code, Codex, Gemini) on a schedule, through your computer's own scheduler.
+            Kronloop runs Claude Code on a schedule, through your computer's own scheduler: on your subscription, or on a local model through Ollama.
 
             **Install**
             - **macOS** (Apple Silicon and Intel): open the `.dmg` and drag Kronloop to Applications. These builds are unsigned: on first launch, right-click Kronloop.app → Open → Open.
@@ -142,7 +142,7 @@ jobs:
 
             The `kronloopctl` CLI is installed next to the app (`/usr/bin/kronloopctl` with the .deb/.rpm). Run `kronloopctl --help`.
 
-            You need at least one agent CLI installed and signed in: `claude`, `codex` or `gemini`.
+            You need Claude Code (`claude`) installed and signed in. For a local model, also install Ollama and pull the model.
 
             **Check your download**: `sha256sum -c SHA256SUMS --ignore-missing` in the download folder, and `gh attestation verify <file> --repo 0xcvj/kronloop` for build provenance (public builds only).
       - name: Attest build provenance

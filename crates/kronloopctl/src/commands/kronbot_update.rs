@@ -20,12 +20,8 @@ pub async fn run(rt: &Runtime, args: KronbotUpdate, json: bool) -> anyhow::Resul
         .into());
     }
     // Nor grant itself tools or secrets, or change its runtime or cwd.
-    let touches_capabilities = st.tools.is_some()
-        || st.secrets.is_some()
-        || st.cwd.is_some()
-        || st.runtime.runtime.is_some()
-        || st.runtime.codex_profile.is_some()
-        || st.runtime.local_provider.is_some();
+    let touches_capabilities =
+        st.tools.is_some() || st.secrets.is_some() || st.cwd.is_some() || st.runtime.any();
     if touches_capabilities && kronloop_core::env_mode::in_run() {
         return Err(kronloop_core::CoreError::Validation {
             field: "capabilities".into(),
@@ -62,7 +58,8 @@ pub async fn run(rt: &Runtime, args: KronbotUpdate, json: bool) -> anyhow::Resul
         default_runtime: super::kronbot_settings::runtime_patch(
             &st.runtime,
             bot.default_runtime.as_ref(),
-        )?,
+        )?
+        .map(super::kronbot_settings::RuntimeChoice::for_bot),
         default_model: clearable(&args.model),
         default_tools: list(&st.tools),
         default_secret_keys: list(&st.secrets).map(|o| o.unwrap_or_default()),

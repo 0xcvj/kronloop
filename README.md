@@ -28,11 +28,11 @@ Signed, auto-updating builds ship in a future release — see [docs/v0.2-auto-up
 
 ## Prerequisites
 
-- Install and sign in to the agent CLI you select: Claude Code, Codex CLI or Gemini CLI.
+- Install Claude Code and sign in to your subscription. For a local model, also install [Ollama](https://ollama.com) and pull the model.
 
 ## Runtimes
 
-Jobs and Kronbots can run on Claude Code (the default), Codex or Gemini. Choose “Runs on” in the job editor or the Kronbot’s Advanced settings. Codex supports local models through Ollama or LM Studio and named profiles from `~/.codex/config.toml`. Instructions and memory work on all three runtimes. A job inherits its Kronbot’s runtime; model defaults apply only when the runtime kinds match.
+Jobs and Kronbots run on Claude Code: on your subscription (the default), or on a local model through Ollama. Choose “Runs on” in the job editor or the Kronbot’s Advanced settings. A local model needs a model name, and Kronloop starts the same `claude` command with Ollama’s settings (`http://127.0.0.1:11434`), so instructions, memory and permissions work the same way. Small models often fail at agent work; pick one with tool use. A job inherits its Kronbot’s runtime; model defaults apply only when the runtime and the local provider match. Jobs saved on Gemini or Codex still load, but they don’t run until you choose Claude Code.
 
 ## What's new in v0.3 — keyring-backed secrets
 
@@ -103,12 +103,10 @@ kronloopctl kronbot memory  <slug> --history             # print HISTORY.md (one
 
 Runtime flags on `job add`, `job update`, `kronbot create` and `kronbot update`:
 
-- `--runtime claude|codex|gemini` — choose the agent CLI. `claude` clears the override unless an explicit Claude choice is needed over a Kronbot’s default.
-- `--codex-profile <NAME|none>` — use a Codex profile, or clear it.
-- `--local-provider ollama|lmstudio|none` — run Codex with a local model, or clear the provider.
-- Profile and local provider flags require `--runtime codex`, or an existing Codex runtime on update.
+- `--runtime claude|inherit` — `claude` runs Claude Code on your subscription (written out on a job only when its Kronbot runs something else); `inherit` clears a job’s own choice so it runs like its Kronbot.
+- `--local-provider ollama|none` — `ollama` runs Claude Code on a local model (`--model` names it, or the Kronbot’s default model); `none` picks the subscription explicitly.
 
-For example: `kronloopctl job update inbox --runtime codex --local-provider ollama --model qwen3:4b`.
+For example: `kronloopctl job update inbox --local-provider ollama --model qwen3:4b`.
 
 Global flags (any subcommand):
 

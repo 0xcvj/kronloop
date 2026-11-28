@@ -95,11 +95,10 @@ pub async fn list_models(timeout: Duration) -> Result<Vec<String>, OllamaError> 
     list_models_at(OLLAMA_ADDR, timeout).await
 }
 
-/// [`list_models`] against `addr` (tests point it at a local listener).
-pub(crate) async fn list_models_at(
-    addr: &str,
-    timeout: Duration,
-) -> Result<Vec<String>, OllamaError> {
+/// [`list_models`] against `addr` (tests point it at a local listener;
+/// public only so other crates' tests can).
+#[doc(hidden)]
+pub async fn list_models_at(addr: &str, timeout: Duration) -> Result<Vec<String>, OllamaError> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let deadline = tokio::time::Instant::now() + timeout;
     let mut stream =

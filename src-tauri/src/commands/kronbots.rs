@@ -189,9 +189,15 @@ mod tests {
             Some(None)
         );
         let patch = job_patch(
-            serde_json::json!({"runtime": {"kind": "codex", "local_provider": "ollama"}}),
+            serde_json::json!({"runtime": {"kind": "claude", "local_provider": "ollama"}}),
         )
         .unwrap();
+        assert_eq!(
+            patch.runtime.unwrap().unwrap(),
+            kronloop_core::runtime::RuntimeSpec::ollama()
+        );
+        // An old Codex row still parses (the save is refused later).
+        let patch = job_patch(serde_json::json!({"runtime": {"kind": "codex"}})).unwrap();
         assert_eq!(
             patch.runtime.unwrap().unwrap().kind,
             kronloop_core::runtime::RuntimeKind::Codex
