@@ -1406,6 +1406,17 @@ pub async fn notify_test_via(
 
 // ---- the memory test with the model, started by the owner ----
 
+/// A bot whose runtime this build doesn't run gets no model run (Gemini,
+/// Codex without the feature, LM Studio): a validation error with the
+/// user's line (`field: "runtime"`, exit 64 in the CLI).
+pub fn refuse_unsupported_runtime(bot: &kronloop_core::kronbot::Kronbot) -> CoreResult<()> {
+    let spec = bot
+        .default_runtime
+        .clone()
+        .unwrap_or_else(kronloop_core::runtime::RuntimeSpec::claude);
+    kronloop_core::runtime::runtime_support(&spec).map_err(|u| invalid("runtime", u.message))
+}
+
 /// `memory test run --layer 2` / `memory_test_run` with the model: starts
 /// layer 1 and then layer 2 as its own scheduler unit (`kronloop-run
 /// --memory-test`), never in this process, and returns the unit name at
@@ -1443,6 +1454,7 @@ pub async fn test_run_layer2<R: kronloop_scheduler::CommandRunner>(
                 ),
             ));
         }
+        refuse_unsupported_runtime(&bot)?;
         if repo
             .list_consolidations(&bot.id, 1)
             .await?

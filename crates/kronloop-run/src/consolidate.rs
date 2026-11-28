@@ -235,16 +235,20 @@ impl Upkeep<'_> {
             context,
             block_via_file: self.block_via_file,
         });
+        // Second guard: the entry points refuse an unsupported runtime
+        // first, so this only holds if one is missed.
+        if let Err(unsupported) = kronloop_core::runtime::runtime_support(&invocation.spec) {
+            return Call::NotStarted(unsupported.message.to_string());
+        }
         let Ok(program) = which::which(invocation.program) else {
             return Call::NotStarted(format!("`{}` not found", invocation.program));
         };
         let host: BTreeMap<String, String> = std::env::vars().collect();
-        // Task 2: real spec
         let mut env = kronloop_core::env_mode::child_env(
             EnvMode::Clean,
             &host,
-            &kronloop_core::runtime::RuntimeSpec::claude(),
-            None,
+            &invocation.spec,
+            invocation.model.as_deref(),
             None,
         );
         env.insert(
@@ -454,6 +458,18 @@ async fn bot_lock_with_retries(dirs: &Dirs, bot_id: &str) -> anyhow::Result<Opti
     Ok(None)
 }
 
+/// The bot's runtime can't run in this build: the reason the upkeep runs
+/// refuse, as (`runtime_unsupported: <detail>`, the line for the user).
+fn unsupported_runtime(bot: &Kronbot) -> Option<(String, String)> {
+    let spec = bot
+        .default_runtime
+        .clone()
+        .unwrap_or_else(kronloop_core::runtime::RuntimeSpec::claude);
+    kronloop_core::runtime::runtime_support(&spec)
+        .err()
+        .map(|u| (format!("runtime_unsupported: {}", u.detail), u.message.into()))
+}
+
 /// Ends a claimed sleep without a run: the row `Deferred`, plus a deferred
 /// `runs` row with `disposition`.
 async fn defer(
@@ -486,6 +502,40 @@ async fn defer(
         )
         .await?;
     crate::memory_run::write_lines(Path::new(&run.log_path), &[detail.to_string()]).await;
+    Ok(0)
+}
+
+/// Ends a claimed sleep whose runtime this build doesn't run: the row
+/// `Deferred` without a retry time, plus a `probe_failed` run row whose log
+/// says why.
+async fn refuse_unsupported(
+    repo: &Repo,
+    dirs: &Dirs,
+    c: &Consolidation,
+    origin_job: Option<&Job>,
+    detail: &str,
+    message: &str,
+) -> anyhow::Result<i32> {
+    let figures = SleepFigures {
+        error: Some(detail.to_string()),
+        ..SleepFigures::default()
+    };
+    repo.finish_consolidation(&c.id, SleepState::Deferred, &figures)
+        .await?;
+    let run = repo
+        .record_deferred_run(
+            dirs,
+            Trigger::Consolidation,
+            &RunOrigin::Consolidation {
+                consolidation_id: c.id.clone(),
+                job_id: origin_job.map(|j| j.id.clone()),
+            },
+            Some(&c.bot_id),
+            Disposition::ProbeFailed,
+            detail,
+        )
+        .await?;
+    crate::memory_run::write_lines(Path::new(&run.log_path), &[message.to_string()]).await;
     Ok(0)
 }
 
@@ -553,6 +603,16 @@ pub async fn run_consolidation_with(
         tracing::info!("sleep: another trigger holds the claim for {}", bot.name);
         return Ok(0);
     };
+    // A runtime this build doesn't run: refused before any lock is waited
+    // for, like a job run (`probe_failed`). No retry time is set, so the
+    // next sleep comes when it is due again, not on every due-check. The
+    // owner's mechanical-only sleep asks no model and still runs.
+    if !opts.mechanical_only {
+        if let Some((detail, message)) = unsupported_runtime(&bot) {
+            tracing::warn!("sleep: {}: {message}", bot.name);
+            return refuse_unsupported(repo, dirs, &c, origin_job, &detail, &message).await;
+        }
+    }
     // Lock order: (job) → host upkeep lock → bot lock → database.
     let Some(_upkeep) = UpkeepLock::acquire_within(dirs, upkeep_wait()).await? else {
         let detail = format!(
@@ -1244,6 +1304,10 @@ pub async fn run_priming_check(repo: &Repo, dirs: &Dirs, bot_id: &str) -> anyhow
     if !crate::memory_run::is_layout2(&bot) || bot.quarantined_at.is_some() {
         return Ok(0);
     }
+    if let Some((detail, message)) = unsupported_runtime(&bot) {
+        tracing::warn!("priming check: {}: {message} ({detail}); nothing ran", bot.name);
+        return Ok(0);
+    }
     let Some(_upkeep) = UpkeepLock::acquire_within(dirs, upkeep_wait()).await? else {
         tracing::info!("priming check: host busy; the next due-check tries again");
         return Ok(0);
@@ -1353,6 +1417,10 @@ pub async fn run_manual_test(repo: &Repo, dirs: &Dirs, bot_id: &str) -> anyhow::
     if !crate::memory_run::is_layout2(&bot) || bot.quarantined_at.is_some() {
         tracing::info!("memory test: {} cannot be tested now", bot.name);
         return Ok(0);
+    }
+    if let Some((detail, message)) = unsupported_runtime(&bot) {
+        tracing::warn!("memory test: {}: {message} ({detail}); nothing ran", bot.name);
+        return Ok(1);
     }
     let Some(_upkeep) = UpkeepLock::acquire_within(dirs, upkeep_wait()).await? else {
         tracing::info!("memory test: host busy; nothing ran");
