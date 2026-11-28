@@ -231,6 +231,13 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .into_owned();
+        // A boxed job needs a working folder outside the data dir.
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let cwd = std::fs::canonicalize(&cwd)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         let dirs = kronloop_core::paths::Dirs {
             prompts: data.join("prompts"),
             logs: data.join("logs"),
@@ -244,7 +251,7 @@ mod tests {
 
         let new: NewJob = serde_json::from_value(serde_json::json!({
             "env_mode": null, "name": "b", "cron": "0 * * * *", "prompt_body": "hi",
-            "enabled": false, "model": null, "cwd": null, "allowed_tools": null,
+            "enabled": false, "model": null, "cwd": cwd, "allowed_tools": null,
             "mcp": null, "env": null, "timeout_sec": null, "post_run_hook": null,
             "ask_first": true, "boxed": true, "box_folders": [folder],
         }))
