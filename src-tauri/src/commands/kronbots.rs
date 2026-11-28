@@ -124,7 +124,9 @@ pub async fn delete_kronbot(
     Ok(())
 }
 
-fn job_patch(value: serde_json::Value) -> Result<kronloop_core::job::JobPatch, ApiError> {
+pub(super) fn job_patch(
+    value: serde_json::Value,
+) -> Result<kronloop_core::job::JobPatch, ApiError> {
     let mut patch: kronloop_core::job::JobPatch = decode_patch(&value)?;
     if value
         .get("kronbot_id")

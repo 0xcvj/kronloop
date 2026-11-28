@@ -22,6 +22,8 @@ pub async fn run(rt: &Runtime, args: JobList, json: bool) -> anyhow::Result<()> 
                     "enabled": j.enabled,
                     "run_once": j.run_once,
                     "ask_first": j.ask_first,
+                    "boxed": j.boxed,
+                    "box_folders": j.box_folders,
                 })
             })
             .collect();

@@ -182,9 +182,18 @@ pub struct JobAdd {
     pub allowed_tool: Vec<String>,
     #[arg(long)]
     pub timeout_sec: Option<i64>,
-    /// "Full access, ask first" (Claude Code only): risky actions wait for your answer.
+    /// Same as `--permissions`: `on` = `full` (a boxed job stays boxed), `off` = `tools`.
     #[arg(long, value_parser = ["on", "off"])]
     pub ask_first: Option<String>,
+    /// What the job may do: `boxed` (Boxed, ask first), `full` (Full access,
+    /// ask first), `tools` (Tool list) or `skip` (Skip all checks).
+    /// Boxed and Full access need Claude Code.
+    #[arg(long, value_parser = ["boxed", "full", "tools", "skip"], conflicts_with = "ask_first")]
+    pub permissions: Option<String>,
+    /// Folders a boxed job may change besides its working folder: full paths,
+    /// comma-separated, or `none` to clear the list.
+    #[arg(long, value_delimiter = ',')]
+    pub folders: Option<Vec<String>>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -228,9 +237,18 @@ pub struct JobUpdate {
     /// Memory access for a Kronbot job: `write` (default) or `read` (read-only; takes a shared lock).
     #[arg(long, value_parser = ["write", "read"])]
     pub memory_access: Option<String>,
-    /// "Full access, ask first" (Claude Code only): risky actions wait for your answer.
+    /// Same as `--permissions`: `on` = `full` (a boxed job stays boxed), `off` = `tools`.
     #[arg(long, value_parser = ["on", "off"])]
     pub ask_first: Option<String>,
+    /// What the job may do: `boxed` (Boxed, ask first), `full` (Full access,
+    /// ask first), `tools` (Tool list) or `skip` (Skip all checks).
+    /// Boxed and Full access need Claude Code.
+    #[arg(long, value_parser = ["boxed", "full", "tools", "skip"], conflicts_with = "ask_first")]
+    pub permissions: Option<String>,
+    /// Folders a boxed job may change besides its working folder: full paths,
+    /// comma-separated, or `none` to clear the list.
+    #[arg(long, value_delimiter = ',')]
+    pub folders: Option<Vec<String>>,
 }
 
 #[derive(Debug, clap::Args)]

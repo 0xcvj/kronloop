@@ -8,15 +8,20 @@ use std::io::Read;
 pub async fn run(rt: &Runtime, args: JobAdd, json: bool) -> anyhow::Result<()> {
     crate::memory_ops::refuse_here("adding a job")?;
     let runtime = super::kronbot_settings::runtime_patch(&args.runtime, None)?;
-    let ask_first = args.ask_first.as_deref().map(|v| v == "on");
-    if ask_first == Some(true) {
+    let permissions = super::job_update::Permissions::from_flags(
+        args.permissions.as_deref(),
+        args.ask_first.as_deref(),
+        false,
+    );
+    if let Some(p) = permissions {
         // The runtime is set after the job is saved (below), so check the
-        // pair first: a refused job must not be created at all.
+        // choice first: a refused job must not be created at all.
         let kind = match &runtime {
             Some(Some(spec)) => spec.kind,
             _ => kronloop_core::runtime::RuntimeKind::Claude,
         };
-        kronloop_core::schema::check_ask_first(true, false, kind)?;
+        kronloop_core::schema::check_boxed(p.boxed, p.ask_first, kind)?;
+        kronloop_core::schema::check_ask_first(p.ask_first, p.dangerously_skip_permissions, kind)?;
     }
     let prompt_body = read_prompt(&args.prompt_file)?;
     let new = NewJob {
@@ -36,14 +41,14 @@ pub async fn run(rt: &Runtime, args: JobAdd, json: bool) -> anyhow::Result<()> {
         mcp: None,
         env: None,
         timeout_sec: args.timeout_sec,
-        dangerously_skip_permissions: false,
+        dangerously_skip_permissions: permissions.is_some_and(|p| p.dangerously_skip_permissions),
         post_run_hook: None,
         secret_keys: vec![],
         kronbot_id: None,
         runtime: None,
-        ask_first,
-        boxed: None,
-        box_folders: None,
+        ask_first: permissions.map(|p| p.ask_first),
+        boxed: permissions.map(|p| p.boxed),
+        box_folders: super::job_update::folders_list(args.folders),
     };
 
     let installer = SchedulerInstaller(rt.scheduler.as_ref());

@@ -217,6 +217,69 @@ mod tests {
         assert!(s.contains("\"kind\":\"internal\""));
     }
 
+    /// `boxed` and `box_folders` go both ways through the IPC shapes: a new
+    /// job from the editor's JSON, a patch through `job_patch` (plain serde)
+    /// and the job sent back.
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn boxed_fields_round_trip_through_create_and_update() {
+        let root = std::env::temp_dir().join(format!("kl-tauri-boxed-{}", Uuid::new_v4()));
+        let data = root.join("data");
+        let folder = root.join("work");
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = std::fs::canonicalize(&folder)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let dirs = kronloop_core::paths::Dirs {
+            prompts: data.join("prompts"),
+            logs: data.join("logs"),
+            runs: data.join("runs"),
+            backups: data.join("backups"),
+            kronbots: data.join("kronbots"),
+            data: data.clone(),
+        };
+        dirs.ensure().unwrap();
+        let repo = kronloop_core::db::Repo::open_in_memory().await.unwrap();
+
+        let new: NewJob = serde_json::from_value(serde_json::json!({
+            "env_mode": null, "name": "b", "cron": "0 * * * *", "prompt_body": "hi",
+            "enabled": false, "model": null, "cwd": null, "allowed_tools": null,
+            "mcp": null, "env": null, "timeout_sec": null, "post_run_hook": null,
+            "ask_first": true, "boxed": true, "box_folders": [folder],
+        }))
+        .unwrap();
+        let job = repo.create_job(&dirs, new).await.unwrap();
+        let sent = serde_json::to_value(&job).unwrap();
+        {
+            assert_eq!(sent["boxed"], true);
+            assert_eq!(sent["box_folders"], serde_json::json!([folder]));
+
+            // Full access: boxed off, folders kept unless sent.
+            let patch =
+                super::super::kronbots::job_patch(serde_json::json!({"boxed": false})).unwrap();
+            assert_eq!(
+                (patch.boxed, patch.box_folders.clone()),
+                (Some(false), None)
+            );
+            let job = repo.update_job(&dirs, &job.id, patch).await.unwrap();
+            let sent = serde_json::to_value(&job).unwrap();
+            assert_eq!(sent["boxed"], false);
+            assert_eq!(sent["box_folders"], serde_json::json!([folder]));
+
+            // Boxed again with the list cleared.
+            let patch = super::super::kronbots::job_patch(
+                serde_json::json!({"boxed": true, "box_folders": []}),
+            )
+            .unwrap();
+            let job = repo.update_job(&dirs, &job.id, patch).await.unwrap();
+            let sent = serde_json::to_value(&job).unwrap();
+            assert_eq!(sent["boxed"], true);
+            assert_eq!(sent["box_folders"], serde_json::json!([]));
+        }
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     #[test]
     fn api_error_validation_serializes() {
         let e = ApiError::Validation {
