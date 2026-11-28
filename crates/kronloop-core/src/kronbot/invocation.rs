@@ -1,7 +1,7 @@
 use super::{agent::agents_json, Kronbot};
 use crate::job::Job;
 use crate::runtime::{LocalProvider, RuntimeKind, RuntimeSpec};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invocation {
@@ -20,6 +20,56 @@ pub struct Invocation {
     /// `--strict-mcp-config` and `--setting-sources ""` were added (Claude,
     /// layout 2, a run that qualifies for `clean`).
     pub pinned_settings: bool,
+    /// "Full access, ask first": the CLI runs with `bypassPermissions` and
+    /// Kronloop's `PreToolUse` hook ([`ask_first_args`]) instead of a tool
+    /// list or a skip flag.
+    pub ask_first: bool,
+}
+
+/// Where the runner's hook mode lives and how long Claude waits for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskHook {
+    pub runner_path: PathBuf,
+    /// The hook `timeout` in seconds (the wait plus a margin).
+    pub timeout_s: u64,
+}
+
+/// One shell word: always single-quoted, a `'` written as `'\''`.
+fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// The Claude arguments of "Full access, ask first": full access, plus a
+/// `PreToolUse` hook on every tool that runs `<runner> --ask-first`.
+/// Only user settings load (`--setting-sources user`): a project or local
+/// settings file in the bot's folder could otherwise switch hooks off.
+/// The `--settings` JSON still applies and says `disableAllHooks: false`.
+pub fn ask_first_args(runner_path: &Path, hook_timeout_s: u64) -> Vec<String> {
+    let command = format!(
+        "{} --ask-first",
+        shell_quote(&runner_path.to_string_lossy())
+    );
+    let settings = serde_json::json!({
+        "disableAllHooks": false,
+        "hooks": {
+            "PreToolUse": [{
+                "matcher": "*",
+                "hooks": [{
+                    "type": "command",
+                    "command": command,
+                    "timeout": hook_timeout_s,
+                }],
+            }],
+        },
+    });
+    vec![
+        "--permission-mode".into(),
+        "bypassPermissions".into(),
+        "--setting-sources".into(),
+        "user".into(),
+        "--settings".into(),
+        settings.to_string(),
+    ]
 }
 
 /// Only a missing or soft-deleted Kronbot permits plain-job fallback.
@@ -82,6 +132,19 @@ pub fn build_invocation(
     prompt: String,
     kronbot: Option<&Kronbot>,
     memory_dir: Option<&Path>,
+) -> Invocation {
+    build_invocation_with_hook(job, prompt, kronbot, memory_dir, None)
+}
+
+/// [`build_invocation`] for a run that can hand Claude the ask-first hook:
+/// a Claude job with `ask_first` gets [`ask_first_args`] instead of its tool
+/// list and skip flag. Without `hook` (or on another runtime) nothing changes.
+pub fn build_invocation_with_hook(
+    job: &Job,
+    prompt: String,
+    kronbot: Option<&Kronbot>,
+    memory_dir: Option<&Path>,
+    hook: Option<&AskHook>,
 ) -> Invocation {
     let spec = effective_runtime(job, kronbot);
     let bot_model = kronbot
@@ -176,6 +239,7 @@ pub fn build_invocation(
             stdin: None,
             memory_read_only: false,
             pinned_settings: false,
+            ask_first: false,
         };
     }
     if let Some(bot) = kronbot {
@@ -207,11 +271,16 @@ pub fn build_invocation(
     if let Some(model) = model {
         args.extend(["--model".into(), model.clone()]);
     }
-    if let Some(tools) = tools {
-        args.extend(["--allowed-tools".into(), tools.join(",")]);
-    }
-    if job.dangerously_skip_permissions {
-        args.push("--dangerously-skip-permissions".into());
+    let ask = hook.filter(|_| job.ask_first);
+    if let Some(hook) = ask {
+        args.extend(ask_first_args(&hook.runner_path, hook.timeout_s));
+    } else {
+        if let Some(tools) = tools {
+            args.extend(["--allowed-tools".into(), tools.join(",")]);
+        }
+        if job.dangerously_skip_permissions {
+            args.push("--dangerously-skip-permissions".into());
+        }
     }
     if kronbot.is_some() {
         args.extend(["-p".into(), prompt]);
@@ -226,6 +295,7 @@ pub fn build_invocation(
         stdin: None,
         memory_read_only: false,
         pinned_settings: false,
+        ask_first: ask.is_some(),
     }
 }
 
@@ -244,6 +314,8 @@ pub struct Layout2Input<'a> {
     /// `memory.claude_block_via = file` (default): `--append-system-prompt-file`;
     /// otherwise the text goes in `--append-system-prompt`.
     pub claude_block_via_file: bool,
+    /// The runner's hook for an `ask_first` Claude job; `None` runs as before.
+    pub ask_hook: Option<&'a AskHook>,
 }
 
 /// The tool allowlist of a layout 2 run: the job's own list, else the bot's.
@@ -346,7 +418,9 @@ pub fn build_invocation_layout2(input: Layout2Input<'_>) -> Invocation {
         context_text,
         pin_settings,
         claude_block_via_file,
+        ask_hook,
     } = input;
+    let ask = ask_hook.filter(|_| job.ask_first);
     let spec = effective_runtime(job, Some(bot));
     let bot_model = (effective_runtime_for_bot(bot) == spec.kind)
         .then_some(bot.default_model.as_ref())
@@ -418,6 +492,7 @@ pub fn build_invocation_layout2(input: Layout2Input<'_>) -> Invocation {
             stdin: Some(stdin),
             memory_read_only: read_only,
             pinned_settings: false,
+            ask_first: false,
         };
     }
     let mut agent_bot = bot.clone();
@@ -442,8 +517,9 @@ pub fn build_invocation_layout2(input: Layout2Input<'_>) -> Invocation {
     }
     // The scoped rules decide the pin: a path that cannot be written as a
     // rule leaves the run unpinned (and so not `clean`).
+    // Full access is never pinned: it runs a shell, so it is never `clean`.
     let scoped = match (
-        pin_settings,
+        pin_settings && ask.is_none(),
         tools,
         memory_dir.parent(),
         context_file.parent(),
@@ -468,15 +544,19 @@ pub fn build_invocation_layout2(input: Layout2Input<'_>) -> Invocation {
     if let Some(model) = model {
         args.extend(["--model".into(), model.clone()]);
     }
-    match (&scoped, tools) {
-        (Some(rules), _) if pinned => {
-            args.extend(["--allowed-tools".into(), rules.join(",")]);
+    if let Some(hook) = ask {
+        args.extend(ask_first_args(&hook.runner_path, hook.timeout_s));
+    } else {
+        match (&scoped, tools) {
+            (Some(rules), _) if pinned => {
+                args.extend(["--allowed-tools".into(), rules.join(",")]);
+            }
+            (_, Some(tools)) => args.extend(["--allowed-tools".into(), tools.join(",")]),
+            _ => {}
         }
-        (_, Some(tools)) => args.extend(["--allowed-tools".into(), tools.join(",")]),
-        _ => {}
-    }
-    if job.dangerously_skip_permissions {
-        args.push("--dangerously-skip-permissions".into());
+        if job.dangerously_skip_permissions {
+            args.push("--dangerously-skip-permissions".into());
+        }
     }
     args.extend(["-p".into(), task]);
     Invocation {
@@ -489,6 +569,7 @@ pub fn build_invocation_layout2(input: Layout2Input<'_>) -> Invocation {
         stdin: None,
         memory_read_only: false,
         pinned_settings: pinned,
+        ask_first: ask.is_some(),
     }
 }
 
@@ -651,6 +732,7 @@ pub fn build_upkeep_invocation_with(input: UpkeepInput<'_>) -> Invocation {
             stdin: Some(full),
             memory_read_only: !kind.writes(),
             pinned_settings: false,
+            ask_first: false,
         };
     }
     // Claude: the file tools as rules scoped to `workdir` (read rules for
@@ -696,6 +778,7 @@ pub fn build_upkeep_invocation_with(input: UpkeepInput<'_>) -> Invocation {
         stdin: None,
         memory_read_only: !kind.writes(),
         pinned_settings: pin_settings,
+        ask_first: false,
     }
 }
 
@@ -1218,6 +1301,7 @@ mod tests {
             context_text: text,
             pin_settings: pin,
             claude_block_via_file: file,
+            ask_hook: None,
         })
     }
 
@@ -1485,6 +1569,7 @@ mod tests {
             context_text: "",
             pin_settings: true,
             claude_block_via_file: true,
+            ask_hook: None,
         });
         assert!(!i.pinned_settings);
         assert!(!i.args.iter().any(|a| a == "--strict-mcp-config"));
@@ -1492,5 +1577,131 @@ mod tests {
             .args
             .windows(2)
             .any(|w| w == ["--allowed-tools", "Read,Edit,TodoWrite"]));
+    }
+
+    fn hook() -> AskHook {
+        AskHook {
+            runner_path: PathBuf::from("/opt/my apps/kronloop-run"),
+            timeout_s: 15 * 60 + 120,
+        }
+    }
+
+    fn assert_ask_first_args(args: &[String]) {
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--permission-mode", "bypassPermissions"]));
+        let at = args
+            .iter()
+            .position(|a| a == "--settings")
+            .expect("--settings");
+        let settings: serde_json::Value = serde_json::from_str(&args[at + 1]).unwrap();
+        assert_eq!(settings["disableAllHooks"], false);
+        assert!(args.windows(2).any(|w| w == ["--setting-sources", "user"]));
+        assert_eq!(args.iter().filter(|a| *a == "--setting-sources").count(), 1);
+        let hook = &settings["hooks"]["PreToolUse"][0];
+        assert_eq!(hook["matcher"], "*");
+        assert_eq!(hook["hooks"][0]["type"], "command");
+        assert_eq!(
+            hook["hooks"][0]["command"],
+            "'/opt/my apps/kronloop-run' --ask-first"
+        );
+        assert_eq!(hook["hooks"][0]["timeout"], 15 * 60 + 120);
+        assert!(!args.iter().any(|a| a == "--allowed-tools"));
+        assert!(!args.iter().any(|a| a == "--dangerously-skip-permissions"));
+        assert!(!args.iter().any(|a| a == "--strict-mcp-config"));
+    }
+
+    #[test]
+    fn ask_first_job_gets_bypass_and_hook_settings() {
+        let mut j = job();
+        j.ask_first = true;
+        j.dangerously_skip_permissions = false;
+        // Plain job.
+        let i = build_invocation_with_hook(&j, "task".into(), None, None, Some(&hook()));
+        assert!(i.ask_first);
+        assert_ask_first_args(&i.args);
+        assert_eq!(&i.args[..2], ["-p", "task"]);
+        // Layout 1 Kronbot.
+        let b = bot();
+        let i = build_invocation_with_hook(
+            &j,
+            "task".into(),
+            Some(&b),
+            Some(Path::new("/memory")),
+            Some(&hook()),
+        );
+        assert!(i.ask_first);
+        assert_ask_first_args(&i.args);
+        assert_eq!(&i.args[i.args.len() - 2..], ["-p", "task"]);
+        // Layout 2, even when the run would qualify for the pin.
+        let mut lj = l2_job();
+        lj.ask_first = true;
+        let lb = bot();
+        let h = hook();
+        let i = build_invocation_layout2(Layout2Input {
+            job: &lj,
+            task: "Do the round".into(),
+            bot: &lb,
+            memory_dir: Path::new(MEM),
+            context_file: Path::new(CTX),
+            context_text: "block",
+            pin_settings: true,
+            claude_block_via_file: true,
+            ask_hook: Some(&h),
+        });
+        assert!(i.ask_first);
+        assert!(!i.pinned_settings, "full access is never pinned");
+        assert_ask_first_args(&i.args);
+        assert_eq!(&i.args[i.args.len() - 2..], ["-p", "Do the round"]);
+        // A runner path with a quote stays one shell word.
+        let args = ask_first_args(Path::new("/x/it's/kronloop-run"), 60);
+        let settings: serde_json::Value = serde_json::from_str(&args[5]).unwrap();
+        assert_eq!(
+            settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+            "'/x/it'\\''s/kronloop-run' --ask-first"
+        );
+    }
+
+    #[test]
+    fn ask_first_needs_the_flag_the_hook_and_claude() {
+        // No flag: the hook changes nothing.
+        let j = job();
+        assert_eq!(
+            build_invocation_with_hook(&j, "t".into(), None, None, Some(&hook())),
+            build_invocation(&j, "t".into(), None, None)
+        );
+        // The flag without a hook: today's arguments, never full access.
+        let mut j = job();
+        j.ask_first = true;
+        let i = build_invocation(&j, "t".into(), None, None);
+        assert!(!i.ask_first);
+        assert!(!i.args.iter().any(|a| a == "bypassPermissions"));
+        // Another runtime never gets the Claude hook.
+        let mut j = runtime_job(RuntimeKind::Codex);
+        j.ask_first = true;
+        let i = build_invocation_with_hook(&j, "t".into(), None, None, Some(&hook()));
+        assert!(!i.ask_first);
+        assert!(!i.args.iter().any(|a| a == "--settings"));
+    }
+
+    #[test]
+    fn maintenance_invocations_never_get_the_hook() {
+        let b = bot();
+        let work = Path::new("/data/kronbots/b/upkeep/x");
+        for kind in [
+            UpkeepKind::Sleep,
+            UpkeepKind::FixPass,
+            UpkeepKind::TestAnswer,
+            UpkeepKind::Judge,
+            UpkeepKind::Draft,
+            UpkeepKind::PrimingProbe,
+        ] {
+            let i = build_upkeep_invocation(&b, kind, work, "do it", None);
+            assert!(!i.ask_first);
+            assert!(!i.args.iter().any(|a| a == "bypassPermissions"
+                || a == "--settings"
+                || a == "--permission-mode"
+                || a == "--dangerously-skip-permissions"));
+        }
     }
 }

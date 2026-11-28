@@ -132,6 +132,55 @@ pub fn desktop_command(os: &str, event: &NotifyEvent) -> CoreResult<(&'static st
     }
 }
 
+/// The program and arguments of an ask-first notification with two
+/// buttons, Deny and Allow once, that gives up after `give_up_s` seconds.
+/// The tool prints the choice: Linux `deny` / `allow` (empty: dismissed or
+/// expired), macOS `button returned:Allow once` (or `gave up:true`).
+/// The texts are arguments, never part of a shell line or script source.
+pub fn ask_command(
+    os: &str,
+    title: &str,
+    body: &str,
+    give_up_s: u64,
+) -> CoreResult<(&'static str, Vec<String>)> {
+    let give_up_s = give_up_s.max(1);
+    match os {
+        "macos" => Ok((
+            "osascript",
+            vec![
+                "-e".into(),
+                "on run argv".into(),
+                "-e".into(),
+                format!(
+                    "display dialog (item 2 of argv) with title (item 1 of argv) \
+                     buttons {{\"Deny\",\"Allow once\"}} default button \"Deny\" \
+                     giving up after {give_up_s}"
+                ),
+                "-e".into(),
+                "end run".into(),
+                title.into(),
+                body.into(),
+            ],
+        )),
+        "windows" => Err(CoreError::Config(
+            "ask-first notifications are not supported yet on Windows".into(),
+        )),
+        _ => Ok((
+            "notify-send",
+            vec![
+                format!("--app-name={APP_NAME}"),
+                "--wait".into(),
+                "--action=deny=Deny".into(),
+                "--action=allow=Allow once".into(),
+                format!("--expire-time={}", give_up_s.saturating_mul(1000)),
+                "--".into(),
+                title.into(),
+                body.into(),
+            ],
+        )),
+    }
+}
+
 impl Notifier for DesktopNotifier {
     fn notify(&self, event: &NotifyEvent) -> CoreResult<()> {
         let (program, args) = desktop_command(std::env::consts::OS, event)?;
@@ -307,6 +356,47 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("not supported on Windows yet"), "{err}");
+    }
+
+    #[test]
+    fn ask_command_linux_has_two_actions() {
+        let (program, args) =
+            ask_command("linux", "Writer wants to push", "git push", 540).unwrap();
+        assert_eq!(program, "notify-send");
+        assert_eq!(
+            args,
+            [
+                "--app-name=Kronloop",
+                "--wait",
+                "--action=deny=Deny",
+                "--action=allow=Allow once",
+                "--expire-time=540000",
+                "--",
+                "Writer wants to push",
+                "git push"
+            ]
+        );
+    }
+
+    #[test]
+    fn ask_command_macos_uses_dialog_buttons() {
+        let (program, args) =
+            ask_command("macos", "Writer wants to push", "say \"hi\" end run", 90).unwrap();
+        assert_eq!(program, "osascript");
+        assert!(args[3].starts_with("display dialog (item 2 of argv)"));
+        assert!(args[3].contains(r#"buttons {"Deny","Allow once"} default button "Deny""#));
+        assert!(args[3].ends_with("giving up after 90"));
+        assert_eq!(args[6], "Writer wants to push");
+        assert_eq!(args[7], "say \"hi\" end run");
+        assert!(args[..6].iter().all(|a| !a.contains("hi")));
+    }
+
+    #[test]
+    fn ask_command_windows_refused() {
+        let err = ask_command("windows", "t", "b", 60)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not supported yet"), "{err}");
     }
 
     #[test]

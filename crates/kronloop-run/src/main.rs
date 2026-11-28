@@ -1,4 +1,6 @@
-use kronloop_run::{consolidate, due, hook, lock, log_writer, memory_run, spawn, timeout};
+use kronloop_run::{
+    ask_hook, ask_watch, consolidate, due, hook, lock, log_writer, memory_run, spawn, timeout,
+};
 
 use anyhow::{Context, Result};
 use kronloop_core::{db::Repo, paths::Dirs, run::Trigger};
@@ -15,12 +17,16 @@ const EXIT_LOG_UNWRITABLE: u8 = 4;
 const EXIT_ALREADY_RUNNING: u8 = 5;
 /// Layout 2: the identity row does not match its pin; no CLI was started.
 const EXIT_IDENTITY_REFUSED: u8 = 6;
+/// `--preallow` refused (started inside a run, or a request that cannot be
+/// allowed once); no run row was written.
+const EXIT_PREALLOW_REFUSED: u8 = 7;
 const EXIT_CLAUDE_NOT_FOUND: u8 = 127;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: kronloop-run <job-name>\n       \
-         kronloop-run --job-id <uuid>\n       \
+        "usage: kronloop-run <job-name> [--preallow <ask-id>]\n       \
+         kronloop-run --job-id <uuid> [--preallow <ask-id>]\n       \
+         kronloop-run --ask-first\n       \
          kronloop-run --record-failure <unit-prefix>\n       \
          kronloop-run --consolidate <bot-id> [--trigger schedule|due_check|size|manual] [--mechanical-only]\n       \
          kronloop-run --due-check\n       \
@@ -47,7 +53,11 @@ impl JobSelector {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Mode {
-    Run(JobSelector),
+    /// A job run; the second field is `--preallow <ask-id>` ("Run again,
+    /// allow this once", spec §4.6).
+    Run(JobSelector, Option<String>),
+    /// Claude Code's `PreToolUse` hook of an ask-first run (stdin: the call).
+    AskFirst,
     /// Invoked by the systemd `OnFailure=kronloop-failure@%p.service` handler
     /// with the failed unit's prefix name; records a failed run row when the
     /// runner itself never got to (e.g. 203/EXEC).
@@ -66,8 +76,18 @@ enum Mode {
 
 fn parse_cli(args: &[String]) -> Option<Mode> {
     match args {
-        [name] if !name.starts_with('-') => Some(Mode::Run(JobSelector::Name(name.clone()))),
-        [flag, id] if flag == "--job-id" => Some(Mode::Run(JobSelector::Id(id.clone()))),
+        [name] if !name.starts_with('-') => Some(Mode::Run(JobSelector::Name(name.clone()), None)),
+        [name, flag, ask] if !name.starts_with('-') && flag == "--preallow" && !ask.is_empty() => {
+            Some(Mode::Run(
+                JobSelector::Name(name.clone()),
+                Some(ask.clone()),
+            ))
+        }
+        [flag, id] if flag == "--job-id" => Some(Mode::Run(JobSelector::Id(id.clone()), None)),
+        [flag, id, pre, ask] if flag == "--job-id" && pre == "--preallow" && !ask.is_empty() => {
+            Some(Mode::Run(JobSelector::Id(id.clone()), Some(ask.clone())))
+        }
+        [flag] if flag == "--ask-first" => Some(Mode::AskFirst),
         [flag, unit] if flag == "--record-failure" => Some(Mode::RecordFailure(unit.clone())),
         [flag, bot, rest @ ..] if flag == "--consolidate" && !bot.starts_with('-') => {
             let mut trigger = kronloop_core::memory::sleep::SleepTrigger::Manual;
@@ -117,7 +137,8 @@ async fn main() -> ExitCode {
     };
 
     let result = match &mode {
-        Mode::Run(selector) => run(selector).await,
+        Mode::Run(selector, preallow) => run(selector, preallow.as_deref()).await,
+        Mode::AskFirst => Ok(ask_hook::run_mode().await),
         Mode::RecordFailure(unit) => record_failure(unit).await,
         Mode::Consolidate(bot, trigger, mechanical_only) => {
             upkeep_mode(|repo, dirs| async move {
@@ -215,7 +236,15 @@ async fn run_system_job(
     }
 }
 
-async fn run(selector: &JobSelector) -> Result<i32> {
+async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
+    // A bot must not start its own "run again, allow this once" (a
+    // consistency check, not a wall: same OS user, spec §8).
+    if preallow.is_some()
+        && std::env::var(kronloop_core::env_mode::RUN_ID_VAR).is_ok_and(|id| !id.trim().is_empty())
+    {
+        eprintln!("kronloop-run: --preallow is refused inside a run");
+        return Ok(EXIT_PREALLOW_REFUSED as i32);
+    }
     let dirs = Dirs::resolve().context("resolve data dir")?;
     dirs.ensure().context("create data dirs")?;
 
@@ -244,6 +273,13 @@ async fn run(selector: &JobSelector) -> Result<i32> {
             return Ok(EXIT_JOB_NOT_FOUND as i32);
         }
     };
+
+    if let Some(ask_id) = preallow {
+        if let Err(error) = repo.ask_check_preallow(ask_id, &job.id).await {
+            eprintln!("kronloop-run: --preallow {ask_id} refused: {error}");
+            return Ok(EXIT_PREALLOW_REFUSED as i32);
+        }
+    }
 
     if let Some(code) = run_system_job(&repo, &dirs, &job).await? {
         return Ok(code);
@@ -372,11 +408,12 @@ async fn run(selector: &JobSelector) -> Result<i32> {
     // still decides the secret keys and the missing-binary check.
     let layout2 = kronbot.as_ref().filter(|bot| memory_run::is_layout2(bot));
     let task_text = layout2.map(|_| prompt.clone());
-    let mut invocation = kronloop_core::kronbot::invocation::build_invocation(
+    let mut invocation = kronloop_core::kronbot::invocation::build_invocation_with_hook(
         &job,
         prompt,
         kronbot.as_ref(),
         memory_dir.as_deref(),
+        ask_hook::job_hook().as_ref(),
     );
 
     // Locked secrets: a listed secret that cannot be read because the secret
@@ -416,6 +453,13 @@ async fn run(selector: &JobSelector) -> Result<i32> {
 
     let run_row = repo.start_run(&dirs, &job.id, trigger).await?;
     let log_path = PathBuf::from(&run_row.log_path);
+    if let Some(ask_id) = preallow {
+        if let Err(error) = repo.set_run_preallowed(&run_row.id, ask_id).await {
+            warnings.push(format!(
+                "ask first: run again, allow this once not set: {error}"
+            ));
+        }
+    }
     if !warnings.is_empty() {
         if let Ok(mut writer) = log_writer::TimestampingWriter::open(&log_path).await {
             for warning in &warnings {
@@ -545,6 +589,7 @@ async fn run(selector: &JobSelector) -> Result<i32> {
         .map(|bot| kronloop_core::kronbot::memory::snapshot(&dirs, &bot.id))
         .transpose()?;
 
+    let invocation_ask_first = invocation.ask_first;
     let spec = spawn::SpawnSpec {
         program,
         args: invocation.args,
@@ -579,7 +624,26 @@ async fn run(selector: &JobSelector) -> Result<i32> {
             }) as Box<dyn FnOnce(i32) + Send>
         }),
     };
-    let outcome = spawn::spawn_and_stream_masked(spec, secret_masks).await;
+    let watch = if invocation_ask_first {
+        let name = kronbot
+            .as_ref()
+            .map(|bot| bot.name.clone())
+            .unwrap_or_else(|| job.name.clone());
+        ask_watch::Watch::start(
+            repo.clone(),
+            ask_watch::WatchConfig::new(&run_row.id, &name),
+        )
+        .await
+    } else {
+        None
+    };
+    let outcome = spawn::spawn_and_stream_masked(spec, secret_masks.clone()).await;
+    if let Some(watch) = watch {
+        watch.stop().await;
+    }
+    if invocation_ask_first {
+        cancel_pending_asks(&repo, &run_row.id, &log_path, &secret_masks).await;
+    }
     // spawn_and_stream stops the group even on a stream/wait failure. Forget
     // its identity while still holding the bot lock, including error returns.
     if let Some(lock) = bot_lock.as_ref() {
@@ -682,6 +746,40 @@ async fn run(selector: &JobSelector) -> Result<i32> {
     }
 
     Ok(outcome.exit_code)
+}
+
+/// The run ended: its pending ask-first requests become `cancelled`, one log
+/// line each. Bookkeeping errors are logged, never returned.
+async fn cancel_pending_asks(
+    repo: &Repo,
+    run_id: &str,
+    log_path: &std::path::Path,
+    masks: &[String],
+) {
+    let pending: Vec<_> = match repo.ask_list_for_run(run_id).await {
+        Ok(rows) => rows
+            .into_iter()
+            .filter(|r| r.state == kronloop_core::ask::store::AskState::Pending)
+            .collect(),
+        Err(error) => {
+            tracing::warn!("ask first: listing requests failed: {error}");
+            Vec::new()
+        }
+    };
+    match repo.ask_cancel_pending_for_run(run_id, "run_ended").await {
+        Ok(0) => {}
+        Ok(_) => {
+            for row in pending {
+                ask_hook::write_log(
+                    log_path,
+                    masks,
+                    &format!("ask first: cancelled (run ended): {}", row.input),
+                )
+                .await;
+            }
+        }
+        Err(error) => tracing::warn!("ask first: cancelling requests failed: {error}"),
+    }
 }
 
 fn bot_lock_wait() -> Duration {
@@ -1071,7 +1169,7 @@ mod cli_tests {
     fn positional_name_selects_run_by_name() {
         assert_eq!(
             parse_cli(&s(&["metrics-daily"])),
-            Some(Mode::Run(JobSelector::Name("metrics-daily".into())))
+            Some(Mode::Run(JobSelector::Name("metrics-daily".into()), None))
         );
     }
 
@@ -1079,10 +1177,32 @@ mod cli_tests {
     fn job_id_flag_selects_run_by_id() {
         assert_eq!(
             parse_cli(&s(&["--job-id", "0190a8c2-aaaa-7bbb-8ccc-ddddeeeeffff"])),
-            Some(Mode::Run(JobSelector::Id(
-                "0190a8c2-aaaa-7bbb-8ccc-ddddeeeeffff".into()
-            )))
+            Some(Mode::Run(
+                JobSelector::Id("0190a8c2-aaaa-7bbb-8ccc-ddddeeeeffff".into()),
+                None
+            ))
         );
+    }
+
+    #[test]
+    fn ask_first_and_preallow_parse() {
+        assert_eq!(parse_cli(&s(&["--ask-first"])), Some(Mode::AskFirst));
+        assert_eq!(
+            parse_cli(&s(&["--job-id", "j1", "--preallow", "a1"])),
+            Some(Mode::Run(JobSelector::Id("j1".into()), Some("a1".into())))
+        );
+        assert_eq!(
+            parse_cli(&s(&["nightly", "--preallow", "a1"])),
+            Some(Mode::Run(
+                JobSelector::Name("nightly".into()),
+                Some("a1".into())
+            ))
+        );
+        assert_eq!(parse_cli(&s(&["--ask-first", "x"])), None);
+        assert_eq!(parse_cli(&s(&["--job-id", "j1", "--preallow"])), None);
+        assert_eq!(parse_cli(&s(&["--job-id", "j1", "--other", "a1"])), None);
+        assert_eq!(parse_cli(&s(&["--preallow", "a1"])), None);
+        assert_eq!(parse_cli(&s(&["nightly", "--preallow", ""])), None);
     }
 
     #[test]

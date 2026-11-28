@@ -1,6 +1,8 @@
 //! The runner's modules, shared by the `kronloop-run` binary and its
 //! integration tests (the sleep and due-check modes run in-process there).
 
+pub mod ask_hook;
+pub mod ask_watch;
 pub mod consolidate;
 pub mod due;
 pub mod hook;
