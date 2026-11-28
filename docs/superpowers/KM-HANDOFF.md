@@ -2,6 +2,27 @@
 
 Written 2026-11-20 at the end of the M1 build session. Updated 2026-11-22 after the first M2 task. Updated 2026-11-24 after M2 wave 2.2 (Tasks 18–20 merged); the session stopped there on Jace's instruction. Updated 2026-11-24 in a second session after M2 waves 2.3–2.5: Tasks 21–24 are merged, so every M2 task is built. Updated 2026-11-27: the full suite ran on the M2 code, and the memory code moved from UTC days to device time (Jace's decision). **Start reading at "Session 2026-11-27 (day)" just below; older state follows.**
 
+## Session 2026-11-28 (evening, 17:30–20:00 CET): released v0.8.1 (Linux), README, Windows paused — START HERE
+
+**State:** `main` = `feat/kronbot-memory` = origin = `41b9447` (README) on top of `03cdd4a` (v0.8.1 bump); this handoff commit is local only. Tags `v0.8.0` (`11f0a7b`, GitHub build FAILED: macOS x86_64 target missing from the pinned 1.95 toolchain; no release) and `v0.8.1` (`03cdd4a`). **Release v0.8.1 is PUBLISHED** (https://github.com/0xcvj/kronloop/releases/tag/v0.8.1): Linux `.deb`, `.rpm`, `SHA256SUMS`, built by Jace locally at `03cdd4a` and uploaded with `gh release create --verify-tag`; the tag's Actions build failed because the month's Actions minutes are used up. Jace installed his local 0.8.0 `.deb` over 0.7.1 (backup `~/kronloop-backup-2026-11-28`); same app as 0.8.1.
+**Checks:** full suite on the merged code: Rust `cargo test --workspace --no-fail-fast` 1068 passed / 0 failed / 1 ignored; vitest 216 (215 + one stale test `live.test.tsx` fixed in `32ca300`).
+**Fixed this evening:** `e066f8d` release.yml adds the matrix targets to the pinned toolchain (`rustup target add`). README for 0.8 (`41b9447`).
+
+**Rules added:** push with `[skip ci]` until CI is cut (macOS minutes count 10×, CI ran 3 OS twice per push: `main` + `feat/**`). The GitHub token can't read Actions (403): ask Jace to paste failing steps.
+
+**Open for Jace**
+1. macOS `.dmg`: his decision is to wait for the Actions minutes ("we will wait for the actions minutes and build the macos then"). Then run Release by hand (workflow_dispatch builds artifacts only, no release) on `v0.8.1` and upload the `.dmg` to the existing release, or re-run the tag build.
+2. "cut CI": proposal = CI only on `main` + PRs, macOS/Windows only on demand/release. Not done.
+3. "merge push" for `km/macos-ci-paths` `a23088a` in `~/dev/relay-km-c` (test `boxed_job_args_have_sandbox_block` expects `boxing::real(...)`, `real` now `pub(crate)`; ci.yml `--no-fail-fast` on the core+scheduler step). Reviewed, invocation 29/0 rerun; macOS never ran it.
+4. **Secret in plain text (bug):** his real job `weekly-os-friday-reminder` has `GITHUB_TOKEN` (and other keys listed in `secret_keys`) as VALUES in `jobs.env`; `kronloopctl job get --json` prints them. He was told to revoke the token. Fix later: secrets only from the keyring, `job get` redacts env values.
+5. **Stuck "Running…":** run `01a1f460-7afe-79d3-a283-e0eae846acbb` (19 Nov 16:15, empty log) still has no `ended_at` after he ran `kronloopctl reconcile`: reconcile does not close orphaned runs. Closing it = a write to his REAL database (his OK first); a real fix = the app/runner marks runs whose process is gone.
+6. Windows: PAUSED by Jace ("pause the windows thing we will keep macos and linux for now"). Spec + his six answers on `docs/windows-wsl2` `1cadfee` in `~/dev/relay-km-b` (not merged). Nested virtualisation is on on his laptop. Part A also must fix `task_scheduler_driver.rs:95` (unknown cron → every minute).
+7. Older: the `git push` ask-first hand check (skipped by him), chat P3 answers.
+
+**Known confusions:** "mainline" = `main` (he said "merge to the mainline"); the preview's run page opens the last run, so check `runs.started_at` before reading a pasted log; `kronloopctl reconcile` repairs units and exec-layer failures, not runs left open.
+**Lanes this evening:** `opus-implementer`: clear-fields (km-b), ask-copy (km-c), macOS CI paths (km-c), WSL2 spec (km-b, docs). Worktrees `~/dev/relay-km-a` (detached at `292d834`), `-km-b` (`docs/windows-wsl2`), `-km-c` (`km/macos-ci-paths`). The preview may still be running from `~/dev/relay-kronbot`.
+
+
 ## Session 2026-11-28 (14:45–16:55 CET): hand check in the preview, three editor/run bugs fixed on a branch — START HERE
 
 **ADDED 17:25 CET — MERGED on his "merge to the mainline. run the test suite but cap it 3 minutes":** `km/fix-int` merged into `feat/kronbot-memory` (`1cd2b9e`) and local `main` fast-forwarded to it; then `32ca300` (coordinator, test-only: `src/lib/live.test.tsx` still expected the editor heading after Save). `main` = `feat/kronbot-memory` = `32ca300`, 108 ahead of origin `5286921`, **NOT pushed**. Suite with a 3-minute cap (17:18–17:21, in `~/dev/relay-km-a` detached at `1cd2b9e`): vitest 216 tests, 215 pass, 1 fail = that stale test (fixed, `live.test.tsx` 9/9 after); **Rust `cargo test --workspace` did not finish compiling within the cap: NO Rust full-suite result.** Next: a Rust full run without the cap (his go), then push + 0.8.0. **UPDATE 17:29: on his go, `cargo test --workspace --no-fail-fast` on `292d834` (in `~/dev/relay-km-a`, detached), 17:23–17:29: 1068 passed, 0 failed, 1 ignored (45 targets), exit 0.** Next: push + 0.8.0 on his word.
