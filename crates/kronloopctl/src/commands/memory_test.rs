@@ -406,7 +406,14 @@ async fn draft_in(
         )
     })?;
     let host = std::env::vars().collect();
-    let env = kronloop_core::env_mode::child_env(EnvMode::Clean, &host, invocation.runtime, None);
+    // Task 2: real spec
+    let env = kronloop_core::env_mode::child_env(
+        EnvMode::Clean,
+        &host,
+        &kronloop_core::runtime::RuntimeSpec::claude(),
+        None,
+        None,
+    );
     let outcome = kronloop_run::spawn::spawn_and_stream(kronloop_run::spawn::SpawnSpec {
         program,
         args: invocation.args,

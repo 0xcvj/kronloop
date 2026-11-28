@@ -61,7 +61,7 @@ pub fn runtime_patch(
     }
     let kind = match args.runtime.as_deref() {
         Some("codex") => RuntimeKind::Codex,
-        Some("gemini") => RuntimeKind::Gemini,
+        Some("gemini") => RuntimeKind::Retired(kronloop_core::runtime::RetiredRuntime::Gemini),
         Some("claude") => RuntimeKind::Claude,
         _ => existing.map_or(RuntimeKind::Claude, |s| s.kind),
     };

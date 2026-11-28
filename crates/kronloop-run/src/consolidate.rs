@@ -239,8 +239,14 @@ impl Upkeep<'_> {
             return Call::NotStarted(format!("`{}` not found", invocation.program));
         };
         let host: BTreeMap<String, String> = std::env::vars().collect();
-        let mut env =
-            kronloop_core::env_mode::child_env(EnvMode::Clean, &host, invocation.runtime, None);
+        // Task 2: real spec
+        let mut env = kronloop_core::env_mode::child_env(
+            EnvMode::Clean,
+            &host,
+            &kronloop_core::runtime::RuntimeSpec::claude(),
+            None,
+            None,
+        );
         env.insert(
             kronloop_core::env_mode::RUN_ID_VAR.to_string(),
             self.run_id.clone(),

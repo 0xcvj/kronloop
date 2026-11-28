@@ -863,7 +863,9 @@ mod tests {
         assert_eq!(codex.cwd.as_deref(), Some("/data/kronbots/b/upkeep/x"));
         assert!(codex.args.windows(2).any(|w| w == ["-s", "read-only"]));
         assert!(codex.stdin.as_deref().unwrap().contains(line));
-        b.default_runtime = Some(runtime(RuntimeKind::Gemini));
+        b.default_runtime = Some(runtime(RuntimeKind::Retired(
+            crate::runtime::RetiredRuntime::Gemini,
+        )));
         let gemini = build_upkeep_invocation_with(input(&b, cwd, mem));
         assert_eq!(gemini.cwd.as_deref(), Some("/data/kronbots/b/upkeep/x"));
         assert!(gemini
@@ -1109,11 +1111,14 @@ mod tests {
     }
     #[test]
     fn gemini_plain_golden() {
-        let mut j = runtime_job(RuntimeKind::Gemini);
+        let mut j = runtime_job(RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini));
         j.model = Some("gemini-2.5-pro".into());
         let i = build_invocation(&j, "<prompt>".into(), None, None);
         assert_eq!(i.program, "gemini");
-        assert_eq!(i.runtime, RuntimeKind::Gemini);
+        assert_eq!(
+            i.runtime,
+            RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini)
+        );
         assert_eq!(
             i.args,
             [
@@ -1127,7 +1132,7 @@ mod tests {
     }
     #[test]
     fn gemini_skip_permissions_uses_yolo() {
-        let mut j = runtime_job(RuntimeKind::Gemini);
+        let mut j = runtime_job(RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini));
         j.dangerously_skip_permissions = true;
         assert_eq!(
             build_invocation(&j, "task".into(), None, None).args,
@@ -1137,7 +1142,13 @@ mod tests {
     #[test]
     fn gemini_normal_permissions() {
         assert_eq!(
-            build_invocation(&runtime_job(RuntimeKind::Gemini), "task".into(), None, None).args,
+            build_invocation(
+                &runtime_job(RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini)),
+                "task".into(),
+                None,
+                None
+            )
+            .args,
             ["--approval-mode", "auto_edit", "--prompt=task"]
         );
     }
@@ -1176,7 +1187,7 @@ mod tests {
         let mut b = bot();
         b.default_tools = None;
         let i = build_invocation(
-            &runtime_job(RuntimeKind::Gemini),
+            &runtime_job(RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini)),
             "task".into(),
             Some(&b),
             Some(Path::new("/memory")),
@@ -1199,7 +1210,10 @@ mod tests {
     fn bot_model_not_leaked_across_runtimes() {
         let mut b = bot();
         b.default_model = Some("opus".into());
-        for kind in [RuntimeKind::Codex, RuntimeKind::Gemini] {
+        for kind in [
+            RuntimeKind::Codex,
+            RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini),
+        ] {
             let i = build_invocation(&runtime_job(kind), "task".into(), Some(&b), None);
             assert!(!i.args.iter().any(|a| a == "opus" || a == "-m"));
         }
@@ -1221,14 +1235,22 @@ mod tests {
         assert_eq!(effective_runtime(&j, None).kind, RuntimeKind::Claude);
         b.default_runtime = Some(runtime(RuntimeKind::Codex));
         assert_eq!(effective_runtime(&j, Some(&b)).kind, RuntimeKind::Codex);
-        j.runtime = Some(runtime(RuntimeKind::Gemini));
-        assert_eq!(effective_runtime(&j, Some(&b)).kind, RuntimeKind::Gemini);
+        j.runtime = Some(runtime(RuntimeKind::Retired(
+            crate::runtime::RetiredRuntime::Gemini,
+        )));
+        assert_eq!(
+            effective_runtime(&j, Some(&b)).kind,
+            RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini)
+        );
         j.runtime = Some(runtime(RuntimeKind::Claude));
         assert_eq!(effective_runtime(&j, Some(&b)).kind, RuntimeKind::Claude);
     }
     #[test]
     fn ignored_tools_flag_set_for_codex() {
-        for kind in [RuntimeKind::Codex, RuntimeKind::Gemini] {
+        for kind in [
+            RuntimeKind::Codex,
+            RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini),
+        ] {
             let mut j = runtime_job(kind);
             j.allowed_tools = Some(vec!["Read".into(), "Bash".into()]);
             assert!(build_invocation(&j, "".into(), None, None).ignored_tools);
@@ -1248,7 +1270,7 @@ mod tests {
         );
         assert_eq!(&i.args[i.args.len() - 2..], ["--", "- item one"]);
         let i = build_invocation(
-            &runtime_job(RuntimeKind::Gemini),
+            &runtime_job(RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini)),
             "- item one".into(),
             None,
             None,
@@ -1264,7 +1286,10 @@ mod tests {
             "# You are Writer\nBe brief\n\n---\n\n# Task\ntask"
         );
         b.memory_enabled = false;
-        for kind in [RuntimeKind::Codex, RuntimeKind::Gemini] {
+        for kind in [
+            RuntimeKind::Codex,
+            RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini),
+        ] {
             let i = build_invocation(
                 &runtime_job(kind),
                 "task".into(),
@@ -1283,7 +1308,7 @@ mod tests {
         let a = build_invocation(&j, "t".into(), None, None).args;
         assert!(a.windows(2).any(|w| w == ["-s", "read-only"]), "{a:?}");
         assert!(!a.iter().any(|x| x == "workspace-write"));
-        let mut g = runtime_job(RuntimeKind::Gemini);
+        let mut g = runtime_job(RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini));
         g.allowed_tools = Some(vec!["Read".into()]);
         g.dangerously_skip_permissions = false;
         let a = build_invocation(&g, "t".into(), None, None).args;
@@ -1438,7 +1463,7 @@ mod tests {
     fn layout2_gemini_stdin_and_prompt_flag() {
         let mut b = bot();
         b.default_tools = None;
-        let j = runtime_job(RuntimeKind::Gemini);
+        let j = runtime_job(RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini));
         let i = l2(&j, &b, "MEMORY BLOCK", false, true);
         assert_eq!(i.program, "gemini");
         assert_eq!(
@@ -1462,7 +1487,11 @@ mod tests {
     fn no_memory_text_in_argv_layout2() {
         let mut b = bot();
         let text = "OWNER PROFILE SENTINEL\nfact SENTINEL-2";
-        for kind in [RuntimeKind::Claude, RuntimeKind::Codex, RuntimeKind::Gemini] {
+        for kind in [
+            RuntimeKind::Claude,
+            RuntimeKind::Codex,
+            RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini),
+        ] {
             let mut j = l2_job();
             j.runtime = Some(runtime(kind));
             if kind != RuntimeKind::Claude {

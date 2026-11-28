@@ -53,6 +53,9 @@ jobs:
       - name: Test (run — Linux only)
         if: runner.os == 'Linux'
         run: cargo nextest run -p kronloop-run
+      - name: Test (core + run with the codex feature — Linux only)
+        if: runner.os == 'Linux'
+        run: cargo nextest run -p kronloop-core -p kronloop-run --features codex
       - name: Build Tauri app
         run: cargo build -p kronloop --release
 

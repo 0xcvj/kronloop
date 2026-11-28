@@ -9,6 +9,9 @@ license.workspace = true
 name = "kronloop-run"
 path = "src/main.rs"
 
+[features]
+codex = ["kronloop-core/codex"]
+
 [dependencies]
 anyhow.workspace = true
 fs2 = "0.4"

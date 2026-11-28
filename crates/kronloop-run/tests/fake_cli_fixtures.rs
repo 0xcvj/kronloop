@@ -1,4 +1,4 @@
-//! Direct checks of the fake-claude / fake-codex / fake-gemini fixtures, so the
+//! Direct checks of the fake-claude / fake-codex fixtures, so the
 //! runner tests that drive them can rely on their env contract.
 #![cfg(unix)]
 
@@ -76,13 +76,8 @@ fn fake_codex_records_argv_stdin_and_exit() {
 }
 
 #[test]
-fn fake_gemini_records_argv_stdin_and_exit() {
-    check_stdin_argv_exit("gemini");
-}
-
-#[test]
 fn script_hook_runs_in_fixture_cwd_and_env_on_all_three() {
-    for name in ["claude", "codex", "gemini"] {
+    for name in ["claude", "codex"] {
         let prefix = format!("FAKE_{}_", name.to_uppercase());
         let tmp = tempfile::tempdir().unwrap();
         let script = tmp.path().join("edit.sh");

@@ -103,7 +103,7 @@ impl H {
         assert_eq!(bot.memory_layout, 2);
         let bin_dir = root.join("bin");
         std::fs::create_dir_all(&bin_dir).unwrap();
-        for name in ["claude", "codex", "gemini"] {
+        for name in ["claude", "codex"] {
             std::os::unix::fs::symlink(fixture(name), bin_dir.join(name)).unwrap();
         }
         let path = format!("{}:/usr/bin:/bin", bin_dir.display());

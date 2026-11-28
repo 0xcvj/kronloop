@@ -19,11 +19,28 @@ fn identity(b: &Kronbot) -> serde_json::Value {
         "instructions": b.instructions, "working_style": b.working_style})
 }
 
+/// Save-time runtime rules for a Kronbot: its default runtime must be one
+/// this build runs, and a local default needs a `default_model`.
+fn check_bot_runtime(
+    runtime: Option<&crate::runtime::RuntimeSpec>,
+    model: Option<&str>,
+) -> CoreResult<()> {
+    if let Some(runtime) = runtime {
+        crate::runtime::validate_runtime(runtime)?;
+        crate::runtime::validate_local_model(runtime, model).map_err(|e| match e {
+            crate::CoreError::Validation { message, .. } => crate::CoreError::Validation {
+                field: "default_model".into(),
+                message,
+            },
+            other => other,
+        })?;
+    }
+    Ok(())
+}
+
 impl Repo {
     pub async fn create_kronbot(&self, dirs: &Dirs, new: NewKronbot) -> CoreResult<Kronbot> {
-        if let Some(runtime) = &new.default_runtime {
-            crate::runtime::validate_runtime(runtime)?;
-        }
+        check_bot_runtime(new.default_runtime.as_ref(), new.default_model.as_deref())?;
         if let Some(model) = &new.default_model {
             crate::runtime::validate_model("default_model", model)?;
         }
@@ -128,6 +145,9 @@ impl Repo {
                 .fetch_one(&mut *tx)
                 .await?;
         let before_identity = identity(&b);
+        // Runtime rules are checked when the save touches them, so a bot on a
+        // retired runtime can still have its identity or memory edited.
+        let runtime_touched = patch.default_runtime.is_some() || patch.default_model.is_some();
         if let Some(v) = patch.name {
             b.name = v;
         }
@@ -165,8 +185,8 @@ impl Repo {
             b.memory_char_limit = v;
         }
         validate(&b.name, b.memory_char_limit)?;
-        if let Some(runtime) = &b.default_runtime {
-            crate::runtime::validate_runtime(runtime)?;
+        if runtime_touched {
+            check_bot_runtime(b.default_runtime.as_ref(), b.default_model.as_deref())?;
         }
         if let Some(model) = &b.default_model {
             crate::runtime::validate_model("default_model", model)?;
@@ -586,13 +606,17 @@ mod tests {
         let r = Repo::open_in_memory().await.unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let d = dirs(tmp.path());
+        #[cfg(feature = "codex")]
         let runtime = crate::runtime::RuntimeSpec {
             kind: crate::runtime::RuntimeKind::Codex,
             codex_profile: Some("qwen".into()),
             local_provider: Some(crate::runtime::LocalProvider::Ollama),
         };
+        #[cfg(not(feature = "codex"))]
+        let runtime = crate::runtime::RuntimeSpec::ollama();
         let mut input = new("Writer");
         input.default_runtime = Some(runtime.clone());
+        input.default_model = Some("qwen3:4b".into());
         let b = r.create_kronbot(&d, input).await.unwrap();
         assert_eq!(b.default_runtime, Some(runtime.clone()));
         assert_eq!(r.get_kronbot(&b.id).await.unwrap(), b);
@@ -634,7 +658,7 @@ mod tests {
             );
         }
         let bad = crate::runtime::RuntimeSpec {
-            kind: crate::runtime::RuntimeKind::Gemini,
+            kind: crate::runtime::RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini),
             codex_profile: Some("bad".into()),
             local_provider: None,
         };
@@ -645,6 +669,89 @@ mod tests {
         );
         assert!(
             matches!(r.update_kronbot(&d, &b.id, KronbotPatch {default_runtime: Some(Some(bad)), ..Default::default()}, "cli").await, Err(CoreError::Validation {field,..}) if field == "runtime")
+        );
+    }
+    #[tokio::test]
+    async fn local_bot_needs_default_model() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = dirs(tmp.path());
+        let refused = |res: CoreResult<Kronbot>| match res {
+            Err(CoreError::Validation { field, message }) => {
+                assert_eq!(field, "default_model");
+                assert_eq!(message, "A local model needs a model name");
+            }
+            other => panic!("expected a default_model refusal, got {other:?}"),
+        };
+        let mut input = new("Local");
+        input.default_runtime = Some(crate::runtime::RuntimeSpec::ollama());
+        input.default_model = None;
+        refused(r.create_kronbot(&d, input.clone()).await);
+        input.default_model = Some(String::new());
+        refused(r.create_kronbot(&d, input.clone()).await);
+        input.default_model = Some("qwen3:4b".into());
+        let b = r.create_kronbot(&d, input).await.unwrap();
+        // Clearing the model of a local bot is refused too.
+        refused(
+            r.update_kronbot(
+                &d,
+                &b.id,
+                KronbotPatch {
+                    default_model: Some(None),
+                    ..Default::default()
+                },
+                "cli",
+            )
+            .await,
+        );
+        // A subscription bot without a model switching to local is refused.
+        let plain = r.create_kronbot(&d, new("Plain")).await.unwrap();
+        refused(
+            r.update_kronbot(
+                &d,
+                &plain.id,
+                KronbotPatch {
+                    default_runtime: Some(Some(crate::runtime::RuntimeSpec::ollama())),
+                    default_model: Some(None),
+                    ..Default::default()
+                },
+                "cli",
+            )
+            .await,
+        );
+    }
+    #[tokio::test]
+    async fn retired_bot_loads_and_keeps_non_runtime_edits() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = dirs(tmp.path());
+        let b = r.create_kronbot(&d, new("Old")).await.unwrap();
+        sqlx::query("UPDATE kronbots SET default_runtime=? WHERE id=?")
+            .bind(r#"{"kind":"gemini"}"#)
+            .bind(&b.id)
+            .execute(&r.pool)
+            .await
+            .unwrap();
+        let b = r.get_kronbot(&b.id).await.unwrap();
+        assert_eq!(
+            b.default_runtime.as_ref().unwrap().kind,
+            crate::runtime::RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini)
+        );
+        assert_eq!(r.list_kronbots().await.unwrap().len(), 1);
+        r.update_kronbot(
+            &d,
+            &b.id,
+            KronbotPatch {
+                role: Some("Still here".into()),
+                ..Default::default()
+            },
+            "cli",
+        )
+        .await
+        .unwrap();
+        // Saving the runtime again needs a supported choice.
+        assert!(
+            matches!(r.update_kronbot(&d, &b.id, KronbotPatch {default_model: Some(Some("x".into())), ..Default::default()}, "cli").await, Err(CoreError::Validation {field, message}) if field == "runtime" && message == "Gemini is no longer supported")
         );
     }
     #[tokio::test]

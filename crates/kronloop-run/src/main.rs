@@ -540,10 +540,12 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
     };
 
     let host_env: BTreeMap<String, String> = std::env::vars().collect();
+    // Task 2: real spec
     let mut env = kronloop_core::env_mode::child_env(
         job.env_mode,
         &host_env,
-        invocation.runtime,
+        &kronloop_core::runtime::RuntimeSpec::claude(),
+        None,
         job.env.as_ref(),
     );
     // The runner sets the run marker and keeps the trigger in both modes, after

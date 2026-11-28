@@ -633,7 +633,10 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let bot_dir = tmp.path().join("b");
         std::fs::create_dir_all(&bot_dir).unwrap();
-        for runtime in [RuntimeKind::Codex, RuntimeKind::Gemini] {
+        for runtime in [
+            RuntimeKind::Codex,
+            RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini),
+        ] {
             let caps = RunCapabilities {
                 runtime,
                 ..clean_caps(&bot_dir)

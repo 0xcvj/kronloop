@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+# Codex runtime support (off in release builds; see the 2026-11-28 design).
+codex = []
+
 [dependencies]
 anyhow.workspace = true
 keyring.workspace = true

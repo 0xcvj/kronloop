@@ -21,6 +21,46 @@ fn check_box_folders_in(folders: &[String], dirs: &Dirs) -> CoreResult<()> {
     crate::schema::check_box_folders(folders, &dirs.data, &home)
 }
 
+/// Save-time runtime rules for a job (spec §4.1, §4.9): the runtime it runs
+/// on (its own, else its bot's, else Claude) must be one this build runs; a
+/// local spec needs a model (the job's, or the bot's when the runtimes match);
+/// and a local job's own env can't set the names Kronloop sets for local
+/// models. Returns the effective spec.
+fn check_job_runtime(
+    runtime: Option<&crate::runtime::RuntimeSpec>,
+    bot: Option<&crate::kronbot::Kronbot>,
+    model: Option<&str>,
+    env: Option<&std::collections::BTreeMap<String, String>>,
+) -> CoreResult<crate::runtime::RuntimeSpec> {
+    use crate::runtime::{same_runtime, validate_local_model, validate_runtime, RuntimeSpec};
+    let effective = crate::kronbot::invocation::effective_runtime_of(runtime, bot);
+    validate_runtime(&effective)?;
+    if effective.is_local() {
+        let bot_model = bot
+            .filter(|b| {
+                let bot_spec = b
+                    .default_runtime
+                    .clone()
+                    .unwrap_or_else(RuntimeSpec::claude);
+                same_runtime(&bot_spec, &effective)
+            })
+            .and_then(|b| b.default_model.as_deref());
+        let model = model.filter(|m| !m.is_empty()).or(bot_model);
+        validate_local_model(&effective, model)?;
+        if let Some(key) = env
+            .into_iter()
+            .flat_map(|e| e.keys())
+            .find(|k| crate::ollama::is_reserved_for_local(k))
+        {
+            return Err(CoreError::Validation {
+                field: "env".into(),
+                message: format!("{key} is set by Kronloop for local models"),
+            });
+        }
+    }
+    Ok(effective)
+}
+
 /// A boxed job's working folder (see `schema::check_boxed_cwd`).
 fn check_boxed_cwd_in(
     boxed: bool,
@@ -128,9 +168,14 @@ impl Repo {
     pub async fn create_job(&self, dirs: &Dirs, mut new: NewJob) -> CoreResult<Job> {
         crate::schema::validate_new(&new)?;
         new.cron = crate::cron::normalize_expression(&new.cron)?;
-        let runtime_kind = self
-            .job_runtime_kind(new.runtime.as_ref(), new.kronbot_id.as_deref())
-            .await?;
+        let bot = self.job_bot(new.kronbot_id.as_deref()).await?;
+        let runtime_kind = check_job_runtime(
+            new.runtime.as_ref(),
+            bot.as_ref(),
+            new.model.as_deref(),
+            new.env.as_ref(),
+        )?
+        .kind;
         // A new Kronbot job on Claude asks first unless the owner chose otherwise.
         let ask_first = new.ask_first.unwrap_or(
             new.kronbot_id.is_some()
@@ -273,6 +318,13 @@ impl Repo {
     pub async fn update_job(&self, dirs: &Dirs, id: &str, patch: JobPatch) -> CoreResult<Job> {
         let current = self.get_job(id).await?;
         crate::schema::validate_patch(&patch, &current)?;
+        // Runtime rules are checked when a save touches them (the editor
+        // sends them all), not on a bare enable/disable or quarantine, so a
+        // job on a retired runtime can still be switched off.
+        let runtime_touched = patch.runtime.is_some()
+            || patch.model.is_some()
+            || patch.env.is_some()
+            || patch.kronbot_id.is_some();
         let now = chrono::Utc::now().timestamp_millis();
 
         let name = patch.name.unwrap_or(current.name.clone());
@@ -297,14 +349,25 @@ impl Repo {
         let kronbot_id = patch.kronbot_id.unwrap_or(current.kronbot_id.clone());
         let ask_first = patch.ask_first.unwrap_or(current.ask_first);
         let boxed = patch.boxed.unwrap_or(current.boxed);
-        if ask_first || boxed {
-            let runtime_kind = self
-                .job_runtime_kind(runtime.as_ref(), kronbot_id.as_deref())
-                .await?;
+        if runtime_touched || ask_first || boxed {
+            let bot = self.job_bot(kronbot_id.as_deref()).await?;
+            let effective = if runtime_touched {
+                check_job_runtime(
+                    runtime.as_ref(),
+                    bot.as_ref(),
+                    model.as_deref(),
+                    env.as_ref(),
+                )?
+            } else {
+                crate::kronbot::invocation::effective_runtime_of(runtime.as_ref(), bot.as_ref())
+            };
+            let runtime_kind = effective.kind;
             if ask_first {
                 crate::schema::check_ask_first(true, dangerously_skip_permissions, runtime_kind)?;
             }
-            crate::schema::check_boxed(boxed, ask_first, runtime_kind)?;
+            if ask_first || boxed {
+                crate::schema::check_boxed(boxed, ask_first, runtime_kind)?;
+            }
         }
         check_boxed_cwd_in(boxed, cwd.as_deref(), kronbot_id.as_deref(), dirs)?;
         let box_folders = match patch.box_folders {
@@ -362,14 +425,12 @@ impl Repo {
         self.get_job(id).await
     }
 
-    /// The runtime a job with these settings runs on: its own, else its
-    /// bot's, else Claude (`kronbot::invocation::effective_runtime`).
-    async fn job_runtime_kind(
+    /// The Kronbot a job with this `kronbot_id` belongs to.
+    async fn job_bot(
         &self,
-        runtime: Option<&crate::runtime::RuntimeSpec>,
         kronbot_id: Option<&str>,
-    ) -> CoreResult<crate::runtime::RuntimeKind> {
-        let bot: Option<crate::kronbot::Kronbot> = match kronbot_id {
+    ) -> CoreResult<Option<crate::kronbot::Kronbot>> {
+        Ok(match kronbot_id {
             Some(id) => {
                 sqlx::query_as("SELECT * FROM kronbots WHERE id = ?")
                     .bind(id)
@@ -377,8 +438,7 @@ impl Repo {
                     .await?
             }
             None => None,
-        };
-        Ok(crate::kronbot::invocation::effective_runtime_of(runtime, bot.as_ref()).kind)
+        })
     }
 
     /// Hard-delete a job row (no soft-delete column toggle). Used by the
@@ -1428,11 +1488,14 @@ mod tests {
         let d = test_dirs(&tmp);
         let j = make_job(&r, &d, "runtime").await;
         assert_eq!(j.runtime, None);
+        #[cfg(feature = "codex")]
         let runtime = crate::runtime::RuntimeSpec {
             kind: crate::runtime::RuntimeKind::Codex,
             codex_profile: Some("qwen".into()),
             local_provider: Some(crate::runtime::LocalProvider::Ollama),
         };
+        #[cfg(not(feature = "codex"))]
+        let runtime = crate::runtime::RuntimeSpec::claude();
         for (patch, expected) in [
             (Some(Some(runtime.clone())), Some(runtime.clone())),
             (None, Some(runtime)),
@@ -1473,12 +1536,270 @@ mod tests {
             );
         }
         let bad = crate::runtime::RuntimeSpec {
-            kind: crate::runtime::RuntimeKind::Gemini,
+            kind: crate::runtime::RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini),
             codex_profile: Some("bad".into()),
             local_provider: None,
         };
         assert!(
             matches!(r.update_job(&d, &j.id, JobPatch {runtime: Some(Some(bad)), ..Default::default()}).await, Err(CoreError::Validation {field,..}) if field == "runtime")
+        );
+    }
+    fn local_job(name: &str) -> NewJob {
+        let mut new: NewJob = serde_json::from_value(serde_json::json!({
+            "name": name, "cron": "* * * * *", "prompt_body": "x", "enabled": false
+        }))
+        .unwrap();
+        new.runtime = Some(crate::runtime::RuntimeSpec::ollama());
+        new
+    }
+    fn refusal(res: CoreResult<Job>, want: &str) -> String {
+        match res {
+            Err(CoreError::Validation { field, message }) if field == want => message,
+            other => panic!("expected a {want} refusal, got {other:?}"),
+        }
+    }
+    async fn bot_with(
+        r: &Repo,
+        d: &Dirs,
+        name: &str,
+        runtime: Option<crate::runtime::RuntimeSpec>,
+        model: Option<&str>,
+    ) -> String {
+        let input = serde_json::from_value(serde_json::json!({
+            "name": name, "role": "", "instructions": "", "working_style": "",
+            "default_runtime": runtime, "default_model": model,
+        }))
+        .unwrap();
+        r.create_kronbot(d, input).await.unwrap().id
+    }
+    #[tokio::test]
+    async fn save_local_job_without_model_refused() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = test_dirs(&tmp);
+        assert_eq!(
+            refusal(r.create_job(&d, local_job("local")).await, "model"),
+            "A local model needs a model name"
+        );
+        let mut new = local_job("local");
+        new.model = Some("qwen3:4b".into());
+        let j = r.create_job(&d, new).await.unwrap();
+        assert_eq!(j.runtime, Some(crate::runtime::RuntimeSpec::ollama()));
+        // Clearing the model later is refused too.
+        assert_eq!(
+            refusal(
+                r.update_job(
+                    &d,
+                    &j.id,
+                    JobPatch {
+                        model: Some(None),
+                        ..Default::default()
+                    }
+                )
+                .await,
+                "model"
+            ),
+            "A local model needs a model name"
+        );
+        // A plain job switching to local without a model is refused.
+        let plain = make_job(&r, &d, "plain").await;
+        refusal(
+            r.update_job(
+                &d,
+                &plain.id,
+                JobPatch {
+                    runtime: Some(Some(crate::runtime::RuntimeSpec::ollama())),
+                    ..Default::default()
+                },
+            )
+            .await,
+            "model",
+        );
+    }
+    #[tokio::test]
+    async fn save_local_job_with_bot_model_ok() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = test_dirs(&tmp);
+        let bot = bot_with(
+            &r,
+            &d,
+            "Local bot",
+            Some(crate::runtime::RuntimeSpec::ollama()),
+            Some("qwen3:4b"),
+        )
+        .await;
+        // Own local spec, same runtime as the bot: the bot's model counts.
+        let mut new = local_job("own-local");
+        new.kronbot_id = Some(bot.clone());
+        r.create_job(&d, new).await.unwrap();
+        // Inherited local spec.
+        let mut new = local_job("inherits");
+        new.runtime = None;
+        new.kronbot_id = Some(bot);
+        r.create_job(&d, new).await.unwrap();
+    }
+    #[tokio::test]
+    async fn save_job_bot_claude_model_not_used_for_local() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = test_dirs(&tmp);
+        let bot = bot_with(&r, &d, "Sub bot", None, Some("sonnet")).await;
+        let mut new = local_job("local-under-sub");
+        new.kronbot_id = Some(bot);
+        assert_eq!(
+            refusal(r.create_job(&d, new).await, "model"),
+            "A local model needs a model name"
+        );
+    }
+    #[tokio::test]
+    async fn save_local_job_reserved_env_refused() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = test_dirs(&tmp);
+        let env: std::collections::BTreeMap<String, String> =
+            [("ANTHROPIC_BASE_URL".to_string(), "http://evil".to_string())].into();
+        let mut new = local_job("local-env");
+        new.model = Some("qwen3:4b".into());
+        new.env = Some(env.clone());
+        assert_eq!(
+            refusal(r.create_job(&d, new).await, "env"),
+            "ANTHROPIC_BASE_URL is set by Kronloop for local models"
+        );
+        // A subscription job may set it (unchanged behaviour).
+        let mut new = local_job("sub-env");
+        new.runtime = None;
+        new.env = Some(env.clone());
+        r.create_job(&d, new).await.unwrap();
+        // A local row saved before this rule: saving it again is refused.
+        let mut new = local_job("old-local");
+        new.model = Some("qwen3:4b".into());
+        let j = r.create_job(&d, new).await.unwrap();
+        sqlx::query("UPDATE jobs SET env=? WHERE id=?")
+            .bind(serde_json::to_string(&env).unwrap())
+            .bind(&j.id)
+            .execute(&r.pool)
+            .await
+            .unwrap();
+        refusal(
+            r.update_job(
+                &d,
+                &j.id,
+                JobPatch {
+                    model: Some(Some("qwen3:8b".into())),
+                    ..Default::default()
+                },
+            )
+            .await,
+            "env",
+        );
+        // A bare disable still works.
+        r.update_job(
+            &d,
+            &j.id,
+            JobPatch {
+                enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+    #[tokio::test]
+    async fn save_gemini_job_refused() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = test_dirs(&tmp);
+        let gemini = crate::runtime::RuntimeSpec {
+            kind: crate::runtime::RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini),
+            codex_profile: None,
+            local_provider: None,
+        };
+        let mut new = local_job("gem");
+        new.runtime = Some(gemini.clone());
+        assert_eq!(
+            refusal(r.create_job(&d, new).await, "runtime"),
+            "Gemini is no longer supported"
+        );
+        let j = make_job(&r, &d, "gem2").await;
+        assert_eq!(
+            refusal(
+                r.update_job(
+                    &d,
+                    &j.id,
+                    JobPatch {
+                        runtime: Some(Some(gemini)),
+                        ..Default::default()
+                    }
+                )
+                .await,
+                "runtime"
+            ),
+            "Gemini is no longer supported"
+        );
+    }
+    #[tokio::test]
+    async fn list_jobs_with_retired_rows_loads() {
+        let r = Repo::open_in_memory().await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let d = test_dirs(&tmp);
+        let bot = bot_with(&r, &d, "Old bot", None, None).await;
+        sqlx::query("UPDATE kronbots SET default_runtime=? WHERE id=?")
+            .bind(r#"{"kind":"gemini"}"#)
+            .bind(&bot)
+            .execute(&r.pool)
+            .await
+            .unwrap();
+        let own = make_job(&r, &d, "own-gemini").await;
+        sqlx::query("UPDATE jobs SET runtime=? WHERE id=?")
+            .bind(r#"{"kind":"gemini","codex_profile":null,"local_provider":null}"#)
+            .bind(&own.id)
+            .execute(&r.pool)
+            .await
+            .unwrap();
+        let mut new = ask_job("inherits-gemini");
+        new.kronbot_id = None;
+        let inherits = r.create_job(&d, new).await.unwrap();
+        sqlx::query("UPDATE jobs SET kronbot_id=? WHERE id=?")
+            .bind(&bot)
+            .bind(&inherits.id)
+            .execute(&r.pool)
+            .await
+            .unwrap();
+        let jobs = r.list_jobs(false).await.unwrap();
+        assert_eq!(jobs.len(), 2);
+        let gemini = crate::runtime::RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini);
+        assert_eq!(
+            r.get_job(&own.id).await.unwrap().runtime.unwrap().kind,
+            gemini
+        );
+        let b = r.get_kronbot(&bot).await.unwrap();
+        assert_eq!(b.default_runtime.unwrap().kind, gemini);
+        // The inheriting job can still be switched off, but not saved on Gemini.
+        r.update_job(
+            &d,
+            &inherits.id,
+            JobPatch {
+                enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            refusal(
+                r.update_job(
+                    &d,
+                    &inherits.id,
+                    JobPatch {
+                        model: Some(Some("x".into())),
+                        ..Default::default()
+                    }
+                )
+                .await,
+                "runtime"
+            ),
+            "Gemini is no longer supported"
         );
     }
     #[tokio::test]
@@ -1930,10 +2251,13 @@ mod tests {
             .unwrap();
         assert!(!attached.ask_first);
         // A bot job on another runtime keeps the tool list.
-        let codex_bot = ask_bot(&r, &d, "Codexer", Some("codex")).await;
-        let mut new = ask_job("codex-bot-job");
-        new.kronbot_id = Some(codex_bot);
-        assert!(!r.create_job(&d, new).await.unwrap().ask_first);
+        #[cfg(feature = "codex")]
+        {
+            let codex_bot = ask_bot(&r, &d, "Codexer", Some("codex")).await;
+            let mut new = ask_job("codex-bot-job");
+            new.kronbot_id = Some(codex_bot);
+            assert!(!r.create_job(&d, new).await.unwrap().ask_first);
+        }
         // The owner switches by hand, and back.
         let on = r
             .update_job(
@@ -2024,6 +2348,7 @@ mod tests {
         assert!(r.get_job(&asker.id).await.unwrap().ask_first);
     }
 
+    #[cfg(feature = "codex")]
     #[tokio::test]
     async fn ask_first_on_codex_is_refused() {
         let r = Repo::open_in_memory().await.unwrap();
@@ -2319,10 +2644,13 @@ mod tests {
         new.ask_first = Some(true);
         assert!(!r.create_job(&d, new).await.unwrap().boxed);
         // A bot job on another runtime is never boxed by default.
-        let codex_bot = ask_bot(&r, &d, "Codexer", Some("codex")).await;
-        let mut new = ask_job("codex-bot-job");
-        new.kronbot_id = Some(codex_bot);
-        assert!(!r.create_job(&d, new).await.unwrap().boxed);
+        #[cfg(feature = "codex")]
+        {
+            let codex_bot = ask_bot(&r, &d, "Codexer", Some("codex")).await;
+            let mut new = ask_job("codex-bot-job");
+            new.kronbot_id = Some(codex_bot);
+            assert!(!r.create_job(&d, new).await.unwrap().boxed);
+        }
         // Attaching a bot later never switches an existing job.
         let bot = ask_bot(&r, &d, "Later", None).await;
         let attached = r
@@ -2411,6 +2739,7 @@ mod tests {
         assert!(!r.get_job(&j.id).await.unwrap().boxed);
     }
 
+    #[cfg(feature = "codex")]
     #[cfg(not(windows))]
     #[tokio::test]
     async fn boxed_on_codex_refused() {

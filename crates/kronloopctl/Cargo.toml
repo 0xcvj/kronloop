@@ -10,6 +10,9 @@ repository.workspace = true
 name = "kronloopctl"
 path = "src/main.rs"
 
+[features]
+codex = ["kronloop-core/codex"]
+
 [dependencies]
 kronloop-core = { path = "../kronloop-core" }
 kronloop-scheduler = { path = "../kronloop-scheduler" }

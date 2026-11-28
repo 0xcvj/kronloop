@@ -124,7 +124,10 @@ pub fn summarize(i: ProbeInputs) -> HealthReport {
         ),
     };
     let mut runtimes = Vec::new();
-    for kind in [RuntimeKind::Codex, RuntimeKind::Gemini] {
+    for kind in [
+        RuntimeKind::Codex,
+        RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini),
+    ] {
         if !i.used_runtimes.iter().any(|spec| spec.kind == kind) {
             continue;
         }
@@ -143,12 +146,16 @@ pub fn summarize(i: ProbeInputs) -> HealthReport {
                 ),
                 other => segment(Level::Warn, "Codex: auth unavailable", problem(other)),
             },
-            RuntimeKind::Gemini if i.gemini_path.is_none() => segment(
-                Level::Error,
-                "Gemini not found",
-                Some("npm i -g @google/gemini-cli".into()),
-            ),
-            RuntimeKind::Gemini => match &i.gemini_auth {
+            RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini)
+                if i.gemini_path.is_none() =>
+            {
+                segment(
+                    Level::Error,
+                    "Gemini not found",
+                    Some("npm i -g @google/gemini-cli".into()),
+                )
+            }
+            RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini) => match &i.gemini_auth {
                 ProbeResult::Ok(Some(true)) => segment(Level::Ok, "Gemini", None),
                 ProbeResult::Ok(Some(false)) => segment(
                     Level::Warn,
@@ -160,7 +167,7 @@ pub fn summarize(i: ProbeInputs) -> HealthReport {
                 }
                 other => segment(Level::Warn, "Gemini: auth unavailable", problem(other)),
             },
-            RuntimeKind::Claude => unreachable!(),
+            _ => unreachable!(),
         };
         runtimes.push(RuntimeHealth {
             kind,
@@ -432,7 +439,7 @@ pub async fn run_probes(
     let gemini_probe = bounded(async {
         if !used_runtimes
             .iter()
-            .any(|spec| spec.kind == RuntimeKind::Gemini)
+            .any(|spec| spec.kind == RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini))
         {
             return ProbeResult::Ok(None);
         }
@@ -751,7 +758,9 @@ mod tests {
     }
     #[test]
     fn gemini_unknown_auth_is_ok_with_detail() {
-        let r = summarize(using(crate::runtime::RuntimeKind::Gemini));
+        let r = summarize(using(crate::runtime::RuntimeKind::Retired(
+            crate::runtime::RetiredRuntime::Gemini,
+        )));
         assert_eq!(r.runtimes[0].segment.level, Level::Ok);
         assert_eq!(r.runtimes[0].segment.label, "Gemini");
         assert_eq!(
@@ -776,7 +785,7 @@ mod tests {
         let specs = used_runtime_specs(&[job.clone(), job.clone()], std::slice::from_ref(&bot));
         assert_eq!(specs, [bot.default_runtime.clone().unwrap()]);
         job.runtime = Some(RuntimeSpec {
-            kind: RuntimeKind::Gemini,
+            kind: RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini),
             codex_profile: None,
             local_provider: None,
         });
@@ -807,7 +816,7 @@ mod tests {
     }
     #[test]
     fn gemini_missing_is_error() {
-        let mut i = using(RuntimeKind::Gemini);
+        let mut i = using(RuntimeKind::Retired(crate::runtime::RetiredRuntime::Gemini));
         i.gemini_path = None;
         let r = summarize(i);
         assert_eq!(r.runtimes[0].segment.level, Level::Error);
