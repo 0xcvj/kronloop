@@ -1,11 +1,30 @@
 use assert_cmd::Command;
 use serde_json::Value;
+use std::process::Output;
 use tempfile::TempDir;
 
+mod support;
+
+/// `kronloopctl` on the temp data dir with the fake scheduler.
+fn cmd(td: &TempDir) -> Command {
+    let mut c = Command::cargo_bin("kronloopctl").unwrap();
+    c.env("KRONLOOP_DATA_DIR", td.path())
+        .env_remove("KRONLOOP_RUN_ID");
+    support::fake_env(&mut c, td);
+    c
+}
+
+/// Runs without `--json`; the caller checks the outcome.
+fn run(td: &TempDir, args: &[&str]) -> Output {
+    cmd(td).args(args).output().unwrap()
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
 fn ctl(td: &TempDir, args: &[&str]) -> Value {
-    let out = Command::cargo_bin("kronloopctl")
-        .unwrap()
-        .env("KRONLOOP_DATA_DIR", td.path())
+    let out = cmd(td)
         .arg("--json")
         .args(args)
         .assert()
@@ -266,6 +285,7 @@ fn memory_set_file_records_manual_revision_and_history_prints() {
         .failure();
 }
 
+#[cfg(feature = "codex")]
 #[test]
 fn job_add_with_codex_local() {
     let td = tempfile::tempdir().unwrap();
@@ -302,6 +322,7 @@ fn job_add_with_codex_local() {
     );
 }
 
+#[cfg(feature = "codex")]
 #[test]
 fn kronbot_update_runtime_none_clears() {
     let td = tempfile::tempdir().unwrap();
@@ -330,6 +351,7 @@ fn kronbot_update_runtime_none_clears() {
     );
 }
 
+#[cfg(feature = "codex")]
 #[test]
 fn codex_profile_requires_codex_runtime() {
     let td = tempfile::tempdir().unwrap();
@@ -348,10 +370,11 @@ fn codex_profile_requires_codex_runtime() {
         .unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr)
-        .contains("--codex-profile / --local-provider require --runtime codex"));
+        .contains("--codex-profile requires --runtime codex"));
     assert_eq!(ctl(&td, &["kronbot", "list"]), serde_json::json!([]));
 }
 
+#[cfg(feature = "codex")]
 #[test]
 fn runtime_options_preserve_clear_and_switch() {
     let td = tempfile::tempdir().unwrap();
@@ -376,18 +399,14 @@ fn runtime_options_preserve_clear_and_switch() {
     );
     assert_eq!(bot["default_runtime"]["codex_profile"], "work");
     assert!(bot["default_runtime"]["local_provider"].is_null());
-    let bot = ctl(&td, &["kronbot", "update", "writer", "--runtime", "gemini"]);
-    assert_eq!(bot["default_runtime"]["kind"], "gemini");
-    assert!(bot["default_runtime"]["codex_profile"].is_null());
-    Command::cargo_bin("kronloopctl")
-        .unwrap()
-        .env("KRONLOOP_DATA_DIR", td.path())
-        .args(["kronbot", "update", "writer", "--local-provider", "ollama"])
-        .assert()
-        .failure();
+    // Gemini is refused and the row stays as it was.
+    let out = run(&td, &["kronbot", "update", "writer", "--runtime", "gemini"]);
+    assert_eq!(out.status.code(), Some(64), "{}", stderr(&out));
+    assert!(stderr(&out).contains("Gemini is no longer supported"));
     assert_eq!(ctl(&td, &["kronbot", "show", "writer"]), bot);
 }
 
+#[cfg(feature = "codex")]
 #[test]
 fn job_runtime_claude_overrides_codex_kronbot() {
     let td = tempfile::tempdir().unwrap();
@@ -497,4 +516,191 @@ fn kronbot_show_identity_revisions_lists_changes() {
         .expect("identity revisions are a JSON array");
     assert!(!arr.is_empty(), "role change recorded an identity revision");
     assert!(arr.iter().all(|r| r["kronbot_id"].is_string()));
+}
+
+fn add_job(td: &TempDir, name: &str, extra: &[&str]) -> Value {
+    let prompt = td.path().join("p.md");
+    std::fs::write(&prompt, "Work").unwrap();
+    let mut args = vec![
+        "job",
+        "add",
+        "--name",
+        name,
+        "--cron",
+        "0 9 * * *",
+        "--prompt-file",
+        prompt.to_str().unwrap(),
+        "--enabled",
+        "false",
+    ];
+    args.extend_from_slice(extra);
+    ctl(td, &args)
+}
+
+fn local_bot(td: &TempDir) -> Value {
+    ctl(
+        td,
+        &[
+            "kronbot",
+            "create",
+            "--name",
+            "Writer",
+            "--local-provider",
+            "ollama",
+            "--model",
+            "qwen3:4b",
+        ],
+    )
+}
+
+#[test]
+fn job_add_with_ollama() {
+    let td = tempfile::tempdir().unwrap();
+    add_job(
+        &td,
+        "local",
+        &["--local-provider", "ollama", "--model", "qwen3:4b"],
+    );
+    let job = ctl(&td, &["job", "get", "local"]);
+    assert_eq!(
+        job["runtime"],
+        serde_json::json!({"kind": "claude", "codex_profile": null, "local_provider": "ollama"})
+    );
+    assert_eq!(job["model"], "qwen3:4b");
+}
+
+#[test]
+fn kronbot_runtime_claude_clears_ollama() {
+    let td = tempfile::tempdir().unwrap();
+    let bot = local_bot(&td);
+    assert_eq!(bot["default_runtime"]["kind"], "claude");
+    assert_eq!(bot["default_runtime"]["local_provider"], "ollama");
+    let bot = ctl(&td, &["kronbot", "update", "writer", "--runtime", "claude"]);
+    assert!(bot["default_runtime"].is_null());
+}
+
+#[test]
+fn ollama_options_clear_and_refuse_switch() {
+    let td = tempfile::tempdir().unwrap();
+    local_bot(&td);
+    // `none` is the subscription, written out.
+    let bot = ctl(
+        &td,
+        &["kronbot", "update", "writer", "--local-provider", "none"],
+    );
+    assert_eq!(bot["default_runtime"]["kind"], "claude");
+    assert!(bot["default_runtime"]["local_provider"].is_null());
+    // Gemini and (in this build) Codex are refused; the row stays as it was.
+    let out = run(&td, &["kronbot", "update", "writer", "--runtime", "gemini"]);
+    assert_eq!(out.status.code(), Some(64), "{}", stderr(&out));
+    assert!(stderr(&out).contains("Gemini is no longer supported"));
+    #[cfg(not(feature = "codex"))]
+    {
+        let out = run(&td, &["kronbot", "update", "writer", "--runtime", "codex"]);
+        assert_eq!(out.status.code(), Some(64), "{}", stderr(&out));
+        assert!(stderr(&out).contains("Codex is not available in this build"));
+    }
+    assert_eq!(ctl(&td, &["kronbot", "show", "writer"]), bot);
+}
+
+#[test]
+fn job_runtime_claude_overrides_ollama_kronbot() {
+    let td = tempfile::tempdir().unwrap();
+    local_bot(&td);
+    add_job(&td, "daily", &[]);
+    let job = ctl(&td, &["job", "update", "daily", "--kronbot", "writer"]);
+    assert!(job["runtime"].is_null());
+    // The bot runs local, so the subscription is written out on the job.
+    let job = ctl(&td, &["job", "update", "daily", "--runtime", "claude"]);
+    assert_eq!(job["runtime"]["kind"], "claude");
+    assert!(job["runtime"]["local_provider"].is_null());
+    // `inherit` goes back to the bot's runtime.
+    let job = ctl(&td, &["job", "update", "daily", "--runtime", "inherit"]);
+    assert!(job["runtime"].is_null());
+}
+
+#[test]
+fn kronbot_update_local_needs_default_model() {
+    let td = tempfile::tempdir().unwrap();
+    ctl(&td, &["kronbot", "create", "--name", "Writer"]);
+    let out = run(
+        &td,
+        &["kronbot", "update", "writer", "--local-provider", "ollama"],
+    );
+    assert_eq!(out.status.code(), Some(64), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("A local model needs a model name"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(ctl(&td, &["kronbot", "show", "writer"])["default_runtime"].is_null());
+    let bot = ctl(
+        &td,
+        &[
+            "kronbot",
+            "update",
+            "writer",
+            "--local-provider",
+            "ollama",
+            "--model",
+            "qwen3:4b",
+        ],
+    );
+    assert_eq!(bot["default_runtime"]["local_provider"], "ollama");
+}
+
+#[test]
+fn job_get_text_shows_ollama_model() {
+    let td = tempfile::tempdir().unwrap();
+    add_job(
+        &td,
+        "local",
+        &["--local-provider", "ollama", "--model", "qwen3:4b"],
+    );
+    add_job(&td, "plain", &[]);
+    let text = |args: &[&str]| {
+        let out = run(&td, args);
+        assert!(out.status.success(), "{}", stderr(&out));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let local = text(&["job", "get", "local"]);
+    assert!(
+        local.contains("Runtime:     Claude Code · Ollama · qwen3:4b"),
+        "{local}"
+    );
+    let plain = text(&["job", "get", "plain"]);
+    assert!(
+        plain.contains("Runtime:     Claude Code (subscription)"),
+        "{plain}"
+    );
+
+    // A job under a local bot shows the bot's model.
+    local_bot(&td);
+    ctl(&td, &["job", "update", "plain", "--kronbot", "writer"]);
+    let plain = text(&["job", "get", "plain"]);
+    assert!(
+        plain.contains("Runtime:     Claude Code · Ollama · qwen3:4b"),
+        "{plain}"
+    );
+    let show = text(&["kronbot", "show", "writer"]);
+    assert!(
+        show.contains("Runtime: Claude Code · Ollama · qwen3:4b"),
+        "{show}"
+    );
+
+    // A retired row still loads and says why it won't run.
+    let db = rusqlite::Connection::open(td.path().join("kronloop.db")).unwrap();
+    db.execute(
+        "UPDATE kronbots SET default_runtime = '{\"kind\":\"gemini\"}'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let show = text(&["kronbot", "show", "writer"]);
+    assert!(show.contains("Runtime: Gemini is no longer supported"), "{show}");
+    let plain = text(&["job", "get", "plain"]);
+    assert!(
+        plain.contains("Runtime:     Gemini is no longer supported"),
+        "{plain}"
+    );
 }

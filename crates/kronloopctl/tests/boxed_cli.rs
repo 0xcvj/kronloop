@@ -104,7 +104,13 @@ fn permissions_boxed_sets_both_flags() {
     let td = tempfile::tempdir().unwrap();
     let work = folder();
 
-    // On Codex it is refused before anything is saved.
+    // On Codex it is refused before anything is saved (without Codex built
+    // in, Codex itself is refused).
+    let refusal = if cfg!(feature = "codex") {
+        "Boxed needs Claude Code."
+    } else {
+        "Codex is not available in this build"
+    };
     let out = add(
         &td,
         &work,
@@ -112,11 +118,7 @@ fn permissions_boxed_sets_both_flags() {
         &["--runtime", "codex", "--permissions", "boxed"],
     );
     assert_eq!(out.status.code(), Some(64), "{:?}", text(&out));
-    assert!(
-        text(&out).1.contains("Boxed needs Claude Code."),
-        "{:?}",
-        text(&out)
-    );
+    assert!(text(&out).1.contains(refusal), "{:?}", text(&out));
     assert!(ok(&td, &["job", "list"]).as_array().unwrap().is_empty());
 
     add_ok(&td, &work, "b", &["--permissions", "boxed"]);
@@ -139,6 +141,25 @@ fn permissions_boxed_sets_both_flags() {
     // Switching a boxed job to Codex is refused.
     let out = run(&td, &["job", "update", "b", "--runtime", "codex"]);
     assert_eq!(out.status.code(), Some(64), "{:?}", text(&out));
+    if cfg!(not(feature = "codex")) {
+        assert!(text(&out).1.contains(refusal), "{:?}", text(&out));
+    }
+    assert_eq!(flags(&td, "b"), (true, true, false));
+
+    // A local model keeps Boxed: it is still Claude Code.
+    let v = ok(
+        &td,
+        &[
+            "job",
+            "update",
+            "b",
+            "--local-provider",
+            "ollama",
+            "--model",
+            "qwen3:4b",
+        ],
+    );
+    assert_eq!(v["runtime"]["local_provider"], "ollama");
     assert_eq!(flags(&td, "b"), (true, true, false));
 }
 

@@ -293,15 +293,16 @@ fn job_add_ask_first_on_codex_refused() {
         run(&td, &args)
     };
 
+    // With Codex built in, ask-first is refused on it; without it, Codex
+    // itself is. Either way nothing is saved.
+    let refusal = if cfg!(feature = "codex") {
+        "Full access, ask first needs Claude Code."
+    } else {
+        "Codex is not available in this build"
+    };
     let out = add("cx", &["--runtime", "codex", "--ask-first", "on"]);
     assert_eq!(out.status.code(), Some(64), "{:?}", text(&out));
-    assert!(
-        text(&out)
-            .1
-            .contains("Full access, ask first needs Claude Code."),
-        "{:?}",
-        text(&out)
-    );
+    assert!(text(&out).1.contains(refusal), "{:?}", text(&out));
     // Refused before anything was saved.
     assert!(ok(&td, &["job", "list"]).as_array().unwrap().is_empty());
 
@@ -314,13 +315,8 @@ fn job_add_ask_first_on_codex_refused() {
     // Switching the runtime of an ask-first job to Codex is refused too.
     let out = run(&td, &["job", "update", "cl", "--runtime", "codex"]);
     assert_eq!(out.status.code(), Some(64), "{:?}", text(&out));
-    assert!(
-        text(&out)
-            .1
-            .contains("Full access, ask first needs Claude Code."),
-        "{:?}",
-        text(&out)
-    );
+    assert!(text(&out).1.contains(refusal), "{:?}", text(&out));
+    assert_eq!(ok(&td, &["job", "get", "cl"])["ask_first"], true);
     let v = ok(&td, &["job", "update", "cl", "--ask-first", "off"]);
     assert_eq!(v["ask_first"], false);
     assert_eq!(ok(&td, &["job", "list"])[0]["ask_first"], false);
