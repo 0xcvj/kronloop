@@ -7,6 +7,7 @@
 //! commands for it; `store` holds rules and requests. This is a seatbelt,
 //! not a wall (spec §8).
 
+pub mod boxing;
 pub mod matcher;
 pub mod shell;
 pub mod store;
@@ -19,14 +20,16 @@ use store::StoredRule;
 /// installed version while an ask-first job exists; runs go on.
 pub const ASK_FIRST_CHECKED_CLAUDE: &[&str] = &["2.1.332"];
 
-/// The stored rules as the matcher takes them. Unknown keys are skipped; a
-/// custom rule keeps its pattern.
+/// The stored rules as the matcher takes them. Unknown keys and the two box
+/// keys (never stored, see `RuleKey::is_box_rule`) are skipped; a custom
+/// rule keeps its pattern.
 pub fn to_rules(stored: &[StoredRule]) -> Vec<Rule> {
     stored
         .iter()
         .filter_map(|s| {
+            let key = RuleKey::parse(&s.key).filter(|k| !k.is_box_rule())?;
             Some(Rule {
-                key: RuleKey::parse(&s.key)?,
+                key,
                 enabled: s.enabled,
                 pattern: s.pattern.clone(),
             })
@@ -56,6 +59,8 @@ pub fn rule_verb(key: &RuleKey, pattern: Option<&str>) -> String {
             Some(p) => format!("run `{p}`"),
             None => "run a command that matches your rule".into(),
         },
+        RuleKey::OutsideFolders => "write outside its folders".into(),
+        RuleKey::OutsideBox => "run a command outside its box".into(),
     }
 }
 

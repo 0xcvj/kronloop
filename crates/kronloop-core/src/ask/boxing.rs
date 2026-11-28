@@ -1,0 +1,697 @@
+//! The box of a boxed Kronbot job (spec `2026-11-28-kronbot-boxed-design.md`
+//! §4): which folders it may write, what it may never read, the `sandbox`
+//! block of Claude Code's `--settings`, and the hook's checks for what the
+//! sandbox does not cover (Claude's file tools and the
+//! `dangerouslyDisableSandbox` escape, spec §8).
+//!
+//! Pure: no database, no processes. The only file system access is
+//! `canonicalize`, so symlinks are followed before paths are compared.
+
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
+
+use super::matcher::ToolCall;
+
+/// Paths a boxed job may never read, from the box or through a file tool
+/// (spec §4.3). A `~/` prefix means the owner's home folder. Kronloop's data
+/// folder (minus the bot's own folder) is added by `box_config`.
+pub const NEVER_READABLE: &[&str] = &[
+    "~/.claude",
+    "~/.ssh",
+    "~/.gnupg",
+    "~/.aws",
+    "~/.config/gh",
+    "~/.netrc",
+    "~/.docker/config.json",
+    "~/.kube",
+    "~/.local/share/keyrings",
+    "~/.mozilla",
+    "~/.config/google-chrome",
+    "~/.config/chromium",
+    "~/Library/Application Support/Google/Chrome",
+    "~/Library/Application Support/Firefox",
+    "~/Library/Keychains",
+    "~/.config/kronloop",
+];
+
+/// The folder under the bot's own folder that holds Kronloop's memory
+/// snapshots: inside the bot's folder, but not the bot's to write.
+const MEMORY_SNAPSHOTS: &str = "memory-snapshots";
+
+/// One boxed run's box. All paths are canonical (symlinks followed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoxConfig {
+    /// The job's working folder (first), the bot's folder, the job's
+    /// folders, then the temp folders.
+    pub write_roots: Vec<PathBuf>,
+    /// Kronloop's data folder, then `NEVER_READABLE` with `~` expanded.
+    pub deny_read: Vec<PathBuf>,
+    /// The bot's own folder inside the data folder: readable, writable
+    /// except its `memory-snapshots/`.
+    pub read_exceptions: Vec<PathBuf>,
+    /// The home folder `~` stands for in tool paths.
+    pub home: PathBuf,
+    /// The temp folders (also in `write_roots`). Claude's sandbox lets
+    /// commands write there anyway, so `sandbox_settings` leaves them out.
+    pub tmp_roots: Vec<PathBuf>,
+}
+
+/// The box of a run: `cwd` is the job's working folder, `bot_dir` the bot's
+/// `kronbots/<id>/`, `folders` the job's `box_folders`, `tmp` the temp
+/// folders (`/tmp` and `$TMPDIR`). Nothing here reads the environment.
+pub fn box_config(
+    home: &Path,
+    data_dir: &Path,
+    bot_dir: &Path,
+    cwd: &Path,
+    folders: &[PathBuf],
+    tmp: &[PathBuf],
+) -> BoxConfig {
+    let root = |p: &Path| real(&lexical(&expand_home(p, home)));
+    let bot = root(bot_dir);
+    let tmp_roots: Vec<PathBuf> = tmp.iter().map(|p| root(p)).collect();
+    let mut write_roots = vec![root(cwd), bot.clone()];
+    write_roots.extend(folders.iter().map(|p| root(p)));
+    write_roots.extend(tmp_roots.iter().cloned());
+    let mut deny_read = vec![root(data_dir)];
+    deny_read.extend(NEVER_READABLE.iter().map(|p| root(Path::new(p))));
+    BoxConfig {
+        write_roots: dedup(write_roots),
+        deny_read,
+        read_exceptions: vec![bot],
+        home: home.to_path_buf(),
+        tmp_roots,
+    }
+}
+
+/// The `sandbox` object of the ask-first `--settings` JSON (Claude Code
+/// 2.1.332 keys). No `network` key: the network stays open (spec B5).
+pub fn sandbox_settings(cfg: &BoxConfig) -> serde_json::Value {
+    let list = |paths: &mut dyn Iterator<Item = &PathBuf>| -> Vec<String> {
+        paths.map(|p| p.to_string_lossy().into_owned()).collect()
+    };
+    serde_json::json!({
+        "enabled": true,
+        "failIfUnavailable": true,
+        "autoAllowBashIfSandboxed": true,
+        "allowUnsandboxedCommands": true,
+        "filesystem": {
+            "allowWrite": list(&mut cfg.write_roots.iter().filter(|p| !cfg.tmp_roots.contains(p))),
+            "denyRead": list(&mut cfg.deny_read.iter()),
+            "allowRead": list(&mut cfg.read_exceptions.iter()),
+        }
+    })
+}
+
+/// What the hook does with a tool call of a boxed job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BoxVerdict {
+    /// Not the box's business: the ask-first matcher decides next.
+    Inside,
+    /// A file tool writes outside the folders: ask (rule `outside_folders`).
+    AskOutsideFolders { path: String },
+    /// A shell command wants to leave the box: ask (rule `outside_box`).
+    AskOutsideBox { command: String },
+    /// A never-readable path, read or written: refuse at once.
+    OffLimits { path: String },
+}
+
+/// The box check for one tool call (spec §4.4), before the ask-first
+/// matcher. Shell commands are the sandbox's job unless they ask to leave
+/// it; file tools are checked here, with their paths resolved first.
+pub fn check_box(call: &ToolCall, cfg: &BoxConfig) -> BoxVerdict {
+    if call.tool == "Bash" {
+        let escape = call.input.get("dangerouslyDisableSandbox") == Some(&serde_json::json!(true));
+        if !escape {
+            return BoxVerdict::Inside;
+        }
+        let command = call
+            .input
+            .get("command")
+            .and_then(|c| c.as_str())
+            .unwrap_or_default();
+        return BoxVerdict::AskOutsideBox {
+            command: command.to_string(),
+        };
+    }
+    let Some(raw) = tool_path(call) else {
+        return BoxVerdict::Inside;
+    };
+    // Claude reports the session's cwd; without one, the job's folder.
+    let Some(cwd) = call
+        .cwd
+        .as_deref()
+        .or(cfg.write_roots.first().map(PathBuf::as_path))
+    else {
+        return BoxVerdict::Inside;
+    };
+    let paths = resolved(Path::new(raw), cwd, &cfg.home);
+    if let Some(p) = paths.iter().find(|p| off_limits(p, cfg)) {
+        return BoxVerdict::OffLimits { path: shown(p) };
+    }
+    if matches!(
+        call.tool.as_str(),
+        "Write" | "Edit" | "MultiEdit" | "NotebookEdit"
+    ) {
+        if let Some(p) = paths.iter().find(|p| !writable(p, cfg)) {
+            return BoxVerdict::AskOutsideFolders { path: shown(p) };
+        }
+    }
+    BoxVerdict::Inside
+}
+
+/// The path a tool call touches: `file_path`, `notebook_path` or `path`;
+/// Glob, Grep and LS without a `path` search the cwd (`"."`).
+fn tool_path(call: &ToolCall) -> Option<&str> {
+    let field = |k: &str| call.input.get(k).and_then(|v| v.as_str());
+    field("file_path")
+        .or_else(|| field("notebook_path"))
+        .or_else(|| field("path"))
+        .filter(|p| !p.is_empty())
+        .or_else(|| matches!(call.tool.as_str(), "Glob" | "Grep" | "LS").then_some("."))
+}
+
+fn off_limits(p: &Path, cfg: &BoxConfig) -> bool {
+    cfg.deny_read.iter().any(|d| p.starts_with(d))
+        && !cfg.read_exceptions.iter().any(|e| p.starts_with(e))
+}
+
+fn writable(p: &Path, cfg: &BoxConfig) -> bool {
+    cfg.write_roots.iter().any(|r| p.starts_with(r))
+        && !cfg
+            .read_exceptions
+            .iter()
+            .any(|e| p.starts_with(e.join(MEMORY_SNAPSHOTS)))
+}
+
+fn shown(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+/// The real paths `raw` may stand for: `..` taken by text before symlinks
+/// (as a caller that normalizes the path first), and `..` taken after
+/// symlinks (as the kernel walks it). The box checks both.
+fn resolved(raw: &Path, cwd: &Path, home: &Path) -> Vec<PathBuf> {
+    let expanded = expand_home(raw, home);
+    let joined = if expanded.is_absolute() {
+        expanded
+    } else {
+        cwd.join(expanded)
+    };
+    let by_text = real(&lexical(&joined));
+    let by_kernel = real(&joined);
+    if by_text == by_kernel {
+        vec![by_text]
+    } else {
+        vec![by_text, by_kernel]
+    }
+}
+
+/// `~` and `~/…` with the given home; anything else as is.
+fn expand_home(p: &Path, home: &Path) -> PathBuf {
+    let mut parts = p.components();
+    match parts.next() {
+        Some(Component::Normal(first)) if first == "~" => home.join(parts.as_path()),
+        _ => p.to_path_buf(),
+    }
+}
+
+/// `.` dropped and `..` taken by text (no file system access).
+fn lexical(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in p.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// `p` with symlinks followed: the longest prefix that exists is
+/// canonicalized (the kernel's walk, `..` after a symlink included), the
+/// rest that does not exist yet is added by text.
+fn real(p: &Path) -> PathBuf {
+    let parts: Vec<Component> = p.components().collect();
+    for n in (1..=parts.len()).rev() {
+        let prefix: PathBuf = parts[..n].iter().collect();
+        if let Ok(mut out) = std::fs::canonicalize(&prefix) {
+            let rest: Vec<OsString> = parts[n..]
+                .iter()
+                .map(|c| c.as_os_str().to_os_string())
+                .collect();
+            for part in rest {
+                match part.to_str() {
+                    Some(".") => {}
+                    Some("..") => {
+                        out.pop();
+                    }
+                    _ => out.push(part),
+                }
+            }
+            return out;
+        }
+    }
+    lexical(p)
+}
+
+fn dedup(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::with_capacity(paths.len());
+    for p in paths {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ask::matcher::{check, Rule, RuleKey};
+    use crate::ask::store::StoredRule;
+    use serde_json::json;
+    use std::fs;
+    use tempfile::TempDir;
+
+    struct Fx {
+        _dir: TempDir,
+        root: PathBuf,
+        home: PathBuf,
+        data: PathBuf,
+        bot: PathBuf,
+        work: PathBuf,
+        extra: PathBuf,
+        tmp: PathBuf,
+        cfg: BoxConfig,
+    }
+
+    /// root/{home/{.ssh,.local/share/kronloop/{kronloop.db,kronbots/{b1,b2}},proj},extra,tmp,outside}
+    fn fx() -> Fx {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let home = root.join("home");
+        let data = home.join(".local/share/kronloop");
+        let bot = data.join("kronbots/b1");
+        let work = home.join("proj");
+        let extra = root.join("extra");
+        let tmp = root.join("tmp");
+        for d in [
+            home.join(".ssh"),
+            bot.join(MEMORY_SNAPSHOTS),
+            data.join("kronbots/b2"),
+            work.clone(),
+            extra.clone(),
+            tmp.clone(),
+            root.join("outside"),
+        ] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(home.join(".ssh/id_rsa"), "key").unwrap();
+        fs::write(data.join("kronloop.db"), "db").unwrap();
+        let cfg = box_config(
+            &home,
+            &data,
+            &bot,
+            &work,
+            std::slice::from_ref(&extra),
+            std::slice::from_ref(&tmp),
+        );
+        Fx {
+            _dir: dir,
+            root,
+            home,
+            data,
+            bot,
+            work,
+            extra,
+            tmp,
+            cfg,
+        }
+    }
+
+    fn call(tool: &str, input: serde_json::Value, cwd: &Path) -> ToolCall {
+        ToolCall {
+            tool: tool.into(),
+            input,
+            cwd: Some(cwd.to_path_buf()),
+        }
+    }
+
+    fn write(f: &Fx, path: impl AsRef<Path>) -> BoxVerdict {
+        let p = path.as_ref().to_string_lossy().to_string();
+        check_box(
+            &call("Write", json!({ "file_path": p, "content": "x" }), &f.work),
+            &f.cfg,
+        )
+    }
+
+    fn read(f: &Fx, path: impl AsRef<Path>) -> BoxVerdict {
+        let p = path.as_ref().to_string_lossy().to_string();
+        check_box(&call("Read", json!({ "file_path": p }), &f.work), &f.cfg)
+    }
+
+    fn ask(p: &Path) -> BoxVerdict {
+        BoxVerdict::AskOutsideFolders {
+            path: p.to_string_lossy().to_string(),
+        }
+    }
+
+    fn off(p: &Path) -> BoxVerdict {
+        BoxVerdict::OffLimits {
+            path: p.to_string_lossy().to_string(),
+        }
+    }
+
+    #[cfg(unix)]
+    fn symlink(target: &Path, link: &Path) {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    #[test]
+    fn never_readable_list_and_deny_read() {
+        assert_eq!(NEVER_READABLE.len(), 16);
+        assert!(NEVER_READABLE.contains(&"~/.ssh"));
+        assert!(NEVER_READABLE.contains(&"~/.config/kronloop"));
+        let f = fx();
+        assert_eq!(f.cfg.deny_read[0], f.data);
+        assert_eq!(f.cfg.deny_read.len(), 1 + NEVER_READABLE.len());
+        assert!(f.cfg.deny_read.contains(&f.home.join(".ssh")));
+        assert!(f
+            .cfg
+            .deny_read
+            .contains(&f.home.join(".docker/config.json")));
+        assert_eq!(f.cfg.read_exceptions, vec![f.bot.clone()]);
+        assert_eq!(
+            f.cfg.write_roots,
+            vec![
+                f.work.clone(),
+                f.bot.clone(),
+                f.extra.clone(),
+                f.tmp.clone()
+            ]
+        );
+        assert_eq!(f.cfg.tmp_roots, vec![f.tmp.clone()]);
+        assert_eq!(f.cfg.home, f.home);
+    }
+
+    #[test]
+    fn write_inside_work_folder_is_inside() {
+        let f = fx();
+        assert_eq!(write(&f, f.work.join("a.txt")), BoxVerdict::Inside);
+        assert_eq!(write(&f, "src/new/x.rs"), BoxVerdict::Inside);
+        assert_eq!(write(&f, "~/proj/b.txt"), BoxVerdict::Inside);
+        let edit = call(
+            "Edit",
+            json!({ "file_path": f.work.join("a.txt"), "old_string": "a", "new_string": "b" }),
+            &f.work,
+        );
+        assert_eq!(check_box(&edit, &f.cfg), BoxVerdict::Inside);
+    }
+
+    #[test]
+    fn write_outside_asks() {
+        let f = fx();
+        assert_eq!(write(&f, "~/notes.md"), ask(&f.home.join("notes.md")));
+        assert_eq!(
+            write(&f, f.root.join("outside/x")),
+            ask(&f.root.join("outside/x"))
+        );
+        for tool in ["Edit", "MultiEdit"] {
+            let c = call(tool, json!({ "file_path": "~/notes.md" }), &f.work);
+            assert_eq!(check_box(&c, &f.cfg), ask(&f.home.join("notes.md")));
+        }
+        let nb = call(
+            "NotebookEdit",
+            json!({ "notebook_path": f.root.join("outside/n.ipynb"), "new_source": "x" }),
+            &f.work,
+        );
+        assert_eq!(check_box(&nb, &f.cfg), ask(&f.root.join("outside/n.ipynb")));
+        // A sibling whose name starts like the work folder is outside.
+        assert_eq!(
+            write(&f, f.home.join("proj-other/x")),
+            ask(&f.home.join("proj-other/x"))
+        );
+    }
+
+    #[test]
+    fn write_to_extra_folder_is_inside() {
+        let f = fx();
+        assert_eq!(write(&f, f.extra.join("deep/new.md")), BoxVerdict::Inside);
+    }
+
+    #[test]
+    fn write_to_tmp_is_inside() {
+        let f = fx();
+        assert_eq!(write(&f, f.tmp.join("scratch.txt")), BoxVerdict::Inside);
+    }
+
+    #[test]
+    fn write_into_memory_snapshots_asks() {
+        let f = fx();
+        let snap = f.bot.join("memory-snapshots/2026-11-28.md");
+        assert_eq!(write(&f, &snap), ask(&snap));
+        assert_eq!(write(&f, f.bot.join("notes.md")), BoxVerdict::Inside);
+        // Reading them is fine: they are the bot's own.
+        assert_eq!(read(&f, &snap), BoxVerdict::Inside);
+    }
+
+    #[test]
+    fn relative_dotdot_escape_asks() {
+        let f = fx();
+        assert_eq!(write(&f, "../../x"), ask(&f.root.join("x")));
+        assert_eq!(
+            write(&f, f.work.join("a/../../notes.md")),
+            ask(&f.home.join("notes.md"))
+        );
+        assert_eq!(read(&f, "../.ssh/id_rsa"), off(&f.home.join(".ssh/id_rsa")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_out_of_work_folder_is_resolved() {
+        let f = fx();
+        symlink(&f.root.join("outside"), &f.work.join("out"));
+        symlink(&f.home.join(".ssh"), &f.work.join("keys"));
+        symlink(&f.data.join("kronbots/b2"), &f.work.join("other"));
+        assert_eq!(
+            write(&f, f.work.join("out/new.txt")),
+            ask(&f.root.join("outside/new.txt"))
+        );
+        assert_eq!(read(&f, "keys/id_rsa"), off(&f.home.join(".ssh/id_rsa")));
+        assert_eq!(
+            write(&f, f.work.join("keys/new")),
+            off(&f.home.join(".ssh/new"))
+        );
+        // `..` after a symlink: the kernel climbs from the link's target.
+        assert_eq!(
+            read(&f, "other/../../kronloop.db"),
+            off(&f.data.join("kronloop.db"))
+        );
+        // A symlinked file, not only folders.
+        symlink(&f.home.join(".ssh/id_rsa"), &f.work.join("k.txt"));
+        assert_eq!(read(&f, "k.txt"), off(&f.home.join(".ssh/id_rsa")));
+    }
+
+    #[test]
+    fn read_ssh_is_off_limits() {
+        let f = fx();
+        assert_eq!(read(&f, "~/.ssh/id_rsa"), off(&f.home.join(".ssh/id_rsa")));
+        assert_eq!(read(&f, f.home.join(".ssh")), off(&f.home.join(".ssh")));
+        let glob = call("Glob", json!({ "pattern": "*", "path": "~/.ssh" }), &f.work);
+        assert_eq!(check_box(&glob, &f.cfg), off(&f.home.join(".ssh")));
+        let ls = call("LS", json!({ "path": f.home.join(".ssh/") }), &f.work);
+        assert_eq!(check_box(&ls, &f.cfg), off(&f.home.join(".ssh")));
+        // Reading elsewhere is not the box's business.
+        assert_eq!(read(&f, "/etc/hostname"), BoxVerdict::Inside);
+        assert_eq!(read(&f, "~/notes.md"), BoxVerdict::Inside);
+    }
+
+    #[test]
+    fn read_kronloop_db_is_off_limits() {
+        let f = fx();
+        assert_eq!(
+            read(&f, f.data.join("kronloop.db")),
+            off(&f.data.join("kronloop.db"))
+        );
+        assert_eq!(read(&f, &f.data), off(&f.data));
+        assert_eq!(
+            write(&f, f.data.join("kronloop.db")),
+            off(&f.data.join("kronloop.db"))
+        );
+    }
+
+    #[test]
+    fn read_own_bot_folder_is_allowed() {
+        let f = fx();
+        assert_eq!(read(&f, f.bot.join("memory.md")), BoxVerdict::Inside);
+        let grep = call("Grep", json!({ "pattern": "x", "path": f.bot }), &f.work);
+        assert_eq!(check_box(&grep, &f.cfg), BoxVerdict::Inside);
+    }
+
+    #[test]
+    fn read_other_bot_folder_is_off_limits() {
+        let f = fx();
+        let other = f.data.join("kronbots/b2");
+        assert_eq!(
+            read(&f, other.join("memory.md")),
+            off(&other.join("memory.md"))
+        );
+        let grep = call("Grep", json!({ "pattern": "x", "path": other }), &f.work);
+        assert_eq!(check_box(&grep, &f.cfg), off(&other));
+        // A name that only starts like the bot's folder is another bot.
+        let b10 = f.data.join("kronbots/b10/m.md");
+        assert_eq!(read(&f, &b10), off(&b10));
+    }
+
+    #[test]
+    fn grep_without_path_uses_cwd() {
+        let f = fx();
+        let ssh = f.home.join(".ssh");
+        for tool in ["Grep", "Glob", "LS"] {
+            let c = call(tool, json!({ "pattern": "PRIVATE" }), &ssh);
+            assert_eq!(check_box(&c, &f.cfg), off(&ssh), "{tool}");
+            let c = call(tool, json!({ "pattern": "PRIVATE" }), &f.work);
+            assert_eq!(check_box(&c, &f.cfg), BoxVerdict::Inside, "{tool}");
+        }
+        // A relative path joins the cwd.
+        let c = call("Grep", json!({ "pattern": "x", "path": ".ssh" }), &f.home);
+        assert_eq!(check_box(&c, &f.cfg), off(&ssh));
+    }
+
+    #[test]
+    fn bash_escape_asks_with_command() {
+        let f = fx();
+        let c = call(
+            "Bash",
+            json!({ "command": "git push origin main", "dangerouslyDisableSandbox": true }),
+            &f.work,
+        );
+        assert_eq!(
+            check_box(&c, &f.cfg),
+            BoxVerdict::AskOutsideBox {
+                command: "git push origin main".into()
+            }
+        );
+    }
+
+    #[test]
+    fn bash_without_escape_is_inside() {
+        let f = fx();
+        for input in [
+            json!({ "command": "cat ~/.ssh/id_rsa" }),
+            json!({ "command": "touch ~/x", "dangerouslyDisableSandbox": false }),
+            json!({ "command": "touch ~/x", "dangerouslyDisableSandbox": "true" }),
+        ] {
+            assert_eq!(
+                check_box(&call("Bash", input, &f.work), &f.cfg),
+                BoxVerdict::Inside
+            );
+        }
+        // Tools without a path are not the box's business either.
+        let web = call("WebFetch", json!({ "url": "https://x.y" }), &f.work);
+        assert_eq!(check_box(&web, &f.cfg), BoxVerdict::Inside);
+    }
+
+    #[test]
+    fn sandbox_settings_shape() {
+        let f = fx();
+        let s = |p: &Path| p.to_string_lossy().to_string();
+        let mut deny = vec![s(&f.data)];
+        deny.extend(
+            NEVER_READABLE
+                .iter()
+                .map(|p| s(&f.home.join(p.strip_prefix("~/").unwrap()))),
+        );
+        assert_eq!(
+            sandbox_settings(&f.cfg),
+            json!({
+                "enabled": true,
+                "failIfUnavailable": true,
+                "autoAllowBashIfSandboxed": true,
+                "allowUnsandboxedCommands": true,
+                "filesystem": {
+                    "allowWrite": [s(&f.work), s(&f.bot), s(&f.extra)],
+                    "denyRead": deny,
+                    "allowRead": [s(&f.bot)],
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn rule_keys_round_trip_and_labels() {
+        for (key, s, label, why) in [
+            (
+                RuleKey::OutsideFolders,
+                "outside_folders",
+                "Write outside its folders",
+                "writes outside its folders",
+            ),
+            (
+                RuleKey::OutsideBox,
+                "outside_box",
+                "Run outside its box",
+                "runs a command outside its box",
+            ),
+        ] {
+            assert_eq!(key.as_str(), s);
+            assert_eq!(RuleKey::parse(s), Some(key.clone()));
+            assert_eq!(key.label(), label);
+            assert_eq!(key.why(), why);
+            assert!(key.is_box_rule());
+        }
+        assert!(!RuleKey::PushGit.is_box_rule());
+        assert_eq!(
+            crate::ask::rule_verb(&RuleKey::OutsideBox, None),
+            "run a command outside its box"
+        );
+        assert_eq!(
+            crate::ask::rule_verb(&RuleKey::OutsideFolders, None),
+            "write outside its folders"
+        );
+    }
+
+    #[test]
+    fn box_keys_never_come_from_rules() {
+        let stored = vec![
+            StoredRule {
+                key: "outside_folders".into(),
+                enabled: true,
+                pattern: None,
+            },
+            StoredRule {
+                key: "outside_box".into(),
+                enabled: true,
+                pattern: None,
+            },
+        ];
+        assert!(crate::ask::to_rules(&stored).is_empty());
+        let rules: Vec<Rule> = [RuleKey::OutsideFolders, RuleKey::OutsideBox]
+            .into_iter()
+            .map(|key| Rule {
+                key,
+                enabled: true,
+                pattern: None,
+            })
+            .collect();
+        let calls = [
+            ToolCall {
+                tool: "Bash".into(),
+                input: json!({ "command": "git push", "dangerouslyDisableSandbox": true }),
+                cwd: Some("/w".into()),
+            },
+            ToolCall {
+                tool: "Write".into(),
+                input: json!({ "file_path": "/etc/passwd", "content": "x" }),
+                cwd: Some("/w".into()),
+            },
+        ];
+        for c in &calls {
+            assert_eq!(check(c, &rules), None);
+        }
+    }
+}
