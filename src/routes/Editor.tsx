@@ -1,5 +1,5 @@
 import { invalidateAfter } from "@/lib/invalidate";
-import { BellOffIcon, Loader2Icon } from "lucide-react";
+import { BellOffIcon, Loader2Icon, XIcon } from "lucide-react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useEffect, useRef, useState, useCallback } from "react";
 import { useGSAP } from "@gsap/react";
@@ -11,6 +11,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { useCreateJob, useJob, usePrompt, useUpdateJob, useDeleteJob, useSecretNames, useKronbots, useJobCollisions, useJobs, useMemoryNotifier } from "@/lib/queries";
 import { ipc } from "@/lib/ipc";
+import { isWindows } from "@/lib/platform";
 import { useQueryClient } from "@tanstack/react-query";
 import { useHealth } from "@/lib/queries";
 import { RuntimeFields, Segmented, modelPlaceholder, runtimeLabel } from "@/components/RuntimeFields";
@@ -35,10 +36,22 @@ const defaultForm: NewJob = {
   post_run_hook: null,
   secret_keys: [],
   ask_first: null,
+  boxed: null,
+  box_folders: null,
 };
 
-/** The job's "Permissions" (spec §4.4). "skip" is the old `dangerously_skip_permissions`. */
-type Permission = "ask" | "tools" | "skip";
+/**
+ * The job's "Permissions" (Boxed spec §5). "boxed" and "full" ask first; "skip"
+ * is the old `dangerously_skip_permissions`.
+ */
+type Permission = "boxed" | "full" | "tools" | "skip";
+
+/** The text of a save refusal on one field, or null. */
+function fieldError(error: unknown, field: string): string | null {
+  if (!error || typeof error !== "object") return null;
+  const e = error as { field?: unknown; message?: unknown };
+  return e.field === field ? String(e.message) : null;
+}
 
 export default function Editor() {
   const { id } = useParams();
@@ -98,6 +111,8 @@ export default function Editor() {
       post_run_hook: job.post_run_hook,
       secret_keys: job.secret_keys,
       ask_first: job.ask_first ?? false,
+      boxed: job.boxed ?? false,
+      box_folders: job.box_folders ?? [],
     });
   }, [job?.id]);
 
@@ -106,28 +121,52 @@ export default function Editor() {
     setForm((prev) => ({ ...prev, prompt_body: savedPrompt }));
   }, [savedPrompt]);
 
-  // "Full access, ask first" needs Claude Code. A new Kronbot job starts with it;
-  // an unanswered choice on another runtime falls back to the tool list.
+  // Both "ask first" choices need Claude Code; Boxed also needs Linux or macOS.
+  // A new Kronbot job starts Boxed (Full on Windows); an unanswered choice on
+  // another runtime falls back to the tool list.
   const isClaude = (effectiveRuntime?.kind ?? "claude") === "claude";
+  const onWindows = isWindows();
+  const askFirst = !form.dangerously_skip_permissions && isClaude && (form.ask_first ?? (isNew && !!kronbotId));
   const permission: Permission = form.dangerously_skip_permissions ? "skip"
-    : isClaude && (form.ask_first ?? (isNew && !!kronbotId)) ? "ask" : "tools";
+    : !askFirst ? "tools"
+    : !onWindows && (form.boxed ?? isNew) ? "boxed" : "full";
+  const boxFolders = form.box_folders ?? [];
+  const [folderDraft, setFolderDraft] = useState("");
+  const [folderHint, setFolderHint] = useState<string>();
+  const [folderError, setFolderError] = useState<string>();
   const { data: notifier } = useMemoryNotifier();
   function choosePermission(next: Permission) {
-    setForm(prev => ({ ...prev, ask_first: next === "ask", dangerously_skip_permissions: next === "skip" }));
+    setForm(prev => ({ ...prev, ask_first: next === "boxed" || next === "full", boxed: next === "boxed", dangerously_skip_permissions: next === "skip" }));
   }
+  function addFolder() {
+    const folder = folderDraft.trim();
+    if (!folder) return;
+    if (!folder.startsWith("/")) { setFolderHint("Use a full path, like /home/you/project"); return; }
+    if (!boxFolders.includes(folder)) setForm(prev => ({ ...prev, box_folders: [...(prev.box_folders ?? []), folder] }));
+    setFolderDraft(""); setFolderHint(undefined);
+  }
+  function removeFolder(folder: string) {
+    setForm(prev => ({ ...prev, box_folders: (prev.box_folders ?? []).filter(other => other !== folder) }));
+  }
+  // What a save sends for "Permissions"; the folders only while Boxed.
+  const permissionPatch = {
+    ask_first: permission === "boxed" || permission === "full",
+    boxed: permission === "boxed",
+    ...(permission === "boxed" ? { box_folders: boxFolders } : {}),
+  };
 
   const create = useCreateJob();
   const update = useUpdateJob(id || "");
   const remove = useDeleteJob();
 
   async function onSave() {
-    setSaving(true); setSaveError(undefined);
+    setSaving(true); setSaveError(undefined); setFolderError(undefined);
     try {
       if (isNew) {
         // Retain the created id if assignment fails, so retry never creates a duplicate.
-        const newId = createdId ?? (await create.mutateAsync({ ...form, ask_first: null })).id;
+        const newId = createdId ?? (await create.mutateAsync({ ...form, ask_first: null, boxed: null, box_folders: null })).id;
         setCreatedId(newId);
-        await ipc.updateJob(newId, { ...form, timeout_sec: form.timeout_sec ?? undefined, kronbot_id: kronbotId || null, runtime, ask_first: permission === "ask" });
+        await ipc.updateJob(newId, { ...form, timeout_sec: form.timeout_sec ?? undefined, kronbot_id: kronbotId || null, runtime, ...permissionPatch });
       } else {
         await update.mutateAsync({
           name: form.name, cron: form.cron,
@@ -139,7 +178,7 @@ export default function Editor() {
           post_run_hook: form.post_run_hook,
           secret_keys: form.secret_keys,
           kronbot_id: kronbotId || null, runtime,
-          ask_first: permission === "ask",
+          ...permissionPatch,
         });
       }
       sessionStorage.removeItem(DRAFT_KEY);
@@ -148,6 +187,8 @@ export default function Editor() {
       await qc.invalidateQueries({ queryKey: ["memory", "collisions"] });
       setSaved(true);
     } catch (error) {
+      const folders = fieldError(error, "box_folders");
+      if (folders) { setFolderError(folders); return; }
       setSaveError(`${error && typeof error === "object" && "message" in error ? String(error.message) : String(error)}. Check the fields and try saving again.`);
     } finally { setSaving(false); }
   }
@@ -210,23 +251,55 @@ export default function Editor() {
       <div className="space-y-2">
         <Label asChild><span>Permissions</span></Label>
         <Segmented label="Permissions" value={permission} onSelect={choosePermission} options={[
-          { value: "ask", label: "Full access, ask first", disabled: !isClaude },
+          { value: "boxed", label: "Boxed, ask first", disabled: !isClaude || onWindows },
+          { value: "full", label: "Full access, ask first", disabled: !isClaude },
           { value: "tools", label: "Tool list" },
           { value: "skip", label: "Skip all checks" },
         ]} />
         {!isClaude && <p className="text-[12.5px] font-medium text-muted-foreground">Needs Claude Code</p>}
+        {onWindows && <p className="text-[12.5px] font-medium text-muted-foreground">On Windows, bots aren't boxed. Set up WSL to box them.</p>}
         <p className="text-[12.5px] text-muted-foreground max-w-md">
-          {permission === "ask" ? "Claude Code can do anything you can. Actions on your Ask me first list (Settings) wait for your OK."
+          {permission === "boxed" ? "Claude Code works in a box: its commands change only the folders below. Actions on your Ask me first list (Settings) wait for your OK."
+            : permission === "full" ? "Claude Code can do anything you can. Actions on your Ask me first list (Settings) wait for your OK."
             : permission === "skip" ? (effectiveRuntime?.kind === "gemini" ? "Gemini runs with --yolo: every tool and shell command is allowed." : effectiveRuntime?.kind === "codex" ? "Codex runs without approvals or file limits." : "Claude Code runs with --dangerously-skip-permissions: every tool is allowed, nothing asks.")
             : effectiveRuntime?.kind === "gemini" ? "File edits only." : effectiveRuntime?.kind === "codex" ? "Workspace writes only." : "Only the tools in the list. Empty: Claude Code's default."}
         </p>
-        {permission === "ask" && notifier?.notifier === "none" && (
+        {(permission === "boxed" || permission === "full") && notifier?.notifier === "none" && (
           <div role="note" aria-label="No alerts" className="flex items-center gap-2.5 rounded-md border-l-[3px] border-amber-500 bg-amber-100 px-3.5 py-2.5 text-[13px] font-medium text-amber-800">
             <BellOffIcon aria-hidden="true" className="size-4 shrink-0 text-amber-500" />
             <span>You won't be told when a job asks — turn on desktop alerts in <Link to="/owner" className="underline">Owner → Alerts</Link>.</span>
           </div>
         )}
       </div>
+
+      {permission === "boxed" && (
+        <div className="space-y-2">
+          <Label asChild><span id="box-folders-label">Folders it may change</span></Label>
+          <ul aria-labelledby="box-folders-label" className="divide-y rounded-md border bg-card">
+            <li className="flex items-center gap-3 px-3 py-2">
+              <span className="flex-1 min-w-0 truncate font-mono text-[13px]">{form.cwd ?? "Its working folder"}</span>
+              <span className="shrink-0 text-xs text-muted-foreground">Always included</span>
+            </li>
+            {boxFolders.map(folder => (
+              <li key={folder} className="flex items-center gap-3 px-3 py-1.5">
+                <span className="flex-1 min-w-0 truncate font-mono text-[13px]">{folder}</span>
+                <Button size="icon" variant="ghost" aria-label={`Remove ${folder}`} className="size-8 text-muted-foreground hover:text-destructive hover:bg-destructive/10" onClick={() => removeFolder(folder)}>
+                  <XIcon aria-hidden="true" />
+                </Button>
+              </li>
+            ))}
+          </ul>
+          {folderError && <p role="alert" data-testid="box-folders-error" className="text-sm text-destructive">{folderError}</p>}
+          <form className="flex items-start gap-2" onSubmit={event => { event.preventDefault(); addFolder(); }}>
+            <div className="flex-1 space-y-1.5">
+              <Input aria-label="Folder to add" className="font-mono" placeholder="/home/you/project" value={folderDraft}
+                     onChange={event => { setFolderDraft(event.target.value); setFolderHint(undefined); }} />
+              {folderHint && <p className="text-[12.5px] font-medium text-destructive">{folderHint}</p>}
+            </div>
+            <Button type="submit" variant="outline" disabled={!folderDraft.trim()}>Add</Button>
+          </form>
+        </div>
+      )}
 
       {kronbotId && (isNew ? createdId : id) && <CollisionWarning jobId={(isNew ? createdId : id)!} />}
 

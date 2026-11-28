@@ -31,6 +31,10 @@ export interface Job {
   secret_keys: string[];
   /** "Full access, ask first" (Claude Code only). */
   ask_first: boolean;
+  /** "Boxed, ask first": Claude Code's shell writes only in the job's folders (needs `ask_first`; Linux and macOS). */
+  boxed: boolean;
+  /** Extra folders a boxed job may change, besides its working folder. */
+  box_folders: string[];
   deleted_at: number | null;
   created_at: number;
   updated_at: number;
@@ -52,6 +56,9 @@ export interface NewJob {
   secret_keys: string[];
   /** Null = the backend default: on for a Kronbot job on Claude Code. */
   ask_first?: boolean | null;
+  /** Null = the backend default: on for a Kronbot job on Claude Code that asks first, on Linux and macOS. */
+  boxed?: boolean | null;
+  box_folders?: string[] | null;
 }
 
 export interface JobPatch {
@@ -73,6 +80,8 @@ export interface JobPatch {
   post_run_hook?: string | null;
   secret_keys?: string[];
   ask_first?: boolean;
+  boxed?: boolean | null;
+  box_folders?: string[] | null;
 }
 
 export type Trigger = "scheduled" | "manual" | "consolidation" | "test" | "intention" | "chat" | "task";
@@ -372,7 +381,7 @@ export interface AskRequest {
   /** What the card shows (secrets already masked). */
   input: string;
   input_hash: string;
-  /** `delete_folders`, `push_git`, `send_messages`, `spend_money`, `run_as_admin`, `install_software` or `custom:<id>`. */
+  /** `delete_folders`, `push_git`, `send_messages`, `spend_money`, `run_as_admin`, `install_software`, `custom:<id>`, or for a boxed job `outside_folders` / `outside_box`. */
   rule_key: string;
   cwd: string | null;
   state: AskState;

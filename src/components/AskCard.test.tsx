@@ -116,3 +116,22 @@ it("ask_card_error_shows_text_and_keeps_buttons", async () => {
   expect(screen.getByRole("button", { name: "Allow once" })).toBeEnabled();
   expect(screen.getByRole("button", { name: "Deny" })).toBeEnabled();
 });
+
+it("ask_card_box_kinds_show_their_labels_and_folder_line", async () => {
+  routeInvoke(invoke, {
+    ask_list_pending: () => [askRequest({ tool: "Write", rule_key: "outside_folders", input: "/home/you/other/notes.md", cwd: "/home/you/site" })],
+    ask_rules_list: () => [],
+  });
+  renderList();
+  await waitFor(() => expect(screen.getByTestId("ask-why")).toHaveTextContent("Why it asks writes outside its folders · rule: Write outside its folders"));
+  expect(screen.getByTestId("ask-folder")).toHaveTextContent("Folder /home/you/other/notes.md");
+  cleanup();
+
+  routeInvoke(invoke, {
+    ask_list_pending: () => [askRequest({ rule_key: "outside_box", input: "git push origin main", cwd: null })],
+    ask_rules_list: () => [],
+  });
+  renderList();
+  await waitFor(() => expect(screen.getByTestId("ask-why")).toHaveTextContent("Why it asks runs a command outside its box · rule: Run outside its box"));
+  expect(screen.getByTestId("ask-folder")).toHaveTextContent("Folder outside its box");
+});

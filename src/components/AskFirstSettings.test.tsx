@@ -97,3 +97,19 @@ it("ask_settings_shows_how_long_a_bot_waits", async () => {
   expect(within(waits).getByTestId("wait-chat")).toHaveTextContent("In chat — until you answer (comes with chat)");
   expect(within(waits).getByTestId("wait-jobs")).toHaveTextContent("Jobs and night runs — 15 min, then refused");
 });
+
+it("ask_settings_shows_box_rows_without_switches", async () => {
+  routeInvoke(invoke, { ask_rules_list: () => rules() });
+  renderWithClient(<AskFirstSettings />);
+  const rows = await screen.findByRole("list", { name: "While a job is boxed" });
+  const items = within(rows).getAllByRole("listitem");
+  expect(items).toHaveLength(2);
+  expect(items[0]).toHaveTextContent("Write outside its folders");
+  expect(items[1]).toHaveTextContent("Run outside its box");
+  for (const item of items) {
+    expect(item).toHaveTextContent("Always on while a job is boxed.");
+    expect(within(item).queryByRole("switch")).not.toBeInTheDocument();
+  }
+  // Still six switches for the built-in rules (plus the own pattern).
+  expect(screen.getAllByRole("switch")).toHaveLength(7);
+});

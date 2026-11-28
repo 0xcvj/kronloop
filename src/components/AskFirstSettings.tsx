@@ -1,11 +1,11 @@
 import { useState, type FormEvent } from "react";
-import { CpuIcon, CreditCardIcon, GitBranchIcon, Loader2Icon, MailIcon, ShieldCheckIcon, Trash2Icon, XIcon, type LucideIcon } from "lucide-react";
+import { BoxIcon, CpuIcon, CreditCardIcon, FolderPenIcon, GitBranchIcon, Loader2Icon, MailIcon, ShieldCheckIcon, Trash2Icon, XIcon, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { errorText } from "@/components/memory/shared";
-import { BUILT_IN_RULES, isCustomRule, ruleLabel } from "@/lib/ask";
+import { BOX_RULES, BUILT_IN_RULES, isCustomRule, ruleLabel } from "@/lib/ask";
 import { useAskRuleAddPattern, useAskRuleRemove, useAskRuleSetEnabled, useAskRules } from "@/lib/queries";
 
 const ICONS: Record<string, LucideIcon> = {
@@ -15,9 +15,11 @@ const ICONS: Record<string, LucideIcon> = {
   spend_money: CreditCardIcon,
   run_as_admin: ShieldCheckIcon,
   install_software: CpuIcon,
+  outside_folders: FolderPenIcon,
+  outside_box: BoxIcon,
 };
 
-/** Screen 05, Settings → "Ask me first": the six built-in rules, own patterns, and how long a bot waits. */
+/** Screen 05, Settings → "Ask me first": the six built-in rules, the two box rules (no switch), own patterns, and how long a bot waits. */
 export function AskFirstSettings() {
   const rules = useAskRules();
   const setEnabled = useAskRuleSetEnabled();
@@ -72,6 +74,18 @@ export function AskFirstSettings() {
                 </div>
                 <Switch aria-label={builtIn.label} checked={stored?.enabled ?? false} disabled={!stored || busy(builtIn.key)}
                   onCheckedChange={next => toggle(builtIn.key, next)} />
+              </li>;
+            })}
+          </ul>
+          <ul aria-label="While a job is boxed" className="divide-y rounded-lg border bg-card">
+            {BOX_RULES.map(rule => {
+              const Icon = ICONS[rule.key];
+              return <li key={rule.key} className="flex items-center gap-3.5 px-4 py-3">
+                <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-semibold">{rule.label}</p>
+                  <p className="text-xs text-muted-foreground">Always on while a job is boxed.</p>
+                </div>
               </li>;
             })}
           </ul>
