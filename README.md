@@ -5,26 +5,28 @@
 <h1 align="center">Kronloop</h1>
 
 <p align="center">
-  A beautiful desktop app for scheduling agentic CLI runs.<br />
-  Cross-platform: Linux, macOS, Windows.
+  A desktop app for scheduling Claude Code runs.<br />
+  Linux and macOS. Windows is coming back through WSL2.
 </p>
 
 <p align="center">
   <video src="https://github.com/user-attachments/assets/9c93f0c1-3c47-4dc8-aa3c-8b22ec6fc035" controls muted playsinline width="720"></video>
 </p>
 
-Write a prompt, set a schedule, walk away. Kronloop fires it at the time you picked, captures the output, and keeps your API keys in the OS keyring so nothing sensitive ever lives in a plaintext env file.
+Write a prompt, set a schedule, walk away. Kronloop runs Claude Code at the time you picked, on your subscription or on a local model through Ollama, captures the output, and keeps your API keys in the OS keyring. Kronbots are named workers with their own instructions and memory, and by default they work inside a box and ask you before anything risky.
 
-## Install (v0.3 — unsigned)
+## Install (v0.8 — unsigned)
 
 Download the latest release from [GitHub Releases](https://github.com/0xcvj/kronloop/releases).
 
-- **macOS (.dmg)** — open, drag Kronloop.app to Applications. First launch: right-click the icon → Open → Open.
-- **Windows (.msi)** — double-click to install. First launch: SmartScreen may appear → More info → Run anyway.
-- **Linux (.AppImage)** — `chmod +x Kronloop-*.AppImage && ./Kronloop-*.AppImage`.
-- **Linux (.deb)** — `sudo apt install ./Kronloop_*.deb` (auto-resolves deps; the `./` prefix is required).
+- **Linux (.deb)** — `sudo apt install ./Kronloop_*_amd64.deb` (Debian, Ubuntu, Pop!_OS; the `./` prefix is required).
+- **Linux (.rpm)** — `sudo dnf install ./Kronloop-*.x86_64.rpm` (Fedora).
+- **macOS (.dmg)** — the 0.8 build follows soon. Open the `.dmg`, drag Kronloop.app to Applications. First launch: right-click the icon → Open → Open.
+- **Windows** — not in 0.8. It comes back with WSL2 support.
 
-Signed, auto-updating builds ship in a future release — see [docs/v0.2-auto-update.md](docs/v0.2-auto-update.md) for the plan.
+Check a download with `sha256sum -c SHA256SUMS --ignore-missing` in the download folder.
+
+Updating from an older version: Kronloop updates its database on first start. Back up `~/.local/share/kronloop` first if you want a way back.
 
 ## Prerequisites
 
@@ -34,9 +36,26 @@ Signed, auto-updating builds ship in a future release — see [docs/v0.2-auto-up
 
 Jobs and Kronbots run on Claude Code: on your subscription (the default), or on a local model through Ollama. Choose “Runs on” in the job editor or the Kronbot’s Advanced settings. A local model needs a model name, and Kronloop starts the same `claude` command with Ollama’s settings (`http://127.0.0.1:11434`), so instructions, memory and permissions work the same way. Small models often fail at agent work; pick one with tool use. A job inherits its Kronbot’s runtime; model defaults apply only when the runtime and the local provider match. Jobs saved on Gemini or Codex still load, but they don’t run until you choose Claude Code.
 
-## What's new in v0.3 — keyring-backed secrets
+## Boxed, and ask me first
 
-API keys and tokens now live in your OS keyring (Secret Service on Linux, Keychain on macOS, Credential Manager on Windows) instead of a plaintext env file:
+Every job has a **Permissions** setting:
+
+| Setting | What the job may do |
+|---|---|
+| **Boxed, ask first** (default for new Kronbot jobs) | Claude Code works inside its own sandbox (`bwrap` on Linux, Seatbelt on macOS) and can change only the job's working folder and the folders you add. Writing outside them, changing git or tool settings (`.git`, `.claude`, `.vscode`, …) or running a command outside the box shows a card where you allow once or deny. |
+| **Full access, ask first** | No box, but actions that match a rule (delete folders, push to git, your own patterns) wait for your answer. |
+| **Tool list** | Only the tools you list. |
+| **Skip all checks** | Everything, no questions. |
+
+Some files are always refused, with no card: your SSH keys, cloud credentials, Kronloop's own data. Questions show on the Home screen and, if you turn on desktop alerts (Owner → Alerts), as notifications. A question nobody answers is refused after a while, and the job goes on without it.
+
+A job's **Working folder** is where Claude starts. A Kronbot job without one works in its bot's own folder.
+
+**Limits:** the box is not a guarantee. The network stays open, MCP servers run outside the box, and a shell command can create a new `.git` folder inside the job's own folder without asking (existing ones are protected). The macOS sandbox has not been tested on a real Mac yet.
+
+## Secrets in your OS keyring
+
+API keys and tokens live in your OS keyring (Secret Service on Linux, Keychain on macOS) instead of a plaintext env file:
 
 - **Settings → Secrets** — add, reveal (10s timeout), edit, delete, or bulk-import from a `KEY=VALUE` env file.
 - **Per-job allow-list** — tick exactly which secrets each job receives in the Editor. Selected secrets are injected as environment variables on the spawned process.
@@ -46,11 +65,11 @@ Your old `~/.config/openclaw/env` is left untouched; migration is opt-in via the
 
 ## How it works
 
-Kronloop writes one entry in your native OS scheduler (`cron`, `launchd`, `systemd --user`, or Task Scheduler) per enabled job. Each entry calls a small helper binary (`kronloop-run`) that:
+Kronloop writes one entry in your native OS scheduler (`systemd --user` or `cron` on Linux, `launchd` on macOS) per enabled job. Each entry calls a small helper binary (`kronloop-run`) that:
 
 1. Loads the job from SQLite.
 2. Pulls the allow-listed secrets from the OS keyring and merges them into the process env.
-3. Spawns the selected agent CLI with your saved prompt, logs the output, and records the run.
+3. Starts Claude Code with your saved prompt (inside the box when the job is Boxed), logs the output, and records the run.
 
 The same jobs can be managed without the GUI via the [`kronloopctl` CLI](#cli--kronloopctl).
 
@@ -83,6 +102,7 @@ kronloopctl job disable   <id|name>
 kronloopctl job run-now   <id|name>
 kronloopctl job delete    <id|name> [-y|--yes]
 kronloopctl job update    <id|name> --kronbot <slug|none>    # assign a job to a Kronbot, or clear it
+kronloopctl job update    <id|name> --permissions boxed|full|tools|skip [--folders <DIR,DIR|none>]
 
 kronloopctl kronbot list
 kronloopctl kronbot show    <slug|id>
@@ -99,6 +119,13 @@ kronloopctl kronbot memory  <slug> --revisions           # list memory revisions
 kronloopctl kronbot memory  <slug> --revert <REV_ID>     # restore MEMORY.md to before that revision
 kronloopctl kronbot memory  <slug> --set-file <PATH|->   # replace MEMORY.md (manual revision)
 kronloopctl kronbot memory  <slug> --history             # print HISTORY.md (one line per run)
+
+kronloopctl ask list                                     # questions waiting for an answer
+kronloopctl ask allow <id> | deny <id>                   # answer one
+kronloopctl ask again <id>                               # run a refused action's job again, allowing that action once
+kronloopctl ask rules                                    # list or change the ask-first rules
+
+kronloopctl reconcile                                    # repair scheduler entries and close runs the runner never recorded
 ```
 
 Runtime flags on `job add`, `job update`, `kronbot create` and `kronbot update`:
