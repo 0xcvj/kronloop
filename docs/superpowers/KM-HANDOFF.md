@@ -2,6 +2,54 @@
 
 Written 2026-11-20 at the end of the M1 build session. Updated 2026-11-22 after the first M2 task. Updated 2026-11-24 after M2 wave 2.2 (Tasks 18–20 merged); the session stopped there on Jace's instruction. Updated 2026-11-24 in a second session after M2 waves 2.3–2.5: Tasks 21–24 are merged, so every M2 task is built. Updated 2026-11-27: the full suite ran on the M2 code, and the memory code moved from UTC days to device time (Jace's decision). **Start reading at "Session 2026-11-27 (day)" just below; older state follows.**
 
+## Session 2026-11-29 (12:50–13:55 CET): Kronloop on a server, built and merged locally. START HERE
+
+**Why:** Jace is moving his Kronloop jobs from the laptop to `grndlab` (headless Debian 13, 24/7, glibc 2.41) before he leaves on Fri 2026-12-04, and wants the move to follow the same path any new user would. Spec: `docs/superpowers/specs/2026-11-29-kronloop-server-setup-design.md`, approved by Jace ("build"; he added Kronbot export and asked for onboarding to choose keyring or file).
+
+**State:** `feat/kronbot-memory` = `356be3a` (local, NOT pushed; origin/main = `41b9447`; local `main` NOT moved). Merged `--no-ff`:
+- `km/srv-secrets` (`267a099`): `FileBackend` (`<data>/secrets.json`, 0600, lock + rename), `secrets_backend` setting, `open_backend` at all call sites, shared `store_secret`/`remove_secret`/`secret_states`/`switch_store`, status segment "Secrets", `kronloopctl secret list|set|delete|backend [--move]`.
+- `km/srv-doctor` (`bab4f81`): `kronloopctl setup` and `kronloopctl doctor [--json]`. Claude checks run with the unit's PATH/HOME (`systemd_driver::UNIT_PATH`). Missing linger is `fail`. Includes the token hint and the `ANTHROPIC_API_KEY` warning.
+- `km/srv-export` (`be8d610`): `export`/`import` (layout 1 Kronbots included, layout 2 refused), `job add/update --secrets`, the post-run hook gets the injected secrets, and hook output is masked (security review finding, fixed in `55aea79`).
+- Coordinator: `mod.rs` conflict resolved, rustfmt commit, spec updates.
+
+**Checks I reran myself on the merged tip:**
+- `cargo fmt --check` clean.
+- `cargo clippy --workspace --all-targets --offline -D warnings` exit 0.
+- check-no-unknown-context OK.
+- kronloopctl: doctor_cli 11/0, transfer_cli 13/0, secret_cli 4/0, job_secrets_cli 5/0, job_add 4/0, job_update 8/0, exit_codes 4/0.
+- On the lane branches, from the lanes and partly rerun: core secrets 21/0, health 34/0, Tauri `--lib commands::` 59/0, scheduler systemd 32/0, kronbot 13/0, memory_cli 30/0, run integration hook/file_store 6/0.
+- **Full workspace suite NOT run** (needs Jace's go). **The app has not been built or opened** on this code. Nothing has run on grndlab.
+
+**Not verified:** the hidden prompt of `secret set` on a real terminal (Ctrl-C leaves echo off); `setup`'s recommendation on a real headless box (the test keyring always answers); `claude auth status` with a real `CLAUDE_CODE_OAUTH_TOKEN` (it says loggedIn for any token).
+
+**Open for Jace:**
+- His go for the full suite.
+- Version bump 0.8.2 + local Linux build + push + GitHub release (each needs his word).
+- App copy "Stored in the OS keyring" (`SecretsPanel.tsx`, `SecretRow.tsx`) is wrong with the file store. A suggested line was given to him; not changed.
+- Layout 2 Kronbot export (own spec later).
+- Later list in spec section E: `runs`/`logs`, notifier failure alerts, a CLI-only package, unit repair on upgrade, `uninstall`, log retention, catch-up jitter, README.
+
+**Follow-ups (small):**
+- Restore echo on Ctrl-C in `prompt_hidden`.
+- `job update --secrets` writes no `allow_list_change` audit row (the app does).
+- Per-job secret reads in doctor have no timeout.
+- Doctor's scheduler check only reads the unit folder.
+- Prompt path pattern can give false hits.
+- Kronloopctl tests need `cargo build -p kronloop-run` first in a fresh worktree.
+
+**Known confusions:**
+- A disabled job has no scheduler unit at all, so "import disabled, then `systemctl --user start`" is impossible. The move is: disable on laptop → `import --enable` on grndlab → start the `.service` once → check the run row.
+- `kronloop.env` in the laptop's data dir is not read by any Kronloop code.
+- Jace's `metrics-daily`/`inbox-nightly` have secret VALUES in `jobs.env` (known bug); export drops them and lists them.
+- The laptop's disk filled (100%) mid-lane on 2026-11-29: the six worktrees' `target/` folders held 213 GB. I deleted `target/` in km-b, km-d (before reuse) and km-e (before reuse).
+
+**How lanes ran:**
+- Worktrees: `relay-km-a` (`km/srv-secrets`), `relay-km-d` (`km/srv-doctor`), `relay-km-e` (`km/srv-export`, no node_modules). Opus lanes.
+- Two lanes stalled "waiting on background work" after my messages; a "rerun in the foreground" message fixed both.
+- The export lane asked one good question (layout 2), answered with option A.
+
+**Next session starts:** ask Jace for the full suite → bump 0.8.2 (like `03cdd4a`) → local Linux build (Actions minutes used up) → on his word push + release → on grndlab: install .deb, `kronloopctl setup --secrets file`, Claude Code login, clone vault, then the move procedure above for `metrics-daily`, `inbox-nightly`, `threads-token-refresh`.
+
 ## Session 2026-11-28 (evening, 17:30–20:00 CET): released v0.8.1 (Linux), README, Windows paused — START HERE
 
 **State:** `main` = `feat/kronbot-memory` = origin = `41b9447` (README) on top of `03cdd4a` (v0.8.1 bump); this handoff commit is local only. Tags `v0.8.0` (`11f0a7b`, GitHub build FAILED: macOS x86_64 target missing from the pinned 1.95 toolchain; no release) and `v0.8.1` (`03cdd4a`). **Release v0.8.1 is PUBLISHED** (https://github.com/0xcvj/kronloop/releases/tag/v0.8.1): Linux `.deb`, `.rpm`, `SHA256SUMS`, built by Jace locally at `03cdd4a` and uploaded with `gh release create --verify-tag`; the tag's Actions build failed because the month's Actions minutes are used up. Jace installed his local 0.8.0 `.deb` over 0.7.1 (backup `~/kronloop-backup-2026-11-28`); same app as 0.8.1.
