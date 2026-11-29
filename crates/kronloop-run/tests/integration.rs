@@ -1093,6 +1093,76 @@ fn post_run_hook_receives_the_injected_secret() {
     );
 }
 
+/// The hook's output goes to the run log through the run's secret masks: a
+/// hook that echoes an injected secret leaves `***` in the log, not the value.
+#[test]
+#[cfg(unix)]
+fn post_run_hook_output_is_masked_in_the_run_log() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    bootstrap(tmp.path(), "hook-mask", "* * * * *", "task", 60, None, None);
+    let path = make_test_path(tmp.path());
+    migrate_via_first_run(tmp.path(), "hook-mask", &path);
+
+    let value = "hook-secret-value-1234";
+    let secrets = tmp.path().join("secrets.json");
+    std::fs::write(&secrets, format!(r#"{{"NTFY_TOPIC": "{value}"}}"#)).unwrap();
+    std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let hook = tmp.path().join("echo-hook.sh");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\necho \"hook out $NTFY_TOPIC\"\necho \"hook err $NTFY_TOPIC\" >&2\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let conn = rusqlite::Connection::open(tmp.path().join("kronloop.db")).unwrap();
+    conn.execute(
+        "INSERT INTO settings(key, value) VALUES('secrets_backend', 'file')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE jobs SET secret_keys=?1, post_run_hook=?2 WHERE name='hook-mask'",
+        [
+            serde_json::json!(["NTFY_TOPIC"]).to_string(),
+            hook.to_string_lossy().into_owned(),
+        ],
+    )
+    .unwrap();
+
+    let out = Command::new(bin())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
+        .env("PATH", &path)
+        .env("FAKE_CLAUDE_EXIT", "0")
+        .env_remove("KRONLOOP_FAKE_SECRET_BACKEND")
+        .arg("hook-mask")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let log_path: String = conn
+        .query_row(
+            "SELECT log_path FROM runs WHERE job_id='hook-mask-id' ORDER BY started_at DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let log = std::fs::read_to_string(&log_path).unwrap();
+    assert!(
+        log.contains("hook out ***"),
+        "hook stdout not masked: {log}"
+    );
+    assert!(
+        log.contains("hook err ***"),
+        "hook stderr not masked: {log}"
+    );
+    assert!(!log.contains(value), "secret value in the run log: {log}");
+}
+
 /// C58 (M0 half): when a listed secret's backend is unavailable the run is
 /// deferred — no CLI is started, no exit code is invented, nothing falls back.
 #[test]

@@ -841,6 +841,7 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
             &log_path,
             duration_sec,
             &hook_env,
+            &secret_masks,
         )
         .await;
     }
@@ -1083,6 +1084,13 @@ async fn record_failure_for_job(
                 .as_ref()
                 .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                 .unwrap_or_default();
+            // No secrets are read here; still mask any secret-named value a
+            // stale `job.env` holds.
+            let masks: Vec<String> = job
+                .secret_keys
+                .iter()
+                .filter_map(|key| hook_env.get(key).cloned())
+                .collect();
             hook::run(
                 std::path::Path::new(hook_path),
                 &job.name,
@@ -1090,6 +1098,7 @@ async fn record_failure_for_job(
                 std::path::Path::new(&run.log_path),
                 duration_sec,
                 &hook_env,
+                &masks,
             )
             .await;
         }
