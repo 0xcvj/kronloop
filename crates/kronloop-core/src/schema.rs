@@ -298,6 +298,7 @@ mod tests {
         std::os::unix::fs::symlink(home.join(".ssh"), home.join("projects/keys")).unwrap();
 
         let s = |p: &std::path::Path| p.to_string_lossy().to_string();
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut cases: Vec<(String, &str)> = vec![
             (String::new(), "can't be blank"),
             ("rel/dir".into(), "full path"),
