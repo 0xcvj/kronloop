@@ -498,7 +498,17 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
         match kronloop_core::secrets::open_backend(&repo, &dirs).await {
             Ok(backend) => Some(backend),
             Err(error) => {
-                tracing::warn!("secret store: {error}; job will run without its secrets");
+                let setting = repo
+                    .settings_get(kronloop_core::secrets::STORE_SETTING)
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| "keyring".into());
+                tracing::warn!(
+                    "secret store `{}={setting}` cannot be opened: {error}; job will run \
+                     without its secrets. Fix: kronloopctl secret backend keyring|file",
+                    kronloop_core::secrets::STORE_SETTING
+                );
                 None
             }
         }
