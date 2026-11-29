@@ -12,6 +12,9 @@ pub mod secret;
 
 pub mod doctor;
 pub mod setup;
+pub mod export;
+pub mod import;
+pub mod transfer;
 
 pub mod kronbot_create;
 pub mod kronbot_delete;
@@ -103,5 +106,7 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
         Cmd::Doctor => doctor::run(&rt, json).await,
         Cmd::Ask { cmd } => ask::run(&rt, cmd, json).await,
         Cmd::Secret { cmd } => secret::run(&rt, cmd, json).await,
+        Cmd::Export(a) => export::run(&rt, a).await,
+        Cmd::Import(a) => import::run(&rt, a).await,
     }
 }

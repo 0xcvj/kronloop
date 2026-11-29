@@ -18,6 +18,8 @@ const HOOK_KILL_GRACE: Duration = Duration::from_secs(10);
 ///
 /// `env_extras` are layered on top of the inherited process env so the hook
 /// sees the same job-level overrides (NTFY_TOPIC, etc.) as the claude run did.
+/// `masks` are the run's secret values: every line the hook writes to the run
+/// log goes through the same masking as the CLI's output.
 pub async fn run(
     hook: &Path,
     job_name: &str,
@@ -25,6 +27,7 @@ pub async fn run(
     log_path: &Path,
     duration_sec: u64,
     env_extras: &BTreeMap<String, String>,
+    masks: &[String],
 ) {
     if !hook.exists() {
         append(log_path, &format!("hook not found: {}\n", hook.display())).await;
@@ -58,9 +61,10 @@ pub async fn run(
     let mut err_reader = BufReader::new(stderr).lines();
 
     let writer_path = log_path.to_path_buf();
+    let masks = masks.to_vec();
     let stream_task = tokio::spawn(async move {
         let mut writer = match TimestampingWriter::open(&writer_path).await {
-            Ok(w) => w,
+            Ok(w) => w.with_masks(masks),
             Err(_) => return,
         };
         loop {

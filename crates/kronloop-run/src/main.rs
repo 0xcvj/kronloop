@@ -645,6 +645,15 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
         .iter()
         .filter_map(|key| env.get(key).cloned())
         .collect();
+    // The post-run hook gets the same values for the job's secrets as the
+    // run did (E2): the owner configured the hook, so it is trusted like the
+    // job. `None` = the run went without it (a stale `job.env` value must not
+    // stand in for it in the hook either).
+    let hook_secrets: Vec<(String, Option<String>)> = invocation
+        .secret_keys
+        .iter()
+        .map(|key| (key.clone(), env.get(key).cloned()))
+        .collect();
 
     // Layout 2: steps 1-5 (pins, recovery, manifest, block, invocation).
     let mut prepared = None;
@@ -824,11 +833,7 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
 
     if let Some(hook_path) = job.post_run_hook.as_deref() {
         let duration_sec = (outcome.duration_ms / 1000).max(0) as u64;
-        let hook_env: BTreeMap<String, String> = job
-            .env
-            .as_ref()
-            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-            .unwrap_or_default();
+        let hook_env = hook_env(job.env.as_ref(), &hook_secrets);
         hook::run(
             std::path::Path::new(hook_path),
             &job.name,
@@ -836,6 +841,7 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
             &log_path,
             duration_sec,
             &hook_env,
+            &secret_masks,
         )
         .await;
     }
@@ -1078,6 +1084,13 @@ async fn record_failure_for_job(
                 .as_ref()
                 .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                 .unwrap_or_default();
+            // No secrets are read here; still mask any secret-named value a
+            // stale `job.env` holds.
+            let masks: Vec<String> = job
+                .secret_keys
+                .iter()
+                .filter_map(|key| hook_env.get(key).cloned())
+                .collect();
             hook::run(
                 std::path::Path::new(hook_path),
                 &job.name,
@@ -1085,6 +1098,7 @@ async fn record_failure_for_job(
                 std::path::Path::new(&run.log_path),
                 duration_sec,
                 &hook_env,
+                &masks,
             )
             .await;
         }
@@ -1137,6 +1151,26 @@ fn run_locked_secret_detail(
             .map(|key| format!("{key}: backend locked"));
     }
     locked_secret_detail(backend?, secret_keys)
+}
+
+/// The post-run hook's extra env: `job.env`, then the job's secrets as the
+/// run got them (a secret the run went without is removed).
+fn hook_env(
+    job_env: Option<&BTreeMap<String, String>>,
+    secrets: &[(String, Option<String>)],
+) -> BTreeMap<String, String> {
+    let mut env = job_env.cloned().unwrap_or_default();
+    for (key, value) in secrets {
+        match value {
+            Some(v) => {
+                env.insert(key.clone(), v.clone());
+            }
+            None => {
+                env.remove(key);
+            }
+        }
+    }
+    env
 }
 
 fn inject_secrets(
@@ -1670,6 +1704,27 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert!(lines[0].contains("OUT") && lines[0].contains("hello"));
         assert!(lines[1].contains("ERR") && lines[1].contains("oops"));
+    }
+
+    #[test]
+    fn hook_env_is_job_env_plus_the_runs_secrets() {
+        let job_env: std::collections::BTreeMap<String, String> = [
+            ("PLAIN".to_string(), "p".to_string()),
+            ("NTFY_TOPIC".to_string(), "stale".to_string()),
+            ("GONE".to_string(), "stale".to_string()),
+        ]
+        .into();
+        let secrets = vec![
+            ("NTFY_TOPIC".to_string(), Some("fresh".to_string())),
+            ("GONE".to_string(), None),
+            ("EXTRA".to_string(), Some("x".to_string())),
+        ];
+        let env = super::hook_env(Some(&job_env), &secrets);
+        assert_eq!(env.get("PLAIN").map(String::as_str), Some("p"));
+        assert_eq!(env.get("NTFY_TOPIC").map(String::as_str), Some("fresh"));
+        assert_eq!(env.get("EXTRA").map(String::as_str), Some("x"));
+        assert!(!env.contains_key("GONE"));
+        assert!(super::hook_env(None, &[]).is_empty());
     }
 
     #[test]

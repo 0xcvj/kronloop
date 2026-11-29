@@ -60,6 +60,7 @@ pub async fn run(rt: &Runtime, args: JobUpdate, json: bool) -> anyhow::Result<()
         &mut changed,
     );
     super::job_update::apply_folders(args.folders, &mut patch, &mut changed);
+    super::job_update::apply_secrets(args.secrets.as_deref(), &mut patch, &mut changed)?;
 
     if changed.is_empty() {
         return Err(anyhow::Error::new(UsageError::new("no fields to update")));

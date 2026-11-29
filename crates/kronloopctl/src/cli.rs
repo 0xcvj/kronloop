@@ -136,6 +136,63 @@ kronloopctl secret backend file --move --yes"
         #[command(subcommand)]
         cmd: SecretCmd,
     },
+    /// Write jobs (and the Kronbots they use) to a file, to import on another machine.
+    #[command(
+        long_about = "Write jobs and their Kronbots to a JSON file (mode 0600).\n\n\
+The file holds each job's settings and prompt, and each Kronbot's settings, \
+instructions, working style and current memory. It never holds secret values: \
+env values whose name is a secret are left out and listed. Kronbots on layout 2 \
+memory can't be moved yet; they and their jobs are left out and listed.",
+        after_help = "Examples:\n  \
+kronloopctl export -o jobs.json\n  \
+kronloopctl export -o one.json --job metrics-daily\n  \
+kronloopctl export -o enabled.json --enabled-only"
+    )]
+    Export(ExportArgs),
+    /// Import jobs and Kronbots from an `export` file. Jobs arrive disabled.
+    #[command(
+        long_about = "Import jobs and Kronbots from a file written by `kronloopctl export`.\n\n\
+Jobs arrive disabled (unless --enable), so nothing runs on two machines at \
+once. A name or slug that already exists here is skipped, never overwritten. \
+Paths are not rewritten. A checklist follows: missing secrets, paths that \
+don't exist here, and what isn't copied. Exit code 0 = everything imported, \
+1 = something was skipped.",
+        after_help = "Examples:\n  \
+kronloopctl import jobs.json --dry-run\n  \
+kronloopctl import jobs.json"
+    )]
+    Import(ImportArgs),
+}
+
+#[derive(Debug, clap::Args)]
+pub struct ExportArgs {
+    /// The file to write.
+    #[arg(short = 'o', long = "output", value_name = "FILE")]
+    pub output: PathBuf,
+    /// Export only this job (name or id); repeatable. None = every job.
+    #[arg(long = "job", value_name = "NAME")]
+    pub jobs: Vec<String>,
+    /// Also export this Kronbot (slug); repeatable. A job's Kronbot is always added.
+    #[arg(long = "kronbot", value_name = "SLUG")]
+    pub kronbots: Vec<String>,
+    /// Only jobs that are enabled.
+    #[arg(long)]
+    pub enabled_only: bool,
+    /// Overwrite the file if it exists.
+    #[arg(long)]
+    pub force: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct ImportArgs {
+    /// The file written by `kronloopctl export`.
+    pub file: PathBuf,
+    /// Print the checklist and change nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Enable the imported jobs (default: they arrive disabled).
+    #[arg(long)]
+    pub enable: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -331,6 +388,11 @@ pub struct JobAdd {
     /// comma-separated, or `none` to clear the list.
     #[arg(long, value_delimiter = ',')]
     pub folders: Option<Vec<String>>,
+    /// Secret names the job gets as environment variables, comma-separated
+    /// (e.g. `GITHUB_TOKEN,NTFY_TOPIC`), or `none` to clear the list. Names
+    /// only; set the values with `kronloopctl secret set`.
+    #[arg(long, value_name = "NAME,NAME|none")]
+    pub secrets: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -386,6 +448,11 @@ pub struct JobUpdate {
     /// comma-separated, or `none` to clear the list.
     #[arg(long, value_delimiter = ',')]
     pub folders: Option<Vec<String>>,
+    /// Secret names the job gets as environment variables, comma-separated
+    /// (e.g. `GITHUB_TOKEN,NTFY_TOPIC`), or `none` to clear the list. Names
+    /// only; set the values with `kronloopctl secret set`.
+    #[arg(long, value_name = "NAME,NAME|none")]
+    pub secrets: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]
