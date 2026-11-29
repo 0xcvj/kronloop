@@ -4,6 +4,51 @@ Written 2026-11-20 at the end of the M1 build session. Updated 2026-11-22 after 
 
 ## Session 2026-11-29 (12:50–13:55 CET): Kronloop on a server, built and merged locally. START HERE
 
+**UPDATE 16:15 CET, START HERE (supersedes 14:50):**
+
+**Merged (`--no-ff`) on `feat/kronbot-memory`:**
+- `km/srv-app` `9f2169f`: the app masks secret env values (`secrets::mask_job_env` / `unmask_env` in core; `save_patch` keeps stored values). The app reconcile runs the lock-based close (`run::close_stale_runs_unlocked`; `JobLock` moved to core).
+- `km/srv-small` `c6c01de`: Ctrl-C restores echo, exit 130; `allow_list_change` from the CLI (helper in core `audit/job_events.rs`); tighter export path pattern.
+- `km/srv-pkg`:
+  - `scripts/package-cli.sh [--container]`: CLI tarball, glibc 2.34.
+  - `kronloopctl uninstall [--delete-data] [--yes]`.
+  - doctor: unit drift, a `systemctl --user show-environment` call, 3 s secret reads.
+  - README: server install, upgrading, uninstall.
+- `km/srv-runner`:
+  - `runs` / `logs` / `runs prune` / `runs retention`.
+  - Log retention: 90 days, the last 20 per job are always kept.
+  - The `webhook` notifier through curl (URL = secret `KRONLOOP_ALERT_URL`); `alerts set|show|test`. Job failures alert.
+  - Boot wait (uptime < 10 min → network probe, at most 120 s, plus 0–60 s jitter), after the job lock.
+- `b65c595`: SIGPIPE fix in `package-cli.sh` (`head -n 1` → `sed -n 1p`; it failed once with exit 141).
+
+**Full suite on the merged tree (before `b65c595`, scripts only after that):**
+- Rust 1192 passed / 0 failed / 1 ignored (55 targets).
+- vitest 216/216.
+- typecheck, fmt, clippy `-D warnings` and check-no-unknown-context clean.
+
+**0.8.2 rebuilt from the final code.** Files are in `target/coord/release-0.8.2/`, with `SHA256SUMS`:
+
+| File | sha256 |
+|---|---|
+| `Kronloop_0.8.2_amd64.deb` | `fb351185…36e2` |
+| `Kronloop-0.8.2-1.x86_64.rpm` | `006a1c4a…5293` |
+| `kronloop-cli-0.8.2-x86_64-linux.tar.gz` | `ebfee571…88a3` (both binaries GLIBC_2.34; `kronloopctl --version` = 0.8.2) |
+
+**NOT pushed, no tag, no release.** Each needs Jace's word.
+
+**Open small follow-ups:**
+- No alert throttling.
+- The app's Owner page offers only Off/Desktop; webhook is set from the CLI only.
+- `memory config --notifier` still `none|desktop`.
+- `import` writes no `allow_list_change` row.
+- The CLI's `job update --env` / `import` don't check for `<secret>`.
+- SIGTERM/SIGHUP during the hidden prompt.
+- A spawn error leaves the run open with no alert.
+- Uninstall also switches memory sleep off.
+- rpm package name in uninstall's removal line is unverified.
+- `shellcheck` not installed.
+- Doctor can stay stuck at exit if a keyring read hangs.
+
 **UPDATE 14:50 CET, START HERE:**
 - **Fixes lane `km/srv-fixes` merged** (`4d1db18`):
   - `job get`/`update --json` mask secret-named env values as `<secret>`.
