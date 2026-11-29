@@ -1,6 +1,6 @@
 # Kronloop on a server: secrets file, `secret`, `setup`, `doctor`, `export` / `import`
 
-Date: 2026-11-29 · Status: approved by Jace 2026-11-29 ("build"), with two additions: Kronbot export, and onboarding chooses the secret store · Target: v0.8.2 (Linux built locally; Actions minutes are used up)
+Date: 2026-11-29 · Status: BUILT 2026-11-29 (merged locally, `be8d610`+). Decisions during the build: layout 2 Kronbots are refused at export (layout 1 moves fully); export exits 1 when anything is left out; a disabled import installs no unit. Approved by Jace 2026-11-29 ("build"), with two additions: Kronbot export, and onboarding chooses the secret store · Target: v0.8.2 (Linux built locally; Actions minutes are used up)
 
 ## Why
 
@@ -161,6 +161,6 @@ On grndlab, as a new user:
 2. `kronloopctl setup` picks the secrets file and runs `doctor`, which says what's missing.
 3. `secret set` the secrets.
 4. `kronloopctl import jobs.json` (exported on the laptop).
-5. `systemctl --user start <the job's unit>` runs the job, and its run row shows success (E7).
+5. Disable the job on the laptop first, then `kronloopctl import jobs.json --enable` (a disabled job has no unit, so there is nothing to start without `--enable`), then `systemctl --user start <the job's .service>` runs the job, and its run row shows success (E7).
 
 Jace then enables the jobs on grndlab and disables them on the laptop.
