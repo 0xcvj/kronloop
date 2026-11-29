@@ -52,7 +52,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' "$repo/Cargo.toml" | head -n 1)"
+version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' "$repo/Cargo.toml" | sed -n 1p)"
 [ -n "$version" ] || die "no version in $repo/Cargo.toml [workspace.package]"
 name="kronloop-cli-$version-x86_64-linux"
 
@@ -94,7 +94,7 @@ case "$mode" in
                 # fetching it again under the name in rust-toolchain.toml.
                 RUSTUP_TOOLCHAIN="$(rustup default | cut -d " " -f 1)"
                 export RUSTUP_TOOLCHAIN
-                ldd --version | head -n 1
+                ldd --version | sed -n 1p
                 cargo build --release --locked -p kronloopctl -p kronloop-run
             '
         bin_dir="$build/target/release"
