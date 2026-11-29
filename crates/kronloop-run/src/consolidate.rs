@@ -22,7 +22,7 @@ use kronloop_core::memory::commit::{CommitInput, RunFlag};
 use kronloop_core::memory::localtime;
 use kronloop_core::memory::manifest;
 use kronloop_core::memory::notes::NoteState;
-use kronloop_core::memory::notifier::{notifier_from_settings, Notifier, NotifyEvent, NotifyKind};
+use kronloop_core::memory::notifier::{NotifyEvent, NotifyKind};
 use kronloop_core::memory::quarantine::{StrikeResult, STRIKE_PROBE_FAILED};
 use kronloop_core::memory::settings::ConsolidationMode;
 use kronloop_core::memory::sleep::budget::{T_FIX, T_JUDGE, T_SLEEP};
@@ -47,7 +47,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::time::Instant;
 
-/// Settings key of the owner notifier (`none` or `desktop`).
+/// Settings key of the owner notifier (`none`, `desktop` or `webhook`).
 pub use kronloop_core::memory::notifier::NOTIFIER_KEY;
 /// Settings key prefix: the day (`YYYY-MM-DD`) of the last health event per bot.
 pub const NOTIFIED_KEY_PREFIX: &str = "memory.notified.";
@@ -1217,35 +1217,16 @@ pub async fn notify_health(
         dedupe_id: format!("sleep-health-{}-{day}", bot.id),
     };
     let setting = repo.settings_get(NOTIFIER_KEY).await?;
-    notifier(dirs, setting.as_deref()).notify(&event)?;
+    crate::run_end::notifier_for(
+        repo,
+        dirs,
+        setting.as_deref(),
+        &kronloop_core::audit::AuditContext::Unknown,
+    )
+    .await
+    .notify(&event)?;
     repo.settings_set(&key, &day).await?;
     Ok(true)
-}
-
-fn notifier(dirs: &Dirs, setting: Option<&str>) -> Box<dyn Notifier> {
-    #[cfg(debug_assertions)]
-    if setting == Some("test-file") {
-        return Box::new(FileNotifier(dirs.data.join(TEST_NOTIFIER_FILE)));
-    }
-    let _ = dirs;
-    notifier_from_settings(setting)
-}
-
-/// Debug builds only: records each event as one line in a file.
-#[cfg(debug_assertions)]
-struct FileNotifier(PathBuf);
-
-#[cfg(debug_assertions)]
-impl Notifier for FileNotifier {
-    fn notify(&self, event: &NotifyEvent) -> kronloop_core::CoreResult<()> {
-        use std::io::Write;
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.0)?;
-        writeln!(f, "{}\t{}", event.dedupe_id, event.text)?;
-        Ok(())
-    }
 }
 
 /// A strike quarantines without touching the scheduler from inside a run.

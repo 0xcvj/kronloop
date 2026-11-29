@@ -1,6 +1,6 @@
 use kronloop_run::{
-    ask_hook, ask_watch, box_probe, consolidate, due, hook, lock, log_writer, memory_run, spawn,
-    timeout,
+    ask_hook, ask_watch, boot_wait, box_probe, consolidate, due, hook, lock, log_writer,
+    memory_run, run_end, spawn, timeout,
 };
 
 use anyhow::{Context, Result};
@@ -314,6 +314,17 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
             None,
         )
         .await?;
+        run_end::finish_row(
+            &repo,
+            &dirs,
+            &job,
+            &run_row,
+            Some(run_end::Failure::new(
+                "prompt file missing",
+                Some(EXIT_PROMPT_MISSING as i32),
+            )),
+        )
+        .await;
         return Ok(EXIT_PROMPT_MISSING as i32);
     }
 
@@ -348,7 +359,10 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
         Ok("manual") => Trigger::Manual,
         _ => Trigger::Scheduled,
     };
-    let mut warnings = Vec::new();
+    // Boot catch-up (R4): just after boot, wait for the network and a random
+    // delay. Under the job lock, so a second fire of this job during the
+    // wait exits "already running"; its lines go to the run log.
+    let mut warnings = boot_wait::after_boot().await;
 
     let prompt = std::fs::read_to_string(&prompt_path).context("read prompt")?;
     let kronbot = if let Some(id) = &job.kronbot_id {
@@ -413,6 +427,7 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
             Ok(LockAttempt::Busy(record)) => {
                 let detail = deferred_bot_detail(&bot.name, record.as_ref());
                 record_bot_deferral(&repo, &dirs, trigger, &job.id, &bot.id, &detail).await;
+                run_end::prune_job_logs(&repo, &dirs, &job.id).await;
                 return Ok(0);
             }
             // Layout 2 fails closed: a lock that cannot be taken is treated
@@ -420,6 +435,7 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
             Err(error) if memory_run::is_layout2(bot) => {
                 let detail = format!("bot lock failed: {}: {error}", bot.name);
                 record_bot_deferral(&repo, &dirs, trigger, &job.id, &bot.id, &detail).await;
+                run_end::prune_job_logs(&repo, &dirs, &job.id).await;
                 return Ok(0);
             }
             Err(error) => {
@@ -468,7 +484,18 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
                     std::path::Path::new(&refused.log_path),
                     &[unsupported.message.to_string()],
                 )
-                .await
+                .await;
+                run_end::finish_row(
+                    &repo,
+                    &dirs,
+                    &job,
+                    &refused,
+                    Some(run_end::Failure::new(
+                        "refused: this runtime isn't supported",
+                        None,
+                    )),
+                )
+                .await;
             }
             Err(error) => tracing::warn!("Runtime refusal bookkeeping failed: {error}"),
         }
@@ -495,7 +522,16 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
                 .await;
             match refused {
                 Ok(refused) => {
-                    memory_run::write_lines(std::path::Path::new(&refused.log_path), &[text]).await
+                    memory_run::write_lines(std::path::Path::new(&refused.log_path), &[text])
+                        .await;
+                    run_end::finish_row(
+                        &repo,
+                        &dirs,
+                        &job,
+                        &refused,
+                        Some(run_end::Failure::new("refused: the box can't start", None)),
+                    )
+                    .await;
                 }
                 Err(error) => tracing::warn!("Box refusal bookkeeping failed: {error}"),
             }
@@ -559,6 +595,17 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
                         .write_line(detail.as_bytes(), log_writer::Stream::Kronloop)
                         .await;
                 }
+                run_end::finish_row(
+                    &repo,
+                    &dirs,
+                    &job,
+                    &deferred,
+                    Some(run_end::Failure::new(
+                        "deferred: the secret store is locked",
+                        None,
+                    )),
+                )
+                .await;
             }
             Err(error) => tracing::warn!("Secret-locked deferral bookkeeping failed: {error}"),
         }
@@ -620,6 +667,18 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
                 None,
             )
             .await?;
+            run_end::finish(
+                &repo,
+                &dirs,
+                &job,
+                &run_row.id,
+                &log_path,
+                Some(run_end::Failure::new(
+                    format!("`{}` not found", invocation.program),
+                    Some(EXIT_CLAUDE_NOT_FOUND as i32),
+                )),
+            )
+            .await;
             return Ok(EXIT_CLAUDE_NOT_FOUND as i32);
         }
     };
@@ -697,6 +756,18 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
                     None,
                 )
                 .await?;
+                run_end::finish(
+                    &repo,
+                    &dirs,
+                    &job,
+                    &run_row.id,
+                    &log_path,
+                    Some(run_end::Failure::new(
+                        "refused: the Kronbot's identity doesn't match its pin",
+                        Some(EXIT_IDENTITY_REFUSED as i32),
+                    )),
+                )
+                .await;
                 return Ok(EXIT_IDENTITY_REFUSED as i32);
             }
         }
@@ -866,6 +937,18 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
         )
         .await;
     }
+
+    // Prune this job's old logs and alert on a failure (R2, R3); neither
+    // changes the exit code.
+    run_end::finish(
+        &repo,
+        &dirs,
+        &job,
+        &run_row.id,
+        &log_path,
+        run_end::Failure::of_exit(outcome.exit_code, outcome.timed_out),
+    )
+    .await;
 
     Ok(outcome.exit_code)
 }
@@ -1123,6 +1206,18 @@ async fn record_failure_for_job(
             )
             .await;
         }
+        // The runner never got to alert for this run: do it here.
+        run_end::finish_row(
+            repo,
+            dirs,
+            job,
+            run,
+            Some(run_end::Failure::new(
+                "the runner did not start",
+                Some(exit_code),
+            )),
+        )
+        .await;
     }
     Ok(inserted)
 }
