@@ -17,6 +17,7 @@ pub mod export;
 pub mod import;
 pub mod setup;
 pub mod transfer;
+pub mod uninstall;
 
 pub mod kronbot_create;
 pub mod kronbot_delete;
@@ -109,6 +110,10 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
         Cmd::Reconcile => reconcile::run(&rt, json).await,
         Cmd::Setup(a) => setup::run(&rt, a, json).await,
         Cmd::Doctor => doctor::run(&rt, json).await,
+        Cmd::Uninstall(a) => {
+            no_json(json, "uninstall")?;
+            uninstall::run(&rt, a).await
+        }
         Cmd::Ask { cmd } => ask::run(&rt, cmd, json).await,
         Cmd::Secret { cmd } => secret::run(&rt, cmd, json).await,
         Cmd::Export(a) => {
