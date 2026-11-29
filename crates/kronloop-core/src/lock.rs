@@ -260,6 +260,41 @@ impl Drop for UpkeepLock {
     }
 }
 
+/// The per-job run lock (`Dirs::lock_path`). The runner holds it for the
+/// whole run, so a lock taken without waiting proves no runner of that job
+/// is live. Moved here from `kronloop-run` so reconcile in the CLI and the
+/// app can share [`crate::run::close_stale_runs_unlocked`].
+pub struct JobLock {
+    file: File,
+}
+
+impl JobLock {
+    /// Try to acquire an exclusive, non-blocking advisory lock on `path`.
+    /// Returns `Ok(None)` if another process already holds it.
+    pub fn try_acquire(path: &Path) -> anyhow::Result<Option<Self>> {
+        use anyhow::Context;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).with_context(|| format!("mkdir {parent:?}"))?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(path)?;
+        match FileExt::try_lock_exclusive(&file) {
+            Ok(()) => Ok(Some(Self { file })),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+impl Drop for JobLock {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.file);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
