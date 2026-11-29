@@ -31,7 +31,7 @@ export function SecretRow({ name, onEdit }: { name: string; onEdit: (name: strin
   }
 
   async function onDelete() {
-    if (!confirm(`Delete secret "${name}"? This removes it from the OS keyring.`)) return;
+    if (!confirm(`Delete secret "${name}"? This removes it from your secret store.`)) return;
     try {
       await del.mutateAsync(name);
       toast.success(`Deleted ${name}`);

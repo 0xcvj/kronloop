@@ -85,7 +85,7 @@ export function SecretsPanel() {
         </div>
       </div>
       <p className="text-xs text-muted-foreground max-w-md">
-        Stored in the OS keyring. Per-job opt-in via the Editor's Secrets section.
+        Stored in your secret store (keyring or file, see the status bar). Per-job opt-in via the Editor's Secrets section.
       </p>
       <div className="border rounded-md px-3">
         {isLoading ? (
@@ -145,7 +145,7 @@ export function SecretsPanel() {
           </DialogHeader>
           <p className="text-sm text-muted-foreground">
             Reads <span className="font-mono">KEY=VALUE</span> lines and writes
-            each to the OS keyring. Source file is left untouched.
+            each to your secret store. Source file is left untouched.
           </p>
           <div className="space-y-1">
             <Label>Path</Label>
