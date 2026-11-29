@@ -49,7 +49,8 @@ pub async fn run(rt: &Runtime, args: UninstallArgs) -> anyhow::Result<()> {
     if targets.is_empty() {
         println!("No Kronloop timers are installed for your user.");
     } else {
-        let names: Vec<&str> = targets.values().map(String::as_str).collect();
+        let mut names: Vec<&str> = targets.values().map(String::as_str).collect();
+        names.sort_unstable();
         println!(
             "This stops and removes {} Kronloop timer(s) and service(s): {}.",
             targets.len(),
@@ -135,6 +136,7 @@ pub async fn run(rt: &Runtime, args: UninstallArgs) -> anyhow::Result<()> {
 
     println!();
     println!("Removed {removed} timer(s) and service(s).");
+    switched_off.sort();
     if !switched_off.is_empty() {
         println!(
             "Switched off {} job(s): {}. To schedule one again after reinstalling: kronloopctl job enable <NAME>",
