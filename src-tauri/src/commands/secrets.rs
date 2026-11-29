@@ -35,22 +35,17 @@ pub async fn set_secret(
     state: tauri::State<'_, AppState>,
     args: SetSecretArgs,
 ) -> Result<(), ApiError> {
-    if args.name.trim().is_empty() {
-        return Err(ApiError::Validation {
-            field: "name".into(),
-            message: "must not be empty".into(),
-        });
-    }
     let ctx = kronloop_core::audit::AuditContext::UiEdit {
         session_id: state.session_id,
     };
-    state
-        .secrets
-        .set_with_context(&args.name, &args.value, &ctx)
-        .map_err(|e| ApiError::Internal {
-            message: e.to_string(),
-        })?;
-    state.repo.record_known_secret_name(&args.name).await?;
+    kronloop_core::secrets::store_secret(
+        &*state.secrets,
+        &state.repo,
+        &args.name,
+        &args.value,
+        &ctx,
+    )
+    .await?;
     Ok(())
 }
 
@@ -62,13 +57,7 @@ pub async fn delete_secret(
     let ctx = kronloop_core::audit::AuditContext::UiEdit {
         session_id: state.session_id,
     };
-    state
-        .secrets
-        .delete_with_context(&name, &ctx)
-        .map_err(|e| ApiError::Internal {
-            message: e.to_string(),
-        })?;
-    state.repo.forget_known_secret_name(&name).await?;
+    kronloop_core::secrets::remove_secret(&*state.secrets, &state.repo, &name, &ctx).await?;
     Ok(())
 }
 
@@ -101,7 +90,7 @@ fn parse_env_line(line: &str) -> Option<(String, String)> {
 }
 
 /// Reads a KEY=VALUE env file (skipping blanks and `#`-prefixed comments)
-/// and writes each entry to keyring + known_secret_keys. Source file is
+/// and writes each entry to the secret store + known_secret_keys. Source file is
 /// left untouched. Returns the number of secrets imported.
 #[tauri::command]
 pub async fn import_env_file(
@@ -120,13 +109,8 @@ pub async fn import_env_file(
         let Some((key, value)) = parse_env_line(line) else {
             continue;
         };
-        state
-            .secrets
-            .set_with_context(&key, &value, &ctx)
-            .map_err(|e| ApiError::Internal {
-                message: e.to_string(),
-            })?;
-        state.repo.record_known_secret_name(&key).await?;
+        kronloop_core::secrets::store_secret(&*state.secrets, &state.repo, &key, &value, &ctx)
+            .await?;
         count += 1;
     }
     Ok(count)

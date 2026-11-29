@@ -3,7 +3,7 @@ use kronloop_core::{
     db::Repo,
     job_install::JobInstaller,
     paths::Dirs,
-    secrets::KeyringBackend,
+    secrets::SecretBackend,
 };
 use kronloop_scheduler::SchedulerDriver;
 
@@ -32,7 +32,8 @@ pub struct AppState {
     pub dirs: Dirs,
     pub scheduler: Box<dyn SchedulerDriver>,
     pub runner_path: PathBuf,
-    pub secrets: Arc<AuditingBackend<KeyringBackend>>,
+    /// The store chosen by `secrets_backend`, read once at startup.
+    pub secrets: Arc<AuditingBackend<Box<dyn SecretBackend>>>,
     pub audit_sink: Arc<dyn AuditSink>,
     pub session_id: Uuid,
 }
@@ -59,28 +60,10 @@ impl AppState {
             crate::commands::audit::EmittingAuditSink::new(raw_sink, app.clone()),
         );
 
-        let pool = repo.pool.clone();
-        let known_lookup: Box<dyn Fn(&str) -> bool + Send + Sync> = Box::new(move |name: &str| {
-            let pool = pool.clone();
-            let name = name.to_string();
-            tokio::task::block_in_place(|| {
-                tokio::runtime::Handle::current().block_on(async move {
-                    sqlx::query_scalar::<_, i64>(
-                        "SELECT COUNT(*) FROM known_secret_keys WHERE name = ?",
-                    )
-                    .bind(&name)
-                    .fetch_one(&pool)
-                    .await
-                    .map(|c| c > 0)
-                    .unwrap_or(false)
-                })
-            })
-        });
-
         let secrets = Arc::new(AuditingBackend::new(
-            KeyringBackend::new(),
+            kronloop_core::secrets::open_backend(&repo, &dirs).await?,
             audit_sink.clone(),
-            known_lookup,
+            kronloop_core::secrets::known_name_lookup(repo.pool.clone()),
         ));
 
         Ok(Self {
