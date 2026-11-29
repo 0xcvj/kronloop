@@ -1221,7 +1221,11 @@ pub async fn notify_health(
         repo,
         dirs,
         setting.as_deref(),
-        &kronloop_core::audit::AuditContext::Unknown,
+        &kronloop_core::audit::AuditContext::SystemRun {
+            run_id: String::new(),
+            kronbot_id: Some(bot.id.clone()),
+            trigger: "sleep_health_alert".into(),
+        },
     )
     .await
     .notify(&event)?;
