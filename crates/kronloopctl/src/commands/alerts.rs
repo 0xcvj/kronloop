@@ -162,8 +162,9 @@ async fn test(rt: &Runtime, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The `doctor` line for the alert channel: `warn` on `none` when no
-/// enabled job has a post-run hook (a failing job then tells no one).
+/// The `doctor` line for the alert channel: `warn` on `none` when at least
+/// one job is enabled and none of them has a post-run hook (a failing job
+/// then tells no one); with no enabled job it is `info`.
 pub async fn doctor_check(rt: &Runtime, jobs: &[Job]) -> super::doctor::Check {
     use super::doctor::{Check, Level};
     let line = |level, message: String, fix: Option<&str>| Check {
@@ -211,10 +212,17 @@ pub async fn doctor_check(rt: &Runtime, jobs: &[Job]) -> super::doctor::Check {
         }
         "desktop" => line(Level::Ok, "Alerts: desktop notification".into(), None),
         _ => {
-            let hooked = jobs
+            let enabled: Vec<&Job> = jobs
                 .iter()
-                .any(|j| j.enabled && j.deleted_at.is_none() && j.post_run_hook.is_some());
-            if hooked {
+                .filter(|j| j.enabled && j.deleted_at.is_none())
+                .collect();
+            if enabled.is_empty() {
+                line(
+                    Level::Info,
+                    "Alerts: off (no job is enabled yet)".into(),
+                    Some("kronloopctl alerts set webhook   (or: kronloopctl alerts set desktop)"),
+                )
+            } else if enabled.iter().any(|j| j.post_run_hook.is_some()) {
                 line(
                     Level::Info,
                     "Alerts: off (jobs with a post-run hook report on their own)".into(),

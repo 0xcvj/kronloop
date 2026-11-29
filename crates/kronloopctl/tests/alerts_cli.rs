@@ -120,8 +120,7 @@ fn doctor_alerts(td: &TempDir) -> serde_json::Value {
 fn webhook_set_show_test_never_print_the_url() {
     let td = tempfile::tempdir().unwrap();
     let off = doctor_alerts(&td);
-    assert_eq!(off["level"], "warn", "{off}");
-    assert!(off["fix"].as_str().unwrap().contains("alerts set webhook"));
+    assert_eq!(off["level"], "info", "no enabled job yet: {off}");
 
     let (url, srv) = server();
     let set = ctl(&td)
@@ -199,4 +198,48 @@ fn set_refuses_bad_urls_inside_a_run_and_test_when_off() {
     ctl(&td).args(["alerts", "set", "none"]).assert().success();
     let show = ctl(&td).args(["alerts", "show"]).assert().success();
     assert_eq!(output(&show), "off (none)\n");
+}
+
+/// `job add` (disabled), then enabled straight in the database so no unit
+/// is installed.
+fn add_enabled_job(td: &TempDir, name: &str) {
+    let prompt = td.path().join(format!("{name}.md"));
+    std::fs::write(&prompt, "say hi").unwrap();
+    ctl(td)
+        .args(["job", "add", "--name", name, "--cron", "0 * * * *"])
+        .arg("--prompt-file")
+        .arg(&prompt)
+        .args(["--enabled", "false"])
+        .assert()
+        .success();
+    rusqlite::Connection::open(data(td).join("kronloop.db"))
+        .unwrap()
+        .execute("UPDATE jobs SET enabled = 1 WHERE name = ?1", [name])
+        .unwrap();
+}
+
+#[test]
+fn doctor_warns_when_alerts_are_off_and_an_enabled_job_has_no_hook() {
+    let td = tempfile::tempdir().unwrap();
+    add_enabled_job(&td, "nightly");
+    let warn = doctor_alerts(&td);
+    assert_eq!(warn["level"], "warn", "{warn}");
+    assert!(
+        warn["message"]
+            .as_str()
+            .unwrap()
+            .contains("no enabled job has a post-run hook"),
+        "{warn}"
+    );
+    assert!(warn["fix"].as_str().unwrap().contains("alerts set webhook"));
+
+    // A job with a post-run hook reports on its own: info, not warn.
+    rusqlite::Connection::open(data(&td).join("kronloop.db"))
+        .unwrap()
+        .execute(
+            "UPDATE jobs SET post_run_hook = '/usr/bin/true' WHERE name = 'nightly'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(doctor_alerts(&td)["level"], "info");
 }

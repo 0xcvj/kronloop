@@ -442,9 +442,7 @@ fn setup_without_a_terminal_switches_with_flags_and_runs_doctor() {
         "kronloopctl secret set CLAUDE_CODE_OAUTH_TOKEN",
         "Checking (kronloopctl doctor):",
         "ok    Secret store: file ",
-        // Alerts are off and no job has a post-run hook: the one warning.
-        "warn  Alerts: off",
-        "No failures, 1 warning(s).",
+        "All checks passed.",
         "kronloopctl import <FILE>",
     ] {
         assert!(text.contains(needle), "missing `{needle}` in:\n{text}");
