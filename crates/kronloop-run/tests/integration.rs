@@ -1905,3 +1905,96 @@ mod bot_lock_tests {
         assert!(!f.root().join("kronbots/bot/bot.lock").exists());
     }
 }
+
+/// An open run row the runner never closed (killed mid-run), 10 days old.
+#[cfg(unix)]
+fn insert_stale_run(dir: &std::path::Path, job_id: &str) -> std::path::PathBuf {
+    let log = dir.join("logs/stale-run.log");
+    let started = chrono::Utc::now().timestamp_millis() - 10 * 24 * 3_600_000;
+    rusqlite::Connection::open(dir.join("kronloop.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO runs(id, job_id, trigger, started_at, log_path) \
+             VALUES('stale-run', ?1, 'scheduled', ?2, ?3)",
+            rusqlite::params![job_id, started, log.to_string_lossy().to_string()],
+        )
+        .unwrap();
+    log
+}
+
+/// `(ended_at, exit_code)` of the stale row.
+#[cfg(unix)]
+fn stale_row(dir: &std::path::Path) -> (Option<i64>, Option<i64>) {
+    rusqlite::Connection::open(dir.join("kronloop.db"))
+        .unwrap()
+        .query_row(
+            "SELECT ended_at, exit_code FROM runs WHERE id = 'stale-run'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+}
+
+/// The next run holds the job lock, so an older open row of the job can't be
+/// live: it is closed as interrupted, with the reason in its log.
+#[test]
+#[cfg(unix)]
+fn next_run_closes_a_stale_running_row() {
+    let tmp = tempfile::tempdir().unwrap();
+    bootstrap(tmp.path(), "stale", "* * * * *", "hi", 60, None, None);
+    let path = make_test_path(tmp.path());
+    migrate_via_first_run(tmp.path(), "stale", &path);
+    let log = insert_stale_run(tmp.path(), "stale-id");
+
+    let out = Command::new(bin())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
+        .env("PATH", &path)
+        .arg("stale")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let (ended, code) = stale_row(tmp.path());
+    assert!(ended.is_some(), "the stale row is closed");
+    assert_eq!(code, Some(-1), "closed as interrupted");
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        text.contains("the runner stopped before recording an end"),
+        "{text}"
+    );
+    // The new run itself finished normally.
+    let open: i64 = rusqlite::Connection::open(tmp.path().join("kronloop.db"))
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM runs WHERE ended_at IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(open, 0);
+}
+
+/// While another process holds the job lock the runner exits 5 and leaves
+/// the open row alone: that run may be live.
+#[test]
+#[cfg(unix)]
+fn held_lock_leaves_the_running_row() {
+    let tmp = tempfile::tempdir().unwrap();
+    bootstrap(tmp.path(), "held", "* * * * *", "hi", 60, None, None);
+    let path = make_test_path(tmp.path());
+    migrate_via_first_run(tmp.path(), "held", &path);
+    insert_stale_run(tmp.path(), "held-id");
+
+    let lock_path = tmp.path().join("runs/held-id.lock");
+    let lock = kronloop_run::lock::JobLock::try_acquire(&lock_path)
+        .unwrap()
+        .expect("the test takes the lock");
+    let out = Command::new(bin())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
+        .env("PATH", &path)
+        .arg("held")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(5));
+    assert_eq!(stale_row(tmp.path()), (None, None), "row untouched");
+    drop(lock);
+}
