@@ -90,6 +90,59 @@ kronloopctl ask again <ID>"
         #[command(subcommand)]
         cmd: AskCmd,
     },
+    /// Job secrets: list names, set, delete, and choose the store.
+    #[command(
+        long_about = "Job secrets.\n\n\
+Secrets live in the system keyring (desktop; unlocked when you log in) or in \
+a secrets file in the data folder (servers nobody logs into; mode 0600, only \
+your user can read it). The store is a setting: `secret backend` shows or \
+changes it. Values are never printed and never taken from the command line: \
+`secret set` reads stdin, or asks with a hidden prompt on a terminal. Set, \
+delete and backend changes don't work from inside a run.",
+        after_help = "Examples:\n  \
+kronloopctl secret list\n  \
+kronloopctl secret set GITHUB_TOKEN < token.txt\n  \
+kronloopctl secret delete GITHUB_TOKEN --yes\n  \
+kronloopctl secret backend file --move --yes"
+    )]
+    Secret {
+        #[command(subcommand)]
+        cmd: SecretCmd,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SecretCmd {
+    /// Known secret names and whether each is set in the store in use
+    /// ("set", "missing", "store locked"). Never values.
+    List,
+    /// Set a secret. The value comes from stdin, or a hidden prompt on a
+    /// terminal; never from the command line. An empty value is refused.
+    Set {
+        /// Secret name, e.g. GITHUB_TOKEN.
+        name: String,
+    },
+    /// Delete a secret from the store in use and forget its name.
+    Delete {
+        /// Secret name.
+        name: String,
+        /// Don't ask (needed when stdin is not a terminal).
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Show the store in use, or switch it (`keyring` or `file`).
+    Backend {
+        /// The store to switch to; none = print the store in use.
+        #[arg(value_parser = ["keyring", "file"])]
+        store: Option<String>,
+        /// Copy every known secret from the old store to the new one.
+        /// Nothing is deleted from the old store.
+        #[arg(long = "move")]
+        move_secrets: bool,
+        /// Don't ask (needed when stdin is not a terminal).
+        #[arg(long, short)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]

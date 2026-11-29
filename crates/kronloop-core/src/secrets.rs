@@ -1,7 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::audit::AuditContext;
+use crate::db::Repo;
+use crate::paths::Dirs;
+use crate::{CoreError, CoreResult};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SecretError {
@@ -157,6 +161,499 @@ impl SecretBackend for KeyringBackend {
     }
 }
 
+/// Secrets in one JSON file, `{ "NAME": "value" }`, for servers nobody logs
+/// into (the keyring stays locked there). Unix: the file and every temp file
+/// are created `0600`; a file that other users can read is refused. Writes
+/// take an exclusive lock on `<file>.lock` and replace the file by rename, so
+/// a reader sees the old or the new file, never half of one.
+#[derive(Debug, Clone)]
+pub struct FileBackend {
+    path: PathBuf,
+}
+
+impl FileBackend {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn sibling(&self, suffix: &str) -> PathBuf {
+        let mut name = self
+            .path
+            .file_name()
+            .map(|n| n.to_os_string())
+            .unwrap_or_else(|| "secrets.json".into());
+        name.push(suffix);
+        self.path.with_file_name(name)
+    }
+
+    fn backend_err(&self, what: &str, e: impl std::fmt::Display) -> SecretError {
+        SecretError::Backend(format!("{what} {}: {e}", self.path.display()))
+    }
+
+    /// Refuses a file that group or others may read or change.
+    #[cfg(unix)]
+    fn check_mode(&self, meta: &std::fs::Metadata) -> SecretResult<()> {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err(SecretError::Backend(format!(
+                "secrets.json is readable by other users: run chmod 600 {}",
+                self.path.display()
+            )));
+        }
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    fn check_mode(&self, _meta: &std::fs::Metadata) -> SecretResult<()> {
+        Ok(())
+    }
+
+    /// The whole map. A missing file is an empty map; a file other users can
+    /// read, an unreadable file or broken JSON is a `Backend` error (never
+    /// `Unavailable`: a broken file must not defer runs forever).
+    fn read_all(&self) -> SecretResult<BTreeMap<String, String>> {
+        let meta = match std::fs::metadata(&self.path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(e) => return Err(self.backend_err("cannot read", e)),
+        };
+        self.check_mode(&meta)?;
+        let text =
+            std::fs::read_to_string(&self.path).map_err(|e| self.backend_err("cannot read", e))?;
+        serde_json::from_str(&text).map_err(|e| self.backend_err("broken JSON in", e))
+    }
+
+    /// Writes `map` to a fresh `0600` temp file next to the secrets file and
+    /// renames it over the secrets file. Call with the write lock held.
+    fn write_all(&self, map: &BTreeMap<String, String>) -> SecretResult<()> {
+        use std::io::Write;
+        let tmp = self.sibling(".tmp");
+        match std::fs::remove_file(&tmp) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(self.backend_err("cannot write", e)),
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let result = (|| {
+            let mut file = options.open(&tmp)?;
+            let text = serde_json::to_string_pretty(map).map_err(std::io::Error::other)?;
+            file.write_all(text.as_bytes())?;
+            file.write_all(b"\n")?;
+            file.sync_all()?;
+            std::fs::rename(&tmp, &self.path)
+        })();
+        if let Err(e) = result {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(self.backend_err("cannot write", e));
+        }
+        Ok(())
+    }
+
+    /// Runs a read-modify-write under the exclusive `<file>.lock`.
+    fn update(
+        &self,
+        change: impl FnOnce(&mut BTreeMap<String, String>) -> bool,
+    ) -> SecretResult<()> {
+        use fs2::FileExt;
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| self.backend_err("cannot write", e))?;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let lock = options
+            .open(self.sibling(".lock"))
+            .map_err(|e| self.backend_err("cannot lock", e))?;
+        lock.lock_exclusive()
+            .map_err(|e| self.backend_err("cannot lock", e))?;
+        let result = (|| {
+            let mut map = self.read_all()?;
+            if change(&mut map) {
+                self.write_all(&map)?;
+            }
+            Ok(())
+        })();
+        let _ = fs2::FileExt::unlock(&lock);
+        result
+    }
+}
+
+impl SecretBackend for FileBackend {
+    fn set_with_context(&self, name: &str, value: &str, _ctx: &AuditContext) -> SecretResult<()> {
+        self.update(|map| {
+            map.insert(name.to_string(), value.to_string());
+            true
+        })
+    }
+
+    fn get_with_context(&self, name: &str, _ctx: &AuditContext) -> SecretResult<Option<String>> {
+        Ok(self.read_all()?.remove(name))
+    }
+
+    fn delete_with_context(&self, name: &str, _ctx: &AuditContext) -> SecretResult<()> {
+        self.update(|map| map.remove(name).is_some())
+    }
+}
+
+impl<T: SecretBackend + ?Sized> SecretBackend for Box<T> {
+    fn set_with_context(&self, name: &str, value: &str, ctx: &AuditContext) -> SecretResult<()> {
+        (**self).set_with_context(name, value, ctx)
+    }
+
+    fn get_with_context(&self, name: &str, ctx: &AuditContext) -> SecretResult<Option<String>> {
+        (**self).get_with_context(name, ctx)
+    }
+
+    fn delete_with_context(&self, name: &str, ctx: &AuditContext) -> SecretResult<()> {
+        (**self).delete_with_context(name, ctx)
+    }
+}
+
+impl<T: SecretBackend + ?Sized> SecretBackend for std::sync::Arc<T> {
+    fn set_with_context(&self, name: &str, value: &str, ctx: &AuditContext) -> SecretResult<()> {
+        (**self).set_with_context(name, value, ctx)
+    }
+
+    fn get_with_context(&self, name: &str, ctx: &AuditContext) -> SecretResult<Option<String>> {
+        (**self).get_with_context(name, ctx)
+    }
+
+    fn delete_with_context(&self, name: &str, ctx: &AuditContext) -> SecretResult<()> {
+        (**self).delete_with_context(name, ctx)
+    }
+}
+
+/// `settings` key that picks the secret store. Missing = `keyring`.
+pub const STORE_SETTING: &str = "secrets_backend";
+
+/// The secret store everything uses: an explicit setting, never an automatic
+/// fallback (a value written to one store and read from the other would seem
+/// to disappear).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StoreKind {
+    Keyring,
+    File,
+}
+
+impl StoreKind {
+    /// The setting value and CLI spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StoreKind::Keyring => "keyring",
+            StoreKind::File => "file",
+        }
+    }
+
+    /// Short name for messages: "system keyring" / "file".
+    pub fn name(self) -> &'static str {
+        match self {
+            StoreKind::Keyring => "system keyring",
+            StoreKind::File => "file",
+        }
+    }
+
+    /// The status-bar detail when the store works.
+    pub fn label(self) -> &'static str {
+        match self {
+            StoreKind::Keyring => "system keyring",
+            StoreKind::File => "file (only you can read it)",
+        }
+    }
+
+    pub fn parse(value: &str) -> CoreResult<Self> {
+        match value {
+            "keyring" => Ok(StoreKind::Keyring),
+            "file" => Ok(StoreKind::File),
+            other => Err(CoreError::Validation {
+                field: STORE_SETTING.into(),
+                message: format!("unknown secret store `{other}`; use keyring or file"),
+            }),
+        }
+    }
+
+    /// `file` is only for Unix (Linux and macOS servers).
+    pub fn check_supported(self) -> CoreResult<()> {
+        if self == StoreKind::File && !cfg!(unix) {
+            return Err(CoreError::Config(
+                "the secrets file is only for Linux and macOS servers; use the system keyring"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The store in use, from the `secrets_backend` setting (`keyring` when unset).
+pub async fn store_kind(repo: &Repo) -> CoreResult<StoreKind> {
+    match repo.settings_get(STORE_SETTING).await? {
+        None => Ok(StoreKind::Keyring),
+        Some(value) => StoreKind::parse(&value),
+    }
+}
+
+/// The raw (not audited) backend for `kind`.
+///
+/// Test hook (debug builds only, like `KRONLOOP_FAKE_SECRET_BACKEND`):
+/// `KRONLOOP_TEST_KEYRING_FILE=<path>` makes the keyring store a secrets file
+/// at that path, so CLI tests never reach the real keyring.
+pub fn open_store(kind: StoreKind, dirs: &Dirs) -> CoreResult<Box<dyn SecretBackend>> {
+    kind.check_supported()?;
+    Ok(match kind {
+        StoreKind::Keyring => {
+            match keyring_stand_in(std::env::var_os("KRONLOOP_TEST_KEYRING_FILE")) {
+                Some(path) => Box::new(FileBackend::new(path)),
+                None => Box::new(KeyringBackend::new()),
+            }
+        }
+        StoreKind::File => Box::new(FileBackend::new(dirs.secrets_path())),
+    })
+}
+
+/// The test hook's path: always `None` in release builds, whatever is set.
+fn keyring_stand_in(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    {
+        value.filter(|v| !v.is_empty()).map(PathBuf::from)
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = value;
+        None
+    }
+}
+
+/// The raw (not audited) backend of the store in use. Callers that read or
+/// write on someone's behalf wrap it in [`crate::audit::AuditingBackend`].
+pub async fn open_backend(repo: &Repo, dirs: &Dirs) -> CoreResult<Box<dyn SecretBackend>> {
+    open_store(store_kind(repo).await?, dirs)
+}
+
+/// The `create` / `update` lookup [`crate::audit::AuditingBackend`] needs:
+/// is `name` in `known_secret_keys`? Blocks on the pool, so it must be called
+/// on a multi-thread tokio runtime.
+pub fn known_name_lookup(pool: sqlx::SqlitePool) -> Box<dyn Fn(&str) -> bool + Send + Sync> {
+    Box::new(move |name: &str| {
+        let pool = pool.clone();
+        let name = name.to_string();
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async move {
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT COUNT(*) FROM known_secret_keys WHERE name = ?",
+                )
+                .bind(&name)
+                .fetch_one(&pool)
+                .await
+                .map(|c| c > 0)
+                .unwrap_or(false)
+            })
+        })
+    })
+}
+
+/// The name check every secret write uses (app and CLI).
+pub fn validate_name(name: &str) -> CoreResult<()> {
+    if name.trim().is_empty() {
+        return Err(CoreError::Validation {
+            field: "name".into(),
+            message: "must not be empty".into(),
+        });
+    }
+    Ok(())
+}
+
+fn store_error(e: SecretError) -> CoreError {
+    CoreError::Internal(e.to_string())
+}
+
+/// The one write path (Settings → Secrets, `kronloopctl secret set`): store
+/// the value, then record the name in `known_secret_keys`.
+pub async fn store_secret(
+    backend: &dyn SecretBackend,
+    repo: &Repo,
+    name: &str,
+    value: &str,
+    ctx: &AuditContext,
+) -> CoreResult<()> {
+    validate_name(name)?;
+    backend
+        .set_with_context(name, value, ctx)
+        .map_err(store_error)?;
+    repo.record_known_secret_name(name).await
+}
+
+/// The one delete path: remove the value, then forget the name.
+pub async fn remove_secret(
+    backend: &dyn SecretBackend,
+    repo: &Repo,
+    name: &str,
+    ctx: &AuditContext,
+) -> CoreResult<()> {
+    backend
+        .delete_with_context(name, ctx)
+        .map_err(store_error)?;
+    repo.forget_known_secret_name(name).await
+}
+
+/// Whether a known name has a value in the store in use. Never the value.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "state", content = "error", rename_all = "snake_case")]
+pub enum SecretState {
+    Set,
+    Missing,
+    /// The store is locked or can't be reached.
+    StoreLocked,
+    /// The store answered with an error for this name (broken file, bad entry).
+    Error(String),
+}
+
+impl SecretState {
+    pub fn of(result: &SecretResult<Option<String>>) -> Self {
+        match result {
+            Ok(Some(_)) => SecretState::Set,
+            Ok(None) => SecretState::Missing,
+            Err(e) if e.is_backend_unavailable() => SecretState::StoreLocked,
+            Err(e) => SecretState::Error(e.to_string()),
+        }
+    }
+
+    /// "set" / "missing" / "store locked" / "error: …".
+    pub fn text(&self) -> String {
+        match self {
+            SecretState::Set => "set".into(),
+            SecretState::Missing => "missing".into(),
+            SecretState::StoreLocked => "store locked".into(),
+            SecretState::Error(e) => format!("error: {e}"),
+        }
+    }
+}
+
+/// The state of every name in `names`, read through `backend`.
+pub fn secret_states(
+    backend: &dyn SecretBackend,
+    names: &[String],
+    ctx: &AuditContext,
+) -> Vec<(String, SecretState)> {
+    names
+        .iter()
+        .map(|name| {
+            let state = SecretState::of(&backend.get_with_context(name, ctx));
+            (name.clone(), state)
+        })
+        .collect()
+}
+
+/// What [`switch_store`] did.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SwitchReport {
+    pub from: StoreKind,
+    pub to: StoreKind,
+    /// False when `to` was already in use (nothing changed).
+    pub changed: bool,
+    /// Names copied to the new store (`--move`).
+    pub moved: Vec<String>,
+    /// Names that could not be copied, with why. The switch happens anyway.
+    pub not_moved: Vec<(String, String)>,
+}
+
+/// Switches the store in use to `to` (`kronloopctl secret backend`, and
+/// `setup`). With `move_secrets`, every name in `known_secret_keys` is copied
+/// from the old store to the new one; nothing is deleted from the old store.
+/// One audit row (`secrets_backend`) names the old and new store, never values;
+/// the copies go through audited backends, so each read and write has its row.
+pub async fn switch_store(
+    repo: &Repo,
+    dirs: &Dirs,
+    sink: std::sync::Arc<dyn crate::audit::AuditSink>,
+    ctx: &AuditContext,
+    to: StoreKind,
+    move_secrets: bool,
+) -> CoreResult<SwitchReport> {
+    switch_store_with(repo, sink, ctx, to, move_secrets, |kind| {
+        open_store(kind, dirs)
+    })
+    .await
+}
+
+/// [`switch_store`] with the store opener passed in (tests).
+async fn switch_store_with(
+    repo: &Repo,
+    sink: std::sync::Arc<dyn crate::audit::AuditSink>,
+    ctx: &AuditContext,
+    to: StoreKind,
+    move_secrets: bool,
+    open: impl Fn(StoreKind) -> CoreResult<Box<dyn SecretBackend>>,
+) -> CoreResult<SwitchReport> {
+    to.check_supported()?;
+    let from = store_kind(repo).await?;
+    let mut report = SwitchReport {
+        from,
+        to,
+        changed: from != to,
+        moved: Vec::new(),
+        not_moved: Vec::new(),
+    };
+    if !report.changed {
+        return Ok(report);
+    }
+    if move_secrets {
+        use crate::audit::AuditingBackend;
+        let names = repo.list_known_secret_names().await?;
+        let old = AuditingBackend::new(open(from)?, sink.clone(), Box::new(|_| true));
+        let new = AuditingBackend::new(open(to)?, sink.clone(), Box::new(|_| true));
+        for name in names {
+            match old.get_with_context(&name, ctx) {
+                Ok(Some(value)) => match new.set_with_context(&name, &value, ctx) {
+                    Ok(()) => report.moved.push(name),
+                    Err(e) => report.not_moved.push((name, format!("write failed: {e}"))),
+                },
+                Ok(None) => report
+                    .not_moved
+                    .push((name, format!("not set in the {}", from.name()))),
+                Err(e) => report.not_moved.push((name, format!("read failed: {e}"))),
+            }
+        }
+    }
+    repo.settings_set(STORE_SETTING, to.as_str()).await?;
+    let mut detail = serde_json::json!({
+        "from": from.as_str(),
+        "to": to.as_str(),
+        "moved": report.moved.len(),
+        "not_moved": report.not_moved.iter().map(|(n, _)| n).collect::<Vec<_>>(),
+    });
+    if let AuditContext::Cli { agent } = ctx {
+        detail["cli_agent"] = serde_json::Value::String(agent.clone());
+    }
+    let event = crate::audit::AuditEvent {
+        ts: chrono::Utc::now(),
+        action: "secrets_backend".into(),
+        key_name: None,
+        principal: "local".into(),
+        context: ctx.clone(),
+        detail: Some(detail),
+        success: true,
+        error: None,
+    };
+    if let Err(e) = sink.record(event) {
+        tracing::warn!(error = %e, "secrets_backend audit emit failed");
+    }
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,6 +731,288 @@ mod tests {
         spy.set("K", "v").unwrap();
         let _ = spy.get("K").unwrap();
         assert_eq!(spy.ctx_seen.lock().unwrap().as_deref(), Some("unknown"));
+    }
+
+    fn file_backend(dir: &tempfile::TempDir) -> FileBackend {
+        FileBackend::new(dir.path().join("secrets.json"))
+    }
+
+    #[test]
+    fn file_roundtrip_overwrite_and_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = file_backend(&dir);
+        backend.set("A", "one").unwrap();
+        backend.set("B", "two").unwrap();
+        backend.set("A", "three").unwrap();
+        assert_eq!(backend.get("A").unwrap().as_deref(), Some("three"));
+        assert_eq!(backend.get("B").unwrap().as_deref(), Some("two"));
+        backend.delete("A").unwrap();
+        assert!(backend.get("A").unwrap().is_none());
+        backend.delete("NEVER").unwrap();
+        // A second backend on the same file sees the same values.
+        assert_eq!(file_backend(&dir).get("B").unwrap().as_deref(), Some("two"));
+    }
+
+    #[test]
+    fn file_missing_is_no_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = file_backend(&dir);
+        assert!(backend.get("A").unwrap().is_none());
+        backend.delete("A").unwrap();
+        assert!(
+            !backend.path().exists(),
+            "a delete of nothing writes no file"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_created_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let backend = file_backend(&dir);
+        backend.set("A", "one").unwrap();
+        let mode = std::fs::metadata(backend.path())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let lock = std::fs::metadata(dir.path().join("secrets.json.lock")).unwrap();
+        assert_eq!(lock.permissions().mode() & 0o777, 0o600);
+        assert!(!dir.path().join("secrets.json.tmp").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_readable_by_others_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let backend = file_backend(&dir);
+        backend.set("A", "one").unwrap();
+        std::fs::set_permissions(backend.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
+        for result in [backend.get("A").map(|_| ()), backend.set("B", "two")] {
+            match result {
+                Err(SecretError::Backend(msg)) => {
+                    assert!(msg.contains("secrets.json is readable by other users: run chmod 600"));
+                }
+                other => panic!("expected Backend, got {other:?}"),
+            }
+        }
+        // The refused set did not write.
+        std::fs::set_permissions(backend.path(), std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(backend.get("B").unwrap().is_none());
+    }
+
+    #[test]
+    fn file_broken_json_is_backend_not_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = file_backend(&dir);
+        backend.set("A", "one").unwrap();
+        std::fs::write(backend.path(), "{ not json").unwrap();
+        let err = backend.get("A").unwrap_err();
+        assert!(matches!(err, SecretError::Backend(_)), "{err:?}");
+        assert!(!err.is_backend_unavailable());
+        assert!(matches!(
+            backend.set("B", "x"),
+            Err(SecretError::Backend(_))
+        ));
+        // A non-string value is broken too.
+        std::fs::write(backend.path(), r#"{"A": 1}"#).unwrap();
+        assert!(matches!(backend.get("A"), Err(SecretError::Backend(_))));
+    }
+
+    #[test]
+    fn file_concurrent_writers_lose_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.json");
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    // Each writer opens its own backend, as the app, CLI and
+                    // runner do.
+                    let backend = FileBackend::new(path);
+                    for i in 0..10 {
+                        backend
+                            .set(&format!("K{t}_{i}"), &format!("v{t}_{i}"))
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let backend = FileBackend::new(path);
+        for t in 0..8 {
+            for i in 0..10 {
+                assert_eq!(
+                    backend.get(&format!("K{t}_{i}")).unwrap(),
+                    Some(format!("v{t}_{i}"))
+                );
+            }
+        }
+    }
+
+    fn temp_dirs(dir: &tempfile::TempDir) -> Dirs {
+        let d = dir.path().to_path_buf();
+        Dirs {
+            prompts: d.join("prompts"),
+            logs: d.join("logs"),
+            runs: d.join("runs"),
+            backups: d.join("backups"),
+            kronbots: d.join("kronbots"),
+            data: d,
+        }
+    }
+
+    #[tokio::test]
+    async fn store_setting_is_honoured() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = temp_dirs(&dir);
+        let repo = Repo::open_in_memory().await.unwrap();
+        assert_eq!(store_kind(&repo).await.unwrap(), StoreKind::Keyring);
+        repo.settings_set(STORE_SETTING, "vault").await.unwrap();
+        assert!(matches!(
+            store_kind(&repo).await,
+            Err(CoreError::Validation { .. })
+        ));
+        repo.settings_set(STORE_SETTING, "file").await.unwrap();
+        #[cfg(unix)]
+        {
+            let backend = open_backend(&repo, &dirs).await.unwrap();
+            backend.set("A", "one").unwrap();
+            // It wrote the data dir's secrets file, not the keyring.
+            let file = FileBackend::new(dirs.secrets_path());
+            assert_eq!(file.get("A").unwrap().as_deref(), Some("one"));
+        }
+        #[cfg(not(unix))]
+        {
+            let err = open_backend(&repo, &dirs).await.err().unwrap();
+            assert!(err
+                .to_string()
+                .contains("the secrets file is only for Linux and macOS servers"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn store_and_remove_keep_known_names_in_sync() {
+        let repo = Repo::open_in_memory().await.unwrap();
+        let backend = InMemoryBackend::new();
+        let ctx = AuditContext::Cli { agent: "t".into() };
+        assert!(matches!(
+            store_secret(&backend, &repo, "  ", "v", &ctx).await,
+            Err(CoreError::Validation { .. })
+        ));
+        store_secret(&backend, &repo, "TOKEN", "v", &ctx)
+            .await
+            .unwrap();
+        assert_eq!(repo.list_known_secret_names().await.unwrap(), vec!["TOKEN"]);
+        let states = secret_states(&backend, &["TOKEN".into(), "OTHER".into()], &ctx);
+        assert_eq!(states[0].1, SecretState::Set);
+        assert_eq!(states[1].1, SecretState::Missing);
+        remove_secret(&backend, &repo, "TOKEN", &ctx).await.unwrap();
+        assert!(repo.list_known_secret_names().await.unwrap().is_empty());
+        assert!(backend.get("TOKEN").unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn switch_store_moves_copies_and_audits() {
+        use crate::audit::{AuditSink, InMemoryAuditSink};
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = temp_dirs(&dir);
+        let repo = Repo::open_in_memory().await.unwrap();
+        // Start on the file store with one value and one name without a value.
+        repo.settings_set(STORE_SETTING, "file").await.unwrap();
+        FileBackend::new(dirs.secrets_path())
+            .set("A", "one")
+            .unwrap();
+        repo.record_known_secret_name("A").await.unwrap();
+        repo.record_known_secret_name("B").await.unwrap();
+        let sink = std::sync::Arc::new(InMemoryAuditSink::new());
+        let dyn_sink: std::sync::Arc<dyn AuditSink> = sink.clone();
+        let ctx = AuditContext::Cli { agent: "t".into() };
+        // Same store: nothing happens.
+        let same = switch_store(&repo, &dirs, dyn_sink.clone(), &ctx, StoreKind::File, true)
+            .await
+            .unwrap();
+        assert!(!same.changed);
+        assert!(sink.events().is_empty());
+        // A plain switch (no move: the keyring is never opened).
+        let report = switch_store(&repo, &dirs, dyn_sink, &ctx, StoreKind::Keyring, false)
+            .await
+            .unwrap();
+        assert!(report.changed && report.moved.is_empty());
+        assert_eq!(store_kind(&repo).await.unwrap(), StoreKind::Keyring);
+        let row = sink.events().pop().unwrap();
+        assert_eq!(row.action, "secrets_backend");
+        assert_eq!(row.context.kind_str(), "cli");
+        let detail = row.detail.unwrap();
+        assert_eq!(detail["from"], "file");
+        assert_eq!(detail["to"], "keyring");
+        assert_eq!(detail["cli_agent"], "t");
+        assert!(!detail.to_string().contains("one"), "no values in the row");
+        // Nothing was deleted from the old store.
+        assert_eq!(
+            FileBackend::new(dirs.secrets_path())
+                .get("A")
+                .unwrap()
+                .as_deref(),
+            Some("one")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn switch_store_move_copies_lists_misses_and_keeps_old() {
+        use crate::audit::{AuditSink, InMemoryAuditSink};
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repo::open_in_memory().await.unwrap();
+        let keyring = Arc::new(InMemoryBackend::new());
+        keyring.set("A", "one").unwrap();
+        repo.record_known_secret_name("A").await.unwrap();
+        repo.record_known_secret_name("B").await.unwrap();
+        let file_path = dir.path().join("secrets.json");
+        let open = |kind: StoreKind| -> CoreResult<Box<dyn SecretBackend>> {
+            Ok(match kind {
+                StoreKind::Keyring => Box::new(keyring.clone()),
+                StoreKind::File => Box::new(FileBackend::new(&file_path)),
+            })
+        };
+        let sink = Arc::new(InMemoryAuditSink::new());
+        let dyn_sink: Arc<dyn AuditSink> = sink.clone();
+        let ctx = AuditContext::Cli { agent: "t".into() };
+        let report = switch_store_with(&repo, dyn_sink, &ctx, StoreKind::File, true, open)
+            .await
+            .unwrap();
+        assert_eq!(report.moved, vec!["A"]);
+        assert_eq!(report.not_moved.len(), 1);
+        assert_eq!(report.not_moved[0].0, "B");
+        assert_eq!(store_kind(&repo).await.unwrap(), StoreKind::File);
+        assert_eq!(
+            FileBackend::new(&file_path).get("A").unwrap().as_deref(),
+            Some("one")
+        );
+        assert_eq!(
+            keyring.get("A").unwrap().as_deref(),
+            Some("one"),
+            "old kept"
+        );
+        let events = sink.events();
+        assert_eq!(events.last().unwrap().action, "secrets_backend");
+        assert!(events.iter().all(|e| e.context.kind_str() == "cli"));
+    }
+
+    #[test]
+    fn keyring_stand_in_is_debug_only() {
+        let set = keyring_stand_in(Some("/tmp/x.json".into()));
+        // Release builds ignore the hook: the real keyring is always used.
+        assert_eq!(set.is_some(), cfg!(debug_assertions));
+        assert!(keyring_stand_in(None).is_none());
+        assert!(keyring_stand_in(Some("".into())).is_none());
     }
 
     /// Round-trip through the real OS keyring. Skipped in CI / when no keyring

@@ -968,6 +968,65 @@ fn inherit_job_child_has_run_marker() {
     );
 }
 
+/// `secrets_backend = file`: a listed secret comes from `<data>/secrets.json`
+/// (never the keyring), reaches the child, and is audited as a job-run read.
+#[test]
+#[cfg(unix)]
+fn file_store_secret_reaches_the_child() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    bootstrap(tmp.path(), "file-job", "* * * * *", "task", 60, None, None);
+    let path = make_test_path(tmp.path());
+    migrate_via_first_run(tmp.path(), "file-job", &path);
+
+    let secrets = tmp.path().join("secrets.json");
+    std::fs::write(&secrets, r#"{"FILE_SECRET": "from-the-file"}"#).unwrap();
+    std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let env_sink = tmp.path().join("child-env");
+    let conn = rusqlite::Connection::open(tmp.path().join("kronloop.db")).unwrap();
+    conn.execute(
+        "INSERT INTO settings(key, value) VALUES('secrets_backend', 'file')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE jobs SET secret_keys=?1, env=?2 WHERE name='file-job'",
+        [
+            serde_json::json!(["FILE_SECRET"]).to_string(),
+            serde_json::json!({ "FAKE_CLAUDE_ENV_SINK": env_sink.to_string_lossy() }).to_string(),
+        ],
+    )
+    .unwrap();
+
+    let out = Command::new(bin())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
+        .env("PATH", &path)
+        .env_remove("KRONLOOP_FAKE_SECRET_BACKEND")
+        .arg("file-job")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let dumped = std::fs::read_to_string(&env_sink).expect("child env not dumped");
+    assert!(
+        dumped.lines().any(|l| l == "FILE_SECRET=from-the-file"),
+        "secret missing from child env"
+    );
+    let (context, success): (String, i64) = conn
+        .query_row(
+            "SELECT context_kind, success FROM audit_log \
+             WHERE action='get' AND key_name='FILE_SECRET'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((context.as_str(), success), ("job_run", 1));
+}
+
 /// C58 (M0 half): when a listed secret's backend is unavailable the run is
 /// deferred — no CLI is started, no exit code is invented, nothing falls back.
 #[test]

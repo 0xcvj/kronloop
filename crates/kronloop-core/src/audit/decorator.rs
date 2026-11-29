@@ -22,7 +22,14 @@ impl<B: SecretBackend> AuditingBackend<B> {
         }
     }
 
-    fn emit(&self, event: AuditEvent) {
+    fn emit(&self, mut event: AuditEvent) {
+        // A CLI write names its `--agent`, as the job and Kronbot rows do.
+        if let AuditContext::Cli { agent } = &event.context {
+            let detail = event.detail.get_or_insert_with(|| serde_json::json!({}));
+            if let Some(map) = detail.as_object_mut() {
+                map.insert("cli_agent".into(), serde_json::Value::String(agent.clone()));
+            }
+        }
         if let Err(e) = self.sink.record(event) {
             tracing::warn!(error = %e, "audit log write failed");
         }

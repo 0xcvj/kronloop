@@ -2611,6 +2611,7 @@ dependencies = [
  "kronloop-core",
  "kronloop-run",
  "kronloop-scheduler",
+ "libc",
  "predicates",
  "rusqlite",
  "serde_json",

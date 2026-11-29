@@ -50,5 +50,5 @@ pub async fn health_check(
             _ => ProbeResult::Failed("Scheduler list failed".into()),
         }
     };
-    Ok(kronloop_core::health::run_probes(&state.repo, scheduler, &version).await)
+    Ok(kronloop_core::health::run_probes(&state.repo, &state.dirs, scheduler, &version).await)
 }

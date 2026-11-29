@@ -488,7 +488,34 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
     // A missing key keeps today's behaviour (the run proceeds without it,
     // loudly). This check runs before `start_run` so a deferral never leaves a
     // half-open run row behind.
-    if let Some(detail) = run_locked_secret_detail(&invocation.secret_keys) {
+    // The store in use (`secrets_backend`), opened once for the deferral check
+    // and the injection below. A store that can't be opened (bad setting, the
+    // file store on a non-Unix OS) is not a lock: the run goes on without its
+    // secrets, loudly, like any other store error.
+    let secret_backend = if invocation.secret_keys.is_empty() {
+        None
+    } else {
+        match kronloop_core::secrets::open_backend(&repo, &dirs).await {
+            Ok(backend) => Some(backend),
+            Err(error) => {
+                let setting = repo
+                    .settings_get(kronloop_core::secrets::STORE_SETTING)
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| "keyring".into());
+                tracing::warn!(
+                    "secret store `{}={setting}` cannot be opened: {error}; job will run \
+                     without its secrets. Fix: kronloopctl secret backend keyring|file",
+                    kronloop_core::secrets::STORE_SETTING
+                );
+                None
+            }
+        }
+    };
+    if let Some(detail) =
+        run_locked_secret_detail(&invocation.secret_keys, secret_backend.as_deref())
+    {
         let deferred = repo
             .record_deferred_run(
                 &dirs,
@@ -594,7 +621,7 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
         env.insert("KRONLOOP_RUN_TRIGGER".to_string(), trigger_var);
     }
 
-    if !invocation.secret_keys.is_empty() {
+    if let Some(store) = secret_backend {
         use kronloop_core::audit::{AuditSink, AuditingBackend, SqliteAuditSink};
         use std::sync::Arc;
 
@@ -604,11 +631,7 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
         // `audit_event_appended` Tauri event only fires for in-process writes.
         // For known_lookup: kronloop-run never writes secrets — only reads — so the
         // `create` vs `update` distinction is irrelevant here. Always-false is safe.
-        let backend = AuditingBackend::new(
-            kronloop_core::secrets::KeyringBackend::new(),
-            raw_sink,
-            Box::new(|_| false),
-        );
+        let backend = AuditingBackend::new(store, raw_sink, Box::new(|_| false));
         let ctx = kronloop_core::audit::AuditContext::JobRun {
             job_id: job.id.clone(),
             run_id: run_row.id.clone(),
@@ -1100,7 +1123,10 @@ fn locked_secret_detail(
 /// Resolve the locked-secrets decision for a run, including the debug-only test
 /// hook that forces the backend to report as unavailable (so the deferral path
 /// can be driven from an integration subprocess without a real keyring).
-fn run_locked_secret_detail(secret_keys: &[String]) -> Option<String> {
+fn run_locked_secret_detail(
+    secret_keys: &[String],
+    backend: Option<&dyn kronloop_core::secrets::SecretBackend>,
+) -> Option<String> {
     if secret_keys.is_empty() {
         return None;
     }
@@ -1110,8 +1136,7 @@ fn run_locked_secret_detail(secret_keys: &[String]) -> Option<String> {
             .first()
             .map(|key| format!("{key}: backend locked"));
     }
-    let backend = kronloop_core::secrets::KeyringBackend::new();
-    locked_secret_detail(&backend, secret_keys)
+    locked_secret_detail(backend?, secret_keys)
 }
 
 fn inject_secrets(

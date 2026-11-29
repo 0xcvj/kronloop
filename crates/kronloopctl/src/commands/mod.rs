@@ -8,6 +8,7 @@ pub mod job_toggle;
 pub mod job_update;
 pub mod reconcile;
 pub mod resolve;
+pub mod secret;
 
 pub mod kronbot_create;
 pub mod kronbot_delete;
@@ -96,5 +97,6 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
         },
         Cmd::Reconcile => reconcile::run(&rt, json).await,
         Cmd::Ask { cmd } => ask::run(&rt, cmd, json).await,
+        Cmd::Secret { cmd } => secret::run(&rt, cmd, json).await,
     }
 }
