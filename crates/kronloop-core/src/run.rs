@@ -196,7 +196,10 @@ mod tests {
         }))
         .unwrap();
         let job = repo.create_job(&dirs, new).await.unwrap();
-        let run = repo.start_run(&dirs, &job.id, Trigger::Manual).await.unwrap();
+        let run = repo
+            .start_run(&dirs, &job.id, Trigger::Manual)
+            .await
+            .unwrap();
         (dirs, repo, job.id, run.id)
     }
 
@@ -226,7 +229,10 @@ mod tests {
         assert_eq!(detail["extra"]["run_id"], run_id.as_str());
         assert_eq!(detail["extra"]["unit"], LOCK_FREE_UNIT);
         let log = std::fs::read_to_string(&closed[0].log_path).unwrap();
-        assert!(log.contains("closed by a test (no runner held the job lock)."), "{log}");
+        assert!(
+            log.contains("closed by a test (no runner held the job lock)."),
+            "{log}"
+        );
         // The lock was given back.
         assert!(crate::lock::JobLock::try_acquire(&dirs.lock_path(&job_id))
             .unwrap()

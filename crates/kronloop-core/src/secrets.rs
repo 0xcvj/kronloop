@@ -777,7 +777,9 @@ mod tests {
 
         let mut sent: BTreeMap<String, String> =
             [("NEW_KEY".to_string(), ENV_MASK.to_string())].into();
-        let err = unmask_env(&mut sent, Some(&stored)).unwrap_err().to_string();
+        let err = unmask_env(&mut sent, Some(&stored))
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("Settings → Secrets"), "{err}");
         assert!(unmask_env(&mut sent, None).is_err());
     }
