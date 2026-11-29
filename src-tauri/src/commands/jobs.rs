@@ -1,5 +1,6 @@
 use crate::state::AppState;
-use kronloop_core::audit::{AuditContext, AuditEvent, AuditSink};
+use kronloop_core::audit::job_events;
+use kronloop_core::audit::AuditContext;
 use kronloop_core::db::Repo;
 use kronloop_core::job::{Job, JobPatch, NewJob};
 use kronloop_core::secrets;
@@ -17,38 +18,6 @@ pub enum ApiError {
     Conflict { message: String },
     #[error("{message}")]
     Internal { message: String },
-}
-
-/// Emits an `allow_list_change` audit event when `old` and `new` differ.
-/// Extracted as a free function so the unit tests in `mod tests` can exercise
-/// the same code path without spinning up a full `AppState`.
-fn emit_allow_list_change_if_changed(
-    sink: &dyn AuditSink,
-    session_id: Uuid,
-    job_id: &str,
-    old: &[String],
-    new: &[String],
-) {
-    if old == new {
-        return;
-    }
-    let event = AuditEvent {
-        ts: chrono::Utc::now(),
-        action: "allow_list_change".into(),
-        key_name: None,
-        principal: "local".into(),
-        context: AuditContext::UiEdit { session_id },
-        detail: Some(serde_json::json!({
-            "job_id": job_id,
-            "old": old,
-            "new": new,
-        })),
-        success: true,
-        error: None,
-    };
-    if let Err(e) = sink.record(event) {
-        tracing::warn!(error = %e, "allow_list_change audit emit failed");
-    }
 }
 
 impl From<kronloop_core::CoreError> for ApiError {
@@ -149,12 +118,14 @@ pub async fn update_job(
                 message: e.to_string(),
             })?;
     }
-    emit_allow_list_change_if_changed(
+    job_events::emit_allow_list_change_if_changed(
         &*state.audit_sink,
-        state.session_id,
         &updated.id,
         &old_keys,
         &updated.secret_keys,
+        &AuditContext::UiEdit {
+            session_id: state.session_id,
+        },
     );
     shown(&state.repo, updated).await
 }
@@ -199,12 +170,12 @@ mod tests {
     fn allow_list_change_emits_event_when_keys_differ() {
         let sink = Arc::new(InMemoryAuditSink::new());
         let sid = Uuid::new_v4();
-        emit_allow_list_change_if_changed(
+        job_events::emit_allow_list_change_if_changed(
             &*sink,
-            sid,
             "job-1",
             &["A".to_string()],
             &["A".to_string(), "B".to_string()],
+            &AuditContext::UiEdit { session_id: sid },
         );
         let events = sink.events();
         assert_eq!(events.len(), 1);
@@ -220,12 +191,12 @@ mod tests {
     fn allow_list_change_emits_nothing_when_keys_unchanged() {
         let sink = Arc::new(InMemoryAuditSink::new());
         let sid = Uuid::new_v4();
-        emit_allow_list_change_if_changed(
+        job_events::emit_allow_list_change_if_changed(
             &*sink,
-            sid,
             "job-1",
             &["A".to_string()],
             &["A".to_string()],
+            &AuditContext::UiEdit { session_id: sid },
         );
         assert_eq!(sink.events().len(), 0);
     }

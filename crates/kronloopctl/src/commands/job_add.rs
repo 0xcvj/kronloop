@@ -85,6 +85,13 @@ pub async fn run(rt: &Runtime, args: JobAdd, json: bool) -> anyhow::Result<()> {
     super::memory_common::warn_collisions(rt, &job.id).await;
 
     job_events::emit_job_create(&*rt.audit_sink, &job.id, &job.name, &rt.ctx);
+    job_events::emit_allow_list_change_if_changed(
+        &*rt.audit_sink,
+        &job.id,
+        &[],
+        &job.secret_keys,
+        &rt.ctx,
+    );
 
     if json {
         let v = serde_json::json!({

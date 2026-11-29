@@ -106,3 +106,68 @@ fn update_with_a_blank_name_is_refused() {
         .code(64);
     assert_eq!(secret_keys(&td, "s-blank"), serde_json::json!(["KEEP_ME"]));
 }
+
+/// Every `allow_list_change` row: (context_kind, detail).
+fn allow_list_rows(td: &TempDir) -> Vec<(String, serde_json::Value)> {
+    let db = rusqlite::Connection::open(td.path().join("data").join("kronloop.db")).unwrap();
+    let mut stmt = db
+        .prepare(
+            "SELECT context_kind, detail FROM audit_log WHERE action = 'allow_list_change' ORDER BY id",
+        )
+        .unwrap();
+    stmt.query_map([], |r| {
+        let detail: String = r.get(1)?;
+        Ok((r.get(0)?, serde_json::from_str(&detail).unwrap()))
+    })
+    .unwrap()
+    .map(Result::unwrap)
+    .collect()
+}
+
+#[test]
+fn secret_list_changes_write_allow_list_change_rows_like_the_app() {
+    let td = tempfile::tempdir().unwrap();
+    let out = add(
+        &td,
+        "s-audit",
+        &["--agent", "claude-code", "--secrets", "A_KEY"],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let id = {
+        let out = ctl(&td)
+            .args(["--json", "job", "get", "s-audit"])
+            .assert()
+            .success();
+        let v: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        v["id"].as_str().unwrap().to_string()
+    };
+
+    ctl(&td)
+        .args(["--agent", "claude-code"])
+        .args(["job", "update", "s-audit", "--secrets", "A_KEY,B_KEY"])
+        .assert()
+        .success();
+    // Same list again: a `job_update` row, but no `allow_list_change` row.
+    ctl(&td)
+        .args(["job", "update", "s-audit", "--secrets", "A_KEY,B_KEY"])
+        .assert()
+        .success();
+
+    let rows = allow_list_rows(&td);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    for (kind, _) in &rows {
+        assert_eq!(kind, "cli");
+    }
+    assert_eq!(
+        rows[0].1,
+        serde_json::json!({
+            "job_id": id, "old": [], "new": ["A_KEY"], "cli_agent": "claude-code"
+        })
+    );
+    assert_eq!(
+        rows[1].1,
+        serde_json::json!({
+            "job_id": id, "old": ["A_KEY"], "new": ["A_KEY", "B_KEY"], "cli_agent": "claude-code"
+        })
+    );
+}

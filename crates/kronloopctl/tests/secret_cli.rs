@@ -366,6 +366,32 @@ fn adopt_moves_secret_values_out_of_the_job_env() {
         detail["extra"]["fields"],
         serde_json::json!(["env", "secret_keys"])
     );
+    // And the app's `allow_list_change` row for the added name (after the
+    // one `job add --secrets` wrote).
+    let rows: i64 = db(&td)
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE action = 'allow_list_change'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 2);
+    let (ctx, detail): (String, String) = db(&td)
+        .query_row(
+            "SELECT context_kind, detail FROM audit_log WHERE action = 'allow_list_change' \
+             ORDER BY id DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(ctx, "cli");
+    let detail: serde_json::Value = serde_json::from_str(&detail).unwrap();
+    assert_eq!(detail["old"], serde_json::json!(["NTFY_TOPIC"]));
+    assert_eq!(
+        detail["new"],
+        serde_json::json!(["NTFY_TOPIC", "GITHUB_TOKEN"])
+    );
+    assert_eq!(detail["cli_agent"], "secret-test");
 
     // Again: nothing left to move.
     ctl(&td)

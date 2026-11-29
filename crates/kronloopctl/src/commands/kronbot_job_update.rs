@@ -78,6 +78,13 @@ pub async fn run(rt: &Runtime, args: JobUpdate, json: bool) -> anyhow::Result<()
 
     let fields: Vec<&str> = changed.iter().copied().collect();
     job_events::emit_job_update(&*rt.audit_sink, &updated.id, &fields, &rt.ctx);
+    job_events::emit_allow_list_change_if_changed(
+        &*rt.audit_sink,
+        &updated.id,
+        &j.secret_keys,
+        &updated.secret_keys,
+        &rt.ctx,
+    );
 
     if json {
         let shown = super::secret_env::for_output(rt, &updated).await?;
