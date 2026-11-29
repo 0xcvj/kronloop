@@ -9,7 +9,7 @@ vi.mock("@/lib/queries", () => ({ useHealth: () => ({ data: mocks.health }), use
 vi.mock("./NextFire", () => ({ NextFire: () => <span>in 1h</span> }));
 afterEach(() => { cleanup(); mocks.pending = []; });
 function report(): HealthReport {
-  return { runtimes: [], claude: { level: "ok", label: "Claude Code", detail: null }, keyring: { level: "ok", label: "Keyring", detail: null }, scheduler: { level: "ok", label: "Scheduler", detail: null }, runner: { level: "ok", label: "Runner", detail: null }, memory: { level: "ok", label: "Memory", detail: null }, next_fire_ms: Date.now() + 3600000, version: "0.5.1", kronbot_ready: true };
+  return { runtimes: [], claude: { level: "ok", label: "Claude Code", detail: null }, keyring: { level: "ok", label: "Secrets", detail: "system keyring" }, scheduler: { level: "ok", label: "Scheduler", detail: null }, runner: { level: "ok", label: "Runner", detail: null }, memory: { level: "ok", label: "Memory", detail: null }, next_fire_ms: Date.now() + 3600000, version: "0.5.1", kronbot_ready: true };
 }
 describe("StatusBar", () => {
   it("renders version and next fire", () => {
@@ -25,7 +25,7 @@ describe("StatusBar", () => {
   });
   it("hides nothing when all ok", () => {
     mocks.health = report(); render(<StatusBar />);
-    for (const label of ["Claude Code", "Keyring", "Scheduler", "Runner"]) expect(screen.getByText(label)).toBeInTheDocument();
+    for (const label of ["Claude Code", "Secrets", "system keyring", "Scheduler", "Runner"]) expect(screen.getByText(label)).toBeInTheDocument();
   });
 });
 
