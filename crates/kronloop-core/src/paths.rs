@@ -128,6 +128,11 @@ impl Dirs {
         self.data.join("kronloop.db")
     }
 
+    /// The secrets file (`secrets_backend = file`): `<data>/secrets.json`.
+    pub fn secrets_path(&self) -> PathBuf {
+        self.data.join("secrets.json")
+    }
+
     pub fn prompt_path(&self, job_id: &str) -> PathBuf {
         self.prompts.join(format!("{job_id}.md"))
     }
