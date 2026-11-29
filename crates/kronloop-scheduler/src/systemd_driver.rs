@@ -1,6 +1,6 @@
 use crate::driver::{
     CommandRunner, FailedUnitObservation, InactiveUnitObservation, InstalledEntry, ReconcileError,
-    ReconcileReport, RepairedUnit, SchedulerDriver, UntranslatableJob,
+    ReconcileReport, RepairedUnit, SchedulerDriver, UnitDrift, UntranslatableJob,
 };
 use crate::schedule_translate::{cron_to_oncalendar, slug_for};
 use anyhow::{bail, Context, Result};
@@ -356,6 +356,60 @@ impl<R: CommandRunner> SchedulerDriver for SystemdDriver<R> {
         }
 
         Ok(report)
+    }
+
+    /// The comparison `reconcile` makes, without writing: the same render
+    /// functions, the same files. A job whose cron can't be translated has no
+    /// unit to compare (reconcile reports it as untranslatable).
+    fn unit_drift(&self, jobs: &[Job], runner_path: &Path) -> Result<Option<Vec<UnitDrift>>> {
+        let mut out = Vec::new();
+        let active: Vec<&Job> = jobs
+            .iter()
+            .filter(|j| j.enabled && j.deleted_at.is_none())
+            .collect();
+        if active.is_empty() {
+            return Ok(Some(out));
+        }
+        let template_path = self.failure_template_path();
+        if read_to_string_or_empty(&template_path) != render_failure_handler_service(runner_path) {
+            out.push(UnitDrift {
+                job_uuid: None,
+                name: None,
+                unit: FAILURE_TEMPLATE_UNIT.to_string(),
+                missing: !template_path.is_file(),
+            });
+        }
+        for job in active {
+            let Ok(oncalendar) = cron_to_oncalendar(&job.cron) else {
+                continue;
+            };
+            let basename = self.unit_basename(job);
+            let svc_path = self.service_path(job);
+            let tmr_path = self.timer_path(job);
+            let drifted = read_to_string_or_empty(&svc_path) != render_service(job, runner_path)
+                || read_to_string_or_empty(&tmr_path) != render_timer(job, &oncalendar, &basename);
+            if drifted {
+                out.push(UnitDrift {
+                    job_uuid: Some(job.id.clone()),
+                    name: Some(job.name.clone()),
+                    unit: basename,
+                    missing: !svc_path.is_file() || !tmr_path.is_file(),
+                });
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// Removes the shared `kronloop-failure@.service` template, then reloads.
+    /// Called by `kronloopctl uninstall` once every job unit is gone; a job
+    /// unit that is still installed would lose its failure recorder.
+    fn remove_shared_units(&self) -> Result<()> {
+        let path = self.failure_template_path();
+        if !path.exists() {
+            return Ok(());
+        }
+        remove_if_exists(&path)?;
+        self.daemon_reload()
     }
 }
 
@@ -1348,5 +1402,72 @@ mod tests {
         assert_eq!(st.exec_main_status, Some(203));
         assert_eq!(st.started_at_ms, None);
         assert_eq!(st.exited_at_ms, None);
+    }
+
+    // ---- unit drift (doctor) / shared units (uninstall) ----
+
+    #[test]
+    fn unit_drift_is_empty_after_install_and_writes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let calls = Arc::new(Mutex::new(vec![]));
+        let driver = driver_with(&tmp, calls.clone(), vec![]);
+        let job = sample("abc-123", "metrics-daily", "30 6 * * *");
+        let runner = Path::new("/usr/bin/kronloop-run");
+        driver.install(&job, runner).unwrap();
+        let before = calls.lock().unwrap().len();
+        assert_eq!(driver.unit_drift(&[job], runner).unwrap(), Some(vec![]));
+        assert_eq!(calls.lock().unwrap().len(), before, "no systemctl call");
+    }
+
+    #[test]
+    fn unit_drift_reports_changed_and_missing_units_without_repairing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let driver = driver_with(&tmp, Arc::new(Mutex::new(vec![])), vec![]);
+        let old = sample("abc-123", "metrics-daily", "30 6 * * *");
+        let gone = sample("def-456", "inbox", "0 * * * *");
+        // An older version wrote these with another runner path.
+        driver
+            .install(&old, Path::new("/usr/bin/relay-run"))
+            .unwrap();
+        let svc = tmp.path().join("kronloop-metrics-daily-abc-123.service");
+        let stale = std::fs::read_to_string(&svc).unwrap();
+        let mut disabled = sample("ghi-789", "off", "0 * * * *");
+        disabled.enabled = false;
+
+        let runner = Path::new("/usr/bin/kronloop-run");
+        let drift = driver
+            .unit_drift(&[old, gone, disabled], runner)
+            .unwrap()
+            .unwrap();
+        let units: Vec<(&str, bool)> = drift.iter().map(|d| (d.unit.as_str(), d.missing)).collect();
+        assert_eq!(
+            units,
+            [
+                (FAILURE_TEMPLATE_UNIT, false),
+                ("kronloop-metrics-daily-abc-123", false),
+                ("kronloop-inbox-def-456", true),
+            ]
+        );
+        assert_eq!(drift[1].name.as_deref(), Some("metrics-daily"));
+        assert_eq!(drift[0].job_uuid, None);
+        assert_eq!(std::fs::read_to_string(&svc).unwrap(), stale, "read-only");
+    }
+
+    #[test]
+    fn remove_shared_units_removes_the_template_and_reloads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let calls = Arc::new(Mutex::new(vec![]));
+        let driver = driver_with(&tmp, calls.clone(), vec![]);
+        let job = sample("abc-123", "metrics-daily", "30 6 * * *");
+        driver.install(&job, Path::new("/bin/true")).unwrap();
+        driver.uninstall("abc-123").unwrap();
+        assert!(tmp.path().join(FAILURE_TEMPLATE_UNIT).is_file());
+        let reloads = count_calls(&calls, "daemon-reload");
+        driver.remove_shared_units().unwrap();
+        assert!(!tmp.path().join(FAILURE_TEMPLATE_UNIT).exists());
+        assert_eq!(count_calls(&calls, "daemon-reload"), reloads + 1);
+        // Nothing left: no reload at all.
+        driver.remove_shared_units().unwrap();
+        assert_eq!(count_calls(&calls, "daemon-reload"), reloads + 1);
     }
 }

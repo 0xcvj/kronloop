@@ -54,6 +54,20 @@ pub struct InactiveUnitObservation {
     pub active_state: String,
 }
 
+/// An enabled job whose scheduler files on disk differ from what this
+/// version would write (an older template or runner path after an upgrade,
+/// or a missing file). `reconcile` rewrites them. With `job_uuid` `None` it
+/// is a file shared by all jobs (systemd's failure-handler template).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnitDrift {
+    pub job_uuid: Option<String>,
+    pub name: Option<String>,
+    /// Unit name without the folder (`kronloop-<slug>-<uuid>`, or the template file name).
+    pub unit: String,
+    /// True when a file is missing; false when it is there with other content.
+    pub missing: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReconcileError {
     pub job_uuid: String,
@@ -102,6 +116,18 @@ pub trait SchedulerDriver: Send + Sync {
     /// Task Scheduler) keep compiling; the systemd driver overrides this.
     fn reconcile(&self, _jobs: &[Job], _runner_path: &Path) -> Result<ReconcileReport> {
         Ok(ReconcileReport::default())
+    }
+    /// Read-only: which enabled, non-deleted jobs' units on disk differ from
+    /// what `reconcile` would write now. Writes nothing. `None` when the
+    /// driver has no drift check (same drivers as `reconcile`'s no-op).
+    fn unit_drift(&self, _jobs: &[Job], _runner_path: &Path) -> Result<Option<Vec<UnitDrift>>> {
+        Ok(None)
+    }
+    /// Removes what the driver shares between jobs (systemd's failure-handler
+    /// template), for `kronloopctl uninstall` after every job's unit is gone.
+    /// Default: nothing shared.
+    fn remove_shared_units(&self) -> Result<()> {
+        Ok(())
     }
 }
 
