@@ -96,7 +96,9 @@ kronloopctl job get       <id|name> [--json]
 kronloopctl job add       --name <NAME> --cron <CRON> --prompt-file <PATH|->
                           [--enabled true|false] [--once] [--model <MODEL>]
                           [--cwd <DIR>] [--allowed-tool <TOOL>]... [--timeout-sec <N>]
+                          [--secrets <NAME,NAME>]
 kronloopctl job update    <id|name> [--name] [--cron] [--prompt-file] [--model] [--cwd] [--timeout-sec]
+                          [--secrets <NAME,NAME|none>]
 kronloopctl job enable    <id|name>
 kronloopctl job disable   <id|name>
 kronloopctl job run-now   <id|name>
@@ -220,13 +222,13 @@ Exit codes (also in `kronloopctl --help`):
 |------|---------|
 | 0 | success |
 | 1 | `doctor`/`setup`: a check failed; `import`: something was skipped; `export`: something was left out; `memory health`: a bot at level Warn |
-| 2 | runtime error (database, file, scheduler, job not found, `job run-now` when the runner fails); also arguments the parser rejects |
+| 2 | runtime error (database, file, scheduler, job not found, `job run-now` when the runner fails) |
 | 3 | `memory health`: a bot at level Error |
-| 64 | usage error: a bad value, a missing `--yes`, a change refused inside a run, `--json` on a command without JSON output |
+| 64 | usage error: an unknown flag or missing argument, a bad value, a missing `--yes`, a change refused inside a run, `--json` on a command without JSON output |
 
 The runner (`kronloop-run`) exits 5 when a run of the same job is still going.
 
-> **Secrets:** `job add` does not yet expose the per-job secret allow-list — a CLI-created job starts with no keyring secrets attached. To grant a job keyring-backed secrets, open it in the GUI Editor and tick them under the allow-list. (Secrets your prompt's downstream command reads from the ambient shell environment are unaffected.)
+> **Secrets:** `job add` and `job update` take `--secrets NAME,NAME` (names only, `none` clears the list); the job gets those secrets from the store as environment variables. Set the values with `kronloopctl secret set NAME`, or tick them in the GUI Editor.
 
 ## Development
 

@@ -7,8 +7,9 @@
 //!   failure, job not found at runtime.
 //! - `EX_HEALTH_ERROR` (3): `memory health` only — a bot at level Error.
 //!
-//! Clap's own argparse errors already exit 64 by default; this module only
-//! handles errors that bubble up through `anyhow::Result`.
+//! The parser's own errors (unknown flag, missing argument) exit 64 too:
+//! `main` maps them; `--help` and `--version` exit 0. This module handles
+//! errors that bubble up through `anyhow::Result`.
 
 use kronloop_core::CoreError;
 

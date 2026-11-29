@@ -172,3 +172,33 @@ fn toggle_and_delete_print_json() {
     assert_eq!(v["name"], "ec-1");
     assert_eq!(v["deleted"], true);
 }
+
+/// The parser's own errors are usage errors (64); `--help` and `--version`
+/// still exit 0.
+#[test]
+fn parser_errors_exit_64_help_and_version_exit_0() {
+    let td = data_dir();
+    for args in [
+        vec!["--bogus-flag"],
+        vec!["job", "get"],
+        vec!["job", "frobnicate"],
+        vec!["secret", "backend", "nope"],
+    ] {
+        let out = ctl(&td, &args);
+        assert_eq!(
+            out.status.code(),
+            Some(64),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!out.stderr.is_empty(), "{args:?}: the parser says why");
+    }
+    for args in [vec!["--help"], vec!["--version"], vec!["job", "--help"]] {
+        let out = ctl(&td, &args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert!(!out.stdout.is_empty(), "{args:?}");
+    }
+    let help = String::from_utf8(ctl(&td, &["--help"]).stdout).unwrap();
+    assert!(help.contains("Exit codes:"), "{help}");
+    assert!(help.contains("64  usage error (an unknown flag"), "{help}");
+}

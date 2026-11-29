@@ -13,9 +13,9 @@ you change here shows up in the app and fires on schedule without opening it.",
 Exit codes:\n  \
 0   success\n  \
 1   doctor/setup: a check failed; import: something was skipped; export: something was left out; memory health: a bot at level Warn\n  \
-2   runtime error (database, file, scheduler, job not found, `job run-now` when the runner fails); also arguments the parser rejects (unknown flag, missing argument)\n  \
+2   runtime error (database, file, scheduler, job not found, `job run-now` when the runner fails)\n  \
 3   memory health: a bot at level Error\n  \
-64  usage error (a bad value such as a cron line, a missing --yes, a change refused inside a run, no --json output)\n\
+64  usage error (an unknown flag or missing argument, a bad value such as a cron line, a missing --yes, a change refused inside a run, no --json output)\n\
 The runner (kronloop-run) exits 5 when a run of the same job is still going."
 )]
 pub struct Cli {
