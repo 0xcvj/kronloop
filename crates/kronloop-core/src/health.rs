@@ -1,9 +1,10 @@
 use crate::{
     db::Repo,
     ollama::OllamaError,
+    paths::Dirs,
     runner_path::{locate_runner_default, RunnerLocation},
     runtime::{RuntimeKind, RuntimeSpec, Unsupported},
-    secrets::{KeyringBackend, SecretBackend},
+    secrets::{SecretBackend, StoreKind},
 };
 use serde::Serialize;
 use std::{future::Future, path::PathBuf, time::Duration};
@@ -30,6 +31,7 @@ pub struct RuntimeHealth {
 pub struct HealthReport {
     pub runtimes: Vec<RuntimeHealth>,
     pub claude: Segment,
+    /// The secret store in use (the field keeps its old name; label "Secrets").
     pub keyring: Segment,
     pub scheduler: Segment,
     pub runner: Segment,
@@ -61,7 +63,10 @@ pub struct ProbeInputs {
     pub claude_path: Option<PathBuf>,
     pub auth: ProbeResult<bool>,
     pub help_text: ProbeResult<String>,
+    /// A read of the store in use (`secrets_backend`).
     pub keyring: ProbeResult<()>,
+    /// The store in use; `None` when the setting could not be read.
+    pub secrets_store: Option<StoreKind>,
     pub scheduler: ProbeResult<usize>,
     pub enabled_jobs: usize,
     pub runner: RunnerLocation,
@@ -113,9 +118,14 @@ pub fn summarize(i: ProbeInputs) -> HealthReport {
     } else {
         segment(Level::Ok, "Claude Code", None)
     };
-    let keyring = match problem(&i.keyring) {
-        Some(detail) => segment(Level::Warn, "Keyring locked", Some(detail)),
-        None => segment(Level::Ok, "Keyring", None),
+    let keyring = match (problem(&i.keyring), i.secrets_store) {
+        (Some(detail), Some(store)) => segment(
+            Level::Warn,
+            "Secrets",
+            Some(format!("{}: {detail}", store.name())),
+        ),
+        (Some(detail), None) => segment(Level::Warn, "Secrets", Some(detail)),
+        (None, store) => segment(Level::Ok, "Secrets", store.map(|s| s.label().into())),
     };
     let scheduler = match i.scheduler {
         ProbeResult::Ok(n) if n == i.enabled_jobs => segment(Level::Ok, "Scheduler", None),
@@ -411,11 +421,40 @@ fn unsupported_uses(
     out
 }
 
+/// Reads the store in use once: the keyring (locked or not), or the secrets
+/// file (mode `0600` or missing, readable JSON). Returns the probe result and
+/// the store (`None` when the `secrets_backend` setting can't be read).
+pub async fn probe_secrets(repo: &Repo, dirs: &Dirs) -> (ProbeResult<()>, Option<StoreKind>) {
+    let kind = match crate::secrets::store_kind(repo).await {
+        Ok(kind) => kind,
+        Err(e) => return (ProbeResult::Failed(e.to_string()), None),
+    };
+    let dirs = dirs.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let backend = crate::secrets::open_store(kind, &dirs).map_err(|e| e.to_string())?;
+        backend
+            .get("__kronloop_health_probe")
+            .map(|_| ())
+            .map_err(|e| match (kind, e) {
+                (StoreKind::File, crate::secrets::SecretError::Backend(message)) => message,
+                _ => "locked or unreachable".to_string(),
+            })
+    })
+    .await;
+    let probe = match result {
+        Ok(Ok(())) => ProbeResult::Ok(()),
+        Ok(Err(message)) => ProbeResult::Failed(message),
+        Err(_) => ProbeResult::Failed("probe failed".into()),
+    };
+    (probe, Some(kind))
+}
+
 /// The caller supplies an async scheduler-list adapter because the scheduler
 /// crate depends on core. Blocking drivers must be run in spawn_blocking.
 /// The adapter is polled inside the same three-second deadline as other probes.
 pub async fn run_probes(
     repo: &Repo,
+    dirs: &Dirs,
     scheduler: impl Future<Output = ProbeResult<usize>>,
     version: &str,
 ) -> HealthReport {
@@ -444,23 +483,17 @@ pub async fn run_probes(
             None => ProbeResult::Failed("Claude Code not found".into()),
         }
     };
-    let keyring_probe = bounded(async {
-        match tokio::task::spawn_blocking(|| {
-            KeyringBackend::new()
-                .get("__kronloop_health_probe")
-                .map(|_| ())
-        })
-        .await
-        {
-            Ok(Ok(())) => ProbeResult::Ok(()),
-            _ => ProbeResult::Failed("Keyring probe failed".into()),
+    let secrets_probe = async {
+        match tokio::time::timeout(Duration::from_secs(3), probe_secrets(repo, dirs)).await {
+            Ok(result) => result,
+            Err(_) => (ProbeResult::TimedOut, None),
         }
-    });
+    };
     let jobs_probe = tokio::time::timeout(Duration::from_secs(3), repo.list_jobs(false));
-    let (auth, help_text, keyring, mut scheduler, jobs) = tokio::join!(
+    let (auth, help_text, (keyring, secrets_store), mut scheduler, jobs) = tokio::join!(
         auth_probe,
         help_probe,
-        keyring_probe,
+        secrets_probe,
         bounded(scheduler),
         jobs_probe
     );
@@ -608,6 +641,7 @@ pub async fn run_probes(
         auth,
         help_text,
         keyring,
+        secrets_store,
         scheduler,
         enabled_jobs,
         runner,
@@ -645,6 +679,7 @@ mod tests {
             auth: ProbeResult::Ok(true),
             help_text: ProbeResult::Ok("--agents --append-system-prompt".into()),
             keyring: ProbeResult::Ok(()),
+            secrets_store: Some(StoreKind::Keyring),
             scheduler: ProbeResult::Ok(3),
             enabled_jobs: 3,
             runner: RunnerLocation::Found("runner".into()),
@@ -728,6 +763,78 @@ mod tests {
         assert!(r.kronbot_ready);
         assert_eq!(r.next_fire_ms, Some(123));
         assert_eq!(serde_json::to_value(Level::Ok).unwrap(), "ok");
+    }
+    #[test]
+    fn secrets_segment_names_the_store() {
+        let r = summarize(inputs());
+        assert_eq!(r.keyring.level, Level::Ok);
+        assert_eq!(r.keyring.label, "Secrets");
+        assert_eq!(r.keyring.detail.as_deref(), Some("system keyring"));
+        let mut i = inputs();
+        i.secrets_store = Some(StoreKind::File);
+        let r = summarize(i);
+        assert_eq!(r.keyring.level, Level::Ok);
+        assert_eq!(
+            r.keyring.detail.as_deref(),
+            Some("file (only you can read it)")
+        );
+        // Same levels as before: a failed probe warns, naming the store.
+        let mut i = inputs();
+        i.keyring = ProbeResult::Failed("locked or unreachable".into());
+        let r = summarize(i);
+        assert_eq!(r.keyring.level, Level::Warn);
+        assert_eq!(r.keyring.label, "Secrets");
+        assert_eq!(
+            r.keyring.detail.as_deref(),
+            Some("system keyring: locked or unreachable")
+        );
+        let mut i = inputs();
+        i.secrets_store = Some(StoreKind::File);
+        i.keyring = ProbeResult::Failed("secrets.json is readable by other users".into());
+        let r = summarize(i);
+        assert_eq!(r.keyring.level, Level::Warn);
+        assert_eq!(
+            r.keyring.detail.as_deref(),
+            Some("file: secrets.json is readable by other users")
+        );
+    }
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn secrets_probe_checks_the_file_store() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().to_path_buf();
+        let dirs = Dirs {
+            prompts: d.join("prompts"),
+            logs: d.join("logs"),
+            runs: d.join("runs"),
+            backups: d.join("backups"),
+            kronbots: d.join("kronbots"),
+            data: d,
+        };
+        let repo = Repo::open_in_memory().await.unwrap();
+        repo.settings_set(crate::secrets::STORE_SETTING, "file")
+            .await
+            .unwrap();
+        // Missing file: ok.
+        let (probe, store) = probe_secrets(&repo, &dirs).await;
+        assert!(matches!(probe, ProbeResult::Ok(())), "{probe:?}");
+        assert_eq!(store, Some(StoreKind::File));
+        // A 0644 file: warn with the chmod fix.
+        std::fs::write(dirs.secrets_path(), "{}").unwrap();
+        std::fs::set_permissions(dirs.secrets_path(), std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+        let (probe, _) = probe_secrets(&repo, &dirs).await;
+        assert!(
+            matches!(&probe, ProbeResult::Failed(m) if m.contains("run chmod 600")),
+            "{probe:?}"
+        );
+        // Broken JSON (mode fixed): warn, not a hang or a pass.
+        std::fs::set_permissions(dirs.secrets_path(), std::fs::Permissions::from_mode(0o600))
+            .unwrap();
+        std::fs::write(dirs.secrets_path(), "{ nope").unwrap();
+        let (probe, _) = probe_secrets(&repo, &dirs).await;
+        assert!(matches!(&probe, ProbeResult::Failed(m) if m.contains("broken JSON")));
     }
     #[test]
     fn missing_claude_is_error_with_copy() {
