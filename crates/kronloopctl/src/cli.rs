@@ -169,6 +169,44 @@ kronloopctl import jobs.json --dry-run\n  \
 kronloopctl import jobs.json"
     )]
     Import(ImportArgs),
+    /// Recent runs, newest first; `runs prune` deletes old run logs.
+    #[command(
+        long_about = "Recent runs, newest first: id, job, trigger, start, duration, exit code \
+and status.\n\n\
+Run logs older than `runs retention` days (default 90; 0 = forever) are deleted \
+at the end of each run of their job, and by `runs prune`. The newest 20 runs of \
+each job always keep their logs, and run rows always stay.",
+        after_help = "Examples:\n  \
+kronloopctl runs\n  \
+kronloopctl runs --job metrics-daily --limit 5\n  \
+kronloopctl runs prune --dry-run\n  \
+kronloopctl runs retention 30"
+    )]
+    Runs(crate::commands::runs::RunsArgs),
+    /// Print a run's log (already masked). No follow mode.
+    #[command(after_help = "Examples:\n  \
+kronloopctl logs <RUN_ID>\n  \
+kronloopctl logs --job metrics-daily --tail 50")]
+    Logs(crate::commands::runs::LogsArgs),
+    /// Where failure alerts go: a webhook (ntfy, chat), desktop notifications, or none.
+    #[command(
+        long_about = "Where failure alerts go.\n\n\
+A job run that fails (non-zero exit, timeout, deferred for a locked secret \
+store, refused) sends one alert; a run that succeeds never does. `webhook` \
+POSTs plain text (works with ntfy and most chat webhooks); its URL is kept as \
+the secret KRONLOOP_ALERT_URL in the secret store, never in settings, and is \
+never printed. A failed alert is written to the run log and never fails the run. \
+Changes don't work from inside a run.",
+        after_help = "Examples:\n  \
+echo https://ntfy.sh/<your-topic> | kronloopctl alerts set webhook\n  \
+kronloopctl alerts test\n  \
+kronloopctl alerts show\n  \
+kronloopctl alerts set none"
+    )]
+    Alerts {
+        #[command(subcommand)]
+        cmd: crate::commands::alerts::AlertsCmd,
+    },
 }
 
 #[derive(Debug, clap::Args)]
