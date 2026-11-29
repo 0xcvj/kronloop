@@ -225,7 +225,7 @@ pub(crate) async fn switch(
 
 /// The value for `secret set`: a hidden prompt on a terminal, otherwise all
 /// of stdin without its final line break.
-fn read_value(name: &str) -> anyhow::Result<String> {
+pub(crate) fn read_value(name: &str) -> anyhow::Result<String> {
     if std::io::stdin().is_terminal() {
         return prompt_hidden(&format!("Value for {name}: "));
     }

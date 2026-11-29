@@ -207,6 +207,9 @@ pub async fn collect(rt: &Runtime) -> anyhow::Result<Vec<Check>> {
         out.extend(job_checks(view, states, &known));
     }
     out.extend(token_info(&enabled));
+    // Run logs and failure alerts (runner lane).
+    out.push(super::runs::doctor_check(rt).await);
+    out.push(super::alerts::doctor_check(rt, &jobs).await);
     Ok(out)
 }
 

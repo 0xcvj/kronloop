@@ -8,10 +8,12 @@ pub mod job_toggle;
 pub mod job_update;
 pub mod reconcile;
 pub mod resolve;
+pub mod runs;
 pub mod secret;
 pub mod secret_adopt;
 pub mod secret_env;
 
+pub mod alerts;
 pub mod doctor;
 pub mod export;
 pub mod import;
@@ -124,6 +126,12 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
             no_json(json, "import")?;
             import::run(&rt, a).await
         }
+        Cmd::Runs(a) => runs::run(&rt, a, json).await,
+        Cmd::Logs(a) => {
+            no_json(json, "logs")?;
+            runs::logs(&rt, a).await
+        }
+        Cmd::Alerts { cmd } => alerts::run(&rt, cmd, json).await,
     }
 }
 

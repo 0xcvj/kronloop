@@ -19,6 +19,7 @@ pub mod memory;
 pub mod ollama;
 pub mod paths;
 pub mod run;
+pub mod run_logs;
 pub mod runner_path;
 pub mod runtime;
 pub mod schema;

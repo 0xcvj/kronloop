@@ -178,6 +178,24 @@ Notes:
 - `--allowed-tool` is repeatable — pass it once per tool you want the agent to have (e.g. `--allowed-tool Bash --allowed-tool Read`).
 - `--once` fires the job a single time, then auto-disables it via a generated post-run hook — ideal for a scheduled one-shot like a dated reminder or a timed social post.
 
+### Runs, logs and alerts
+
+```
+kronloopctl runs [--job <NAME>] [--limit <N>] [--json]   # newest first: id, job, trigger, start, duration, exit, status
+kronloopctl logs <RUN_ID> | --job <NAME> [--tail <N>]    # print a run's log (secrets already masked); no follow mode
+kronloopctl runs prune [--dry-run]                       # delete run logs past the retention now
+kronloopctl runs retention [DAYS]                        # show or set the retention (0 = keep every log)
+kronloopctl alerts set webhook|desktop|none              # where failure alerts go
+kronloopctl alerts show                                  # the channel in use (never the URL)
+kronloopctl alerts test                                  # send one test alert
+```
+
+- **Log retention.** Run logs older than `runs.log_retention_days` (default 90; 0 = forever) are deleted at the end of each run of the same job, and by `runs prune`. The newest 20 runs of each job always keep their log. Only log files go: the runs stay in `runs` and History, and `logs` says `log removed (older than N days)`.
+- **Failure alerts.** A run that fails sends one alert: a non-zero exit, a timeout, a run deferred because the secret store is locked, or a run refused (box can't start, runtime not supported). A run that succeeds never alerts. The text is `Kronloop on <host>: <job> failed (<reason>, exit N). Log: kronloopctl logs <run-id>`.
+- **Webhook.** `webhook` POSTs that text as plain text, so it works with [ntfy](https://ntfy.sh) and most chat webhooks: `echo https://ntfy.sh/<your-topic> | kronloopctl alerts set webhook` (or type it at the hidden prompt). The URL is kept as the secret `KRONLOOP_ALERT_URL` in the secret store, never in settings, and is never printed. Sending needs `curl` (`sudo apt install curl` on a minimal Debian). A failed POST (10 s limit) is written to the run log and never fails the run. Sleep-health alerts of Kronbots go to the same channel.
+- **After a reboot**, a timer that missed runs fires them all at once, often before the network is up. When the machine has been up for less than 10 minutes (Linux), the runner first waits up to 120 s for the network, then a random 0–60 s, and writes both to the run log. Normal runs don't wait.
+- `kronloopctl doctor` shows the retention and the alert channel; it warns when alerts are off and no enabled job has a post-run hook.
+
 ### Example — schedule a one-time run
 
 ```bash
