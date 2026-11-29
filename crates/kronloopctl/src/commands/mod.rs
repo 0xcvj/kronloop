@@ -10,6 +10,9 @@ pub mod reconcile;
 pub mod resolve;
 pub mod secret;
 
+pub mod doctor;
+pub mod setup;
+
 pub mod kronbot_create;
 pub mod kronbot_delete;
 pub mod kronbot_job_update;
@@ -96,6 +99,8 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
             MemoryCmd::Test { cmd } => memory_test::run(&rt, cmd, json).await,
         },
         Cmd::Reconcile => reconcile::run(&rt, json).await,
+        Cmd::Setup(a) => setup::run(&rt, a, json).await,
+        Cmd::Doctor => doctor::run(&rt, json).await,
         Cmd::Ask { cmd } => ask::run(&rt, cmd, json).await,
         Cmd::Secret { cmd } => secret::run(&rt, cmd, json).await,
     }

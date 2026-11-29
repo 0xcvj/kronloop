@@ -74,6 +74,33 @@ kronloopctl memory health"
     /// Repair drifted scheduler units (re-render with the current runner path)
     /// and backfill run rows for exec-layer failures the runner never recorded.
     Reconcile,
+    /// First run on a desktop or a server: choose where secrets are kept,
+    /// then check everything (`doctor`).
+    #[command(
+        long_about = "First run on a desktop or a server.\n\n\
+Choose where job secrets are kept (the system keyring, or a secrets file for \
+servers nobody logs into), learn how to keep Claude Code logged in for \
+unattended runs, then run `doctor`. Running it again is safe: it shows the \
+current store and asks before changing it. Without a terminal it needs \
+--secrets (and --yes to change the store). It exits like `doctor`: 1 when a \
+check fails.",
+        after_help = "Examples:\n  \
+kronloopctl setup\n  \
+kronloopctl setup --secrets file --move --yes"
+    )]
+    Setup(SetupArgs),
+    /// Check everything a scheduled job needs. Read-only; exit 1 when a check fails.
+    #[command(
+        long_about = "Check everything a scheduled job needs.\n\n\
+One line per check (ok, info, warn, fail); every problem comes with the \
+command that fixes it. Claude Code is checked the way scheduled jobs see it: \
+with the scheduler's PATH and HOME only, not your shell's environment. Doctor \
+never changes anything. Exit 0 when nothing fails, 1 when something does.",
+        after_help = "Examples:\n  \
+kronloopctl doctor\n  \
+kronloopctl doctor --json"
+    )]
+    Doctor,
     /// "Full access, ask first": answer held actions and manage the rules.
     #[command(
         long_about = "Full access, ask first.\n\n\
@@ -143,6 +170,19 @@ pub enum SecretCmd {
         #[arg(long, short)]
         yes: bool,
     },
+}
+
+#[derive(Debug, clap::Args)]
+pub struct SetupArgs {
+    /// Where to keep job secrets; without it, setup asks on a terminal.
+    #[arg(long, value_parser = ["keyring", "file"])]
+    pub secrets: Option<String>,
+    /// Copy every known secret to the new store when the store changes.
+    #[arg(long = "move")]
+    pub move_secrets: bool,
+    /// Don't ask before changing the store (needed without a terminal).
+    #[arg(long, short)]
+    pub yes: bool,
 }
 
 #[derive(Debug, Subcommand)]
