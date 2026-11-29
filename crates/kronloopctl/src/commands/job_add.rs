@@ -31,6 +31,7 @@ pub async fn run(rt: &Runtime, args: JobAdd, json: bool) -> anyhow::Result<()> {
         kronloop_core::schema::check_boxed(p.boxed, p.ask_first, kind)?;
         kronloop_core::schema::check_ask_first(p.ask_first, p.dangerously_skip_permissions, kind)?;
     }
+    let secret_keys = super::job_update::secrets_list(args.secrets.as_deref())?.unwrap_or_default();
     let prompt_body = read_prompt(&args.prompt_file)?;
     let new = NewJob {
         env_mode: None,
@@ -51,7 +52,7 @@ pub async fn run(rt: &Runtime, args: JobAdd, json: bool) -> anyhow::Result<()> {
         timeout_sec: args.timeout_sec,
         dangerously_skip_permissions: permissions.is_some_and(|p| p.dangerously_skip_permissions),
         post_run_hook: None,
-        secret_keys: vec![],
+        secret_keys,
         kronbot_id: None,
         runtime: None,
         ask_first: permissions.map(|p| p.ask_first),

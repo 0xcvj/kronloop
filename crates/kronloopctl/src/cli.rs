@@ -291,6 +291,11 @@ pub struct JobAdd {
     /// comma-separated, or `none` to clear the list.
     #[arg(long, value_delimiter = ',')]
     pub folders: Option<Vec<String>>,
+    /// Secret names the job gets as environment variables, comma-separated
+    /// (e.g. `GITHUB_TOKEN,NTFY_TOPIC`), or `none` to clear the list. Names
+    /// only; set the values with `kronloopctl secret set`.
+    #[arg(long, value_name = "NAME,NAME|none")]
+    pub secrets: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -346,6 +351,11 @@ pub struct JobUpdate {
     /// comma-separated, or `none` to clear the list.
     #[arg(long, value_delimiter = ',')]
     pub folders: Option<Vec<String>>,
+    /// Secret names the job gets as environment variables, comma-separated
+    /// (e.g. `GITHUB_TOKEN,NTFY_TOPIC`), or `none` to clear the list. Names
+    /// only; set the values with `kronloopctl secret set`.
+    #[arg(long, value_name = "NAME,NAME|none")]
+    pub secrets: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]

@@ -135,6 +135,43 @@ pub(crate) fn apply_folders(
     }
 }
 
+/// `--secrets A,B` as the list to store; `none` clears it. Every name gets
+/// the same check as a secret write (`secrets::validate_name`); repeats are
+/// dropped, the order is kept.
+pub(crate) fn secrets_list(secrets: Option<&str>) -> anyhow::Result<Option<Vec<String>>> {
+    let Some(raw) = secrets else {
+        return Ok(None);
+    };
+    if raw.trim() == "none" {
+        return Ok(Some(Vec::new()));
+    }
+    let mut names: Vec<String> = Vec::new();
+    for name in raw.split(',').map(str::trim) {
+        kronloop_core::secrets::validate_name(name).map_err(|e| {
+            anyhow::Error::new(UsageError::new(format!(
+                "--secrets: every name must be non-empty ({e}); use `none` to clear the list"
+            )))
+        })?;
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_string());
+        }
+    }
+    Ok(Some(names))
+}
+
+/// Fold `--secrets` into a patch.
+pub(crate) fn apply_secrets(
+    secrets: Option<&str>,
+    patch: &mut JobPatch,
+    changed: &mut BTreeSet<&'static str>,
+) -> anyhow::Result<()> {
+    if let Some(list) = secrets_list(secrets)? {
+        patch.secret_keys = Some(list);
+        changed.insert("secret_keys");
+    }
+    Ok(())
+}
+
 pub async fn run(rt: &Runtime, args: JobUpdate, json: bool) -> anyhow::Result<()> {
     crate::memory_ops::refuse_here("changing a job")?;
     let j = job_by_ident(&rt.repo, &args.ident).await?;
@@ -203,6 +240,7 @@ pub async fn run(rt: &Runtime, args: JobUpdate, json: bool) -> anyhow::Result<()
         &mut changed,
     );
     apply_folders(args.folders, &mut patch, &mut changed);
+    apply_secrets(args.secrets.as_deref(), &mut patch, &mut changed)?;
 
     if changed.is_empty() {
         return Err(anyhow::Error::new(UsageError::new("no fields to update")));
