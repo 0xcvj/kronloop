@@ -369,6 +369,14 @@ fn api_key_secret_warns_and_token_jobs_are_listed() {
         .as_str()
         .unwrap()
         .starts_with("kronloopctl job update plain --secrets CLAUDE_CODE_OAUTH_TOKEN"));
+    let billing = checks(&report, "job_token")
+        .into_iter()
+        .find(|c| c["job"] == "billing")
+        .unwrap();
+    assert!(billing["fix"]
+        .as_str()
+        .unwrap()
+        .starts_with("kronloopctl job update billing --secrets GH,CLAUDE_CODE_OAUTH_TOKEN "));
     // The token itself is checked with the unit env plus the token.
     assert_eq!(one(&report, "claude_token")["level"], "ok");
 }
@@ -474,4 +482,24 @@ fn setup_twice_is_safe() {
         )
         .unwrap();
     assert_eq!(switches, 1, "one switch, not two");
+}
+
+#[test]
+fn a_secrets_file_others_can_read_fails() {
+    let td = tempfile::tempdir().unwrap();
+    claude_on_unit_path(&td);
+    fake_loginctl(&td, "yes");
+    ctl(&td)
+        .args(["secret", "backend", "file", "--yes"])
+        .write_stdin("")
+        .assert()
+        .success();
+    set_secret(&td, "NTFY_TOPIC", "topic");
+    let file = data(&td).join("secrets.json");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let (code, report) = doctor_json(&td);
+    assert_eq!(code, 1);
+    let c = one(&report, "secrets");
+    assert_eq!(c["level"], "fail");
+    assert_eq!(c["fix"], format!("chmod 600 {}", file.display()));
 }

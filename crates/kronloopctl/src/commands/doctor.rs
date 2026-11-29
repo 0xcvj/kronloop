@@ -702,7 +702,14 @@ fn token_info(jobs: &[JobView<'_>]) -> Vec<Check> {
         .filter(|v| !v.local && !v.secrets.iter().any(|s| s == TOKEN_SECRET))
         .map(|v| {
             let name = v.job.name.as_str();
-            let mut list: Vec<&str> = v.job.secret_keys.iter().map(String::as_str).collect();
+            // The job's own secrets, without the API key doctor warns about.
+            let mut list: Vec<&str> = v
+                .job
+                .secret_keys
+                .iter()
+                .map(String::as_str)
+                .filter(|s| *s != API_KEY_SECRET)
+                .collect();
             list.push(TOKEN_SECRET);
             check(
                 Level::Info,
