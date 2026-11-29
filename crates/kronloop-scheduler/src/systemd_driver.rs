@@ -380,6 +380,10 @@ fn exec_start_path(runner_path: &Path) -> String {
     }
 }
 
+/// The `PATH` every Kronloop unit runs with (`%h` = the user's home folder).
+/// `kronloopctl doctor` looks for `claude`, `bwrap` and `socat` here.
+pub const UNIT_PATH: &str = "%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/snap/bin";
+
 // Safe to interpolate `job.name` unquoted: schema::check_name in kronloop-core
 // constrains it to [a-zA-Z0-9\-_].
 pub(crate) fn render_service(job: &Job, runner_path: &Path) -> String {
@@ -402,12 +406,13 @@ pub(crate) fn render_service(job: &Job, runner_path: &Path) -> String {
          \n\
          [Service]\n\
          Type=oneshot\n\
-         Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/snap/bin\n\
+         Environment=PATH={unit_path}\n\
          Environment=HOME=%h\n\
          Environment=KRONLOOP_RUN_TRIGGER=scheduled\n\
          ExecStart={runner} {name}\n",
         name = job.name,
         runner = exec_start_path(runner_path),
+        unit_path = UNIT_PATH,
     )
 }
 
@@ -422,10 +427,11 @@ pub(crate) fn render_failure_handler_service(runner_path: &Path) -> String {
          \n\
          [Service]\n\
          Type=oneshot\n\
-         Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/snap/bin\n\
+         Environment=PATH={unit_path}\n\
          Environment=HOME=%h\n\
          ExecStart={runner} --record-failure %i\n",
         runner = exec_start_path(runner_path),
+        unit_path = UNIT_PATH,
     )
 }
 

@@ -45,7 +45,7 @@ async fn audited(rt: &Runtime) -> anyhow::Result<AuditingBackend<Box<dyn SecretB
 }
 
 /// "system keyring" / "file (<path>)".
-fn describe(kind: StoreKind, rt: &Runtime) -> String {
+pub(crate) fn describe(kind: StoreKind, rt: &Runtime) -> String {
     match kind {
         StoreKind::Keyring => kind.name().into(),
         StoreKind::File => format!("file ({})", rt.dirs.secrets_path().display()),
@@ -138,7 +138,7 @@ async fn show_backend(rt: &Runtime, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn switch(
+pub(crate) async fn switch(
     rt: &Runtime,
     to: StoreKind,
     move_secrets: bool,
@@ -236,7 +236,7 @@ fn read_value(name: &str) -> anyhow::Result<String> {
 }
 
 /// A y/N question on a terminal; `false` when stdin is not a terminal.
-fn confirm(question: &str) -> anyhow::Result<bool> {
+pub(crate) fn confirm(question: &str) -> anyhow::Result<bool> {
     if !std::io::stdin().is_terminal() {
         return Ok(false);
     }
