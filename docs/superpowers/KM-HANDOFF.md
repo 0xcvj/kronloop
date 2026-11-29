@@ -4,6 +4,29 @@ Written 2026-11-20 at the end of the M1 build session. Updated 2026-11-22 after 
 
 ## Session 2026-11-29 (12:50–13:55 CET): Kronloop on a server, built and merged locally. START HERE
 
+**UPDATE 14:50 CET, START HERE:**
+- **Fixes lane `km/srv-fixes` merged** (`4d1db18`):
+  - `job get`/`update --json` mask secret-named env values as `<secret>`.
+  - `kronloopctl secret adopt <job>|--all`.
+  - Doctor warns on plain-text secrets in env.
+  - The runner closes stale running rows under the job lock. Reconcile does it too, lock-based, which also covers disabled jobs: the cause of the 19 Nov stuck run was that reconcile scanned only enabled jobs.
+  - `--json` honoured or refused per command.
+  - Parser errors exit 64.
+  - Exit-code table in `--help` and README.
+  - README "Server setup" section.
+  - App copy "your secret store" (approved by Jace).
+- **Full suite on `4d1db18`, Jace's go:**
+  - `cargo test --workspace --offline --no-fail-fast`: 1131 passed, 0 failed, 1 ignored, 49 targets.
+  - vitest 216/216 in 30 files.
+  - typecheck clean; fmt clean; clippy clean on lanes.
+- **v0.8.2 bumped (`bf40057`) and built locally** with `stage-sidecar --release` + `pnpm tauri build --bundles deb,rpm`.
+  - Files are in `target/coord/release-0.8.2/` (deb `c4c539e7…7681`, rpm `e5dc0653…c9`, `SHA256SUMS`).
+  - The kronloopctl binary needs glibc 2.39.
+- **NOT pushed, no tag, no GitHub release:** each needs Jace's word.
+- **Decision (Jace 2026-11-29):** server-key approvals for ask-first are NOT built. No real boundary without a separate OS user; possible later on grndlab as its own spec.
+- **App still sends real env values to the UI:** `src-tauri/src/commands/jobs.rs`, `kronbots.rs:114`. The app's own reconcile has no lock-based close yet.
+
+
 **Why:** Jace is moving his Kronloop jobs from the laptop to `grndlab` (headless Debian 13, 24/7, glibc 2.41) before he leaves on Fri 2026-12-04, and wants the move to follow the same path any new user would. Spec: `docs/superpowers/specs/2026-11-29-kronloop-server-setup-design.md`, approved by Jace ("build"; he added Kronbot export and asked for onboarding to choose keyring or file).
 
 **State:** `feat/kronbot-memory` = `356be3a` (local, NOT pushed; origin/main = `41b9447`; local `main` NOT moved). Merged `--no-ff`:
