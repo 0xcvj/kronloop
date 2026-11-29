@@ -294,13 +294,24 @@ async fn bounded<T>(future: impl Future<Output = ProbeResult<T>>) -> ProbeResult
     }
 }
 async fn command(path: &std::path::Path, args: &[&str]) -> ProbeResult<String> {
+    command_in(path, args, None).await
+}
+/// [`command`] with a clean environment: only `env` (when given), not the
+/// caller's. `kronloopctl doctor` uses it to run `claude` the way the
+/// scheduler does.
+async fn command_in(
+    path: &std::path::Path,
+    args: &[&str],
+    env: Option<&[(String, String)]>,
+) -> ProbeResult<String> {
     bounded(async {
-        match tokio::process::Command::new(path)
-            .args(args)
-            .kill_on_drop(true)
-            .output()
-            .await
-        {
+        let mut cmd = tokio::process::Command::new(path);
+        cmd.args(args).kill_on_drop(true);
+        if let Some(env) = env {
+            cmd.env_clear()
+                .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        }
+        match cmd.output().await {
             Ok(out) if out.status.success() => {
                 ProbeResult::Ok(String::from_utf8_lossy(&out.stdout).into_owned())
             }
@@ -311,12 +322,16 @@ async fn command(path: &std::path::Path, args: &[&str]) -> ProbeResult<String> {
     .await
 }
 fn find_program(name: &str) -> Option<PathBuf> {
+    find_program_in(name, &std::env::var_os("PATH")?)
+}
+/// The first executable `name` in the folders of `path` (a `PATH` value).
+pub fn find_program_in(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
     let name = if cfg!(windows) {
         format!("{name}.exe")
     } else {
         name.to_owned()
     };
-    std::env::split_paths(&std::env::var_os("PATH")?)
+    std::env::split_paths(path)
         .map(|dir| dir.join(&name))
         .find(|p| {
             if !p.is_file() {
@@ -465,14 +480,8 @@ pub async fn run_probes(
         let Some(path) = claude_path.as_ref() else {
             return ProbeResult::Failed("Claude Code not found".into());
         };
-        match command(path, &["auth", "status", "--json"]).await {
-            ProbeResult::Ok(text) => match serde_json::from_str::<serde_json::Value>(&text)
-                .ok()
-                .and_then(|v| v.get("loggedIn").and_then(|v| v.as_bool()))
-            {
-                Some(value) => ProbeResult::Ok(value),
-                None => ProbeResult::Failed("Invalid auth status response".into()),
-            },
+        match claude_auth_in(path, None).await {
+            ProbeResult::Ok(auth) => ProbeResult::Ok(auth.logged_in),
             ProbeResult::Failed(message) => ProbeResult::Failed(message),
             ProbeResult::TimedOut => ProbeResult::TimedOut,
         }
@@ -571,10 +580,7 @@ pub async fn run_probes(
     };
     let version_probe = async {
         match claude_path.as_ref().filter(|_| ask_first_jobs) {
-            Some(path) => match command(path, &["--version"]).await {
-                ProbeResult::Ok(text) => parse_claude_version(&text),
-                _ => None,
-            },
+            Some(path) => claude_version_in(path, None).await,
             None => None,
         }
     };
@@ -652,6 +658,53 @@ pub async fn run_probes(
         ask_first_jobs,
         box_unavailable,
     })
+}
+
+/// What `claude auth status --json` says, without account details.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ClaudeAuth {
+    pub logged_in: bool,
+    /// `loginExpiresAt` (RFC 3339), when Claude Code reports one.
+    pub expires_at: Option<String>,
+}
+
+/// `claude auth status --json`, with `env` only (a clean environment) when
+/// given. Reads `loggedIn` and `loginExpiresAt`, never the other fields:
+/// they include the email.
+pub async fn claude_auth_in(
+    path: &std::path::Path,
+    env: Option<&[(String, String)]>,
+) -> ProbeResult<ClaudeAuth> {
+    match command_in(path, &["auth", "status", "--json"], env).await {
+        ProbeResult::Ok(text) => match parse_claude_auth(&text) {
+            Some(auth) => ProbeResult::Ok(auth),
+            None => ProbeResult::Failed("Invalid auth status response".into()),
+        },
+        ProbeResult::Failed(message) => ProbeResult::Failed(message),
+        ProbeResult::TimedOut => ProbeResult::TimedOut,
+    }
+}
+
+fn parse_claude_auth(text: &str) -> Option<ClaudeAuth> {
+    let value = serde_json::from_str::<serde_json::Value>(text).ok()?;
+    Some(ClaudeAuth {
+        logged_in: value.get("loggedIn")?.as_bool()?,
+        expires_at: value
+            .get("loginExpiresAt")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+    })
+}
+
+/// `claude --version` (first word), with `env` only when given.
+pub async fn claude_version_in(
+    path: &std::path::Path,
+    env: Option<&[(String, String)]>,
+) -> Option<String> {
+    match command_in(path, &["--version"], env).await {
+        ProbeResult::Ok(text) => parse_claude_version(&text),
+        _ => None,
+    }
 }
 
 /// `2.1.332 (Claude Code)` → `2.1.332`.
@@ -836,6 +889,19 @@ mod tests {
         let (probe, _) = probe_secrets(&repo, &dirs).await;
         assert!(matches!(&probe, ProbeResult::Failed(m) if m.contains("broken JSON")));
     }
+    #[test]
+    fn claude_auth_reads_login_and_expiry_only() {
+        let auth = parse_claude_auth(
+            r#"{"loggedIn":true,"email":"a@b.c","loginExpiresAt":"2026-12-04T13:13:46.728Z"}"#,
+        )
+        .unwrap();
+        assert!(auth.logged_in);
+        assert_eq!(auth.expires_at.as_deref(), Some("2026-12-04T13:13:46.728Z"));
+        let auth = parse_claude_auth(r#"{"loggedIn":false}"#).unwrap();
+        assert_eq!(auth.expires_at, None);
+        assert_eq!(parse_claude_auth(r#"{"email":"a@b.c"}"#), None);
+    }
+
     #[test]
     fn missing_claude_is_error_with_copy() {
         let mut i = inputs();
