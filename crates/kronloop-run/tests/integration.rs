@@ -1027,6 +1027,72 @@ fn file_store_secret_reaches_the_child() {
     assert_eq!((context.as_str(), success), ("job_run", 1));
 }
 
+/// E2: the post-run hook gets the job's secrets as the run got them (here
+/// from the file store), on top of `job.env`; the secret's value wins over a
+/// stale copy of the same name in `job.env`.
+#[test]
+#[cfg(unix)]
+fn post_run_hook_receives_the_injected_secret() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    bootstrap(
+        tmp.path(),
+        "hook-secret",
+        "* * * * *",
+        "task",
+        60,
+        None,
+        None,
+    );
+    let path = make_test_path(tmp.path());
+    migrate_via_first_run(tmp.path(), "hook-secret", &path);
+
+    let secrets = tmp.path().join("secrets.json");
+    std::fs::write(&secrets, r#"{"NTFY_TOPIC": "topic-from-the-store"}"#).unwrap();
+    std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let sink = tmp.path().join("hook-sink.txt");
+    let conn = rusqlite::Connection::open(tmp.path().join("kronloop.db")).unwrap();
+    conn.execute(
+        "INSERT INTO settings(key, value) VALUES('secrets_backend', 'file')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE jobs SET secret_keys=?1, env=?2, post_run_hook=?3 WHERE name='hook-secret'",
+        [
+            serde_json::json!(["NTFY_TOPIC"]).to_string(),
+            serde_json::json!({
+                "NTFY_TOPIC": "stale-env-copy",
+                "FAKE_HOOK_SINK": sink.to_string_lossy(),
+            })
+            .to_string(),
+            fixture_fake_hook_path().to_string_lossy().into_owned(),
+        ],
+    )
+    .unwrap();
+
+    let out = Command::new(bin())
+        .env("KRONLOOP_DATA_DIR", tmp.path())
+        .env("PATH", &path)
+        .env("FAKE_CLAUDE_EXIT", "0")
+        .env_remove("KRONLOOP_FAKE_SECRET_BACKEND")
+        .env_remove("NTFY_TOPIC")
+        .arg("hook-secret")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let body = std::fs::read_to_string(&sink).expect("hook sink not written");
+    assert!(
+        body.lines().any(|l| l == "NTFY_TOPIC=topic-from-the-store"),
+        "hook did not get the injected secret: {body}"
+    );
+}
+
 /// C58 (M0 half): when a listed secret's backend is unavailable the run is
 /// deferred — no CLI is started, no exit code is invented, nothing falls back.
 #[test]
