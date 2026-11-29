@@ -70,7 +70,7 @@ Checks, reusing `health.rs` probes where they exist:
 1. Claude Code found on the PATH the scheduler uses (the unit's `PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/snap/bin`, not only the shell's), with its version. Fix: the install command from the README.
 2. Claude Code logged in (`claude auth status --json`, `loggedIn`). Fix: `claude` then log in.
 3. Scheduler reachable (systemd user manager on Linux, launchd on macOS) through the same adapter `run_probes` gets.
-4. **Linux only: linger.** `loginctl show-user "$USER" -p Linger` → `Linger=yes`. If not: `warn`, "jobs stop when you log out", fix `sudo loginctl enable-linger $USER`. If `loginctl` is missing, skip with a note.
+4. **Linux only: linger.** `loginctl show-user "$USER" -p Linger` → `Linger=yes`. If not: `fail` (E3), "jobs stop when you log out", fix `sudo loginctl enable-linger $USER`. If `loginctl` is missing, skip with a note.
 5. Secrets store reachable. With `keyring` on Linux and the store unavailable: `warn` with both fixes ("log in to a desktop session, or on a server: `kronloopctl secret backend file --move --yes`"). With `file`: the mode check from A1.
 6. Data folder exists and is writable.
 7. Per **enabled** job: the prompt file exists; `cwd` (if set) is a folder; `post_run_hook` (if set) exists and is executable; every `secret_keys` name is set in the store in use; a `kronbot_id` points to an existing Kronbot. One line per problem, naming the job.
@@ -113,6 +113,32 @@ kronloopctl import <FILE> [--dry-run] [--enable]
 - `--dry-run` prints the same checklist and changes nothing.
 - Exit 0 when every job imported, 1 when any was skipped.
 
+## E. Additions from the new-user research (2026-11-29)
+
+A read-only research pass (Fable) found these. They're folded into the lanes below. Bigger items are listed under "Later".
+
+E1. **`job add` / `job update --secrets <NAME,NAME|none>`** (lane X). Without it, a job created on a server can never receive a secret: `job_add.rs` sets `secret_keys: vec![]`, and there's no CLI flag. It uses the same validation as the app.
+
+E2. **The post-run hook gets the job's secrets** (lane X). Today `kronloop-run/src/main.rs` (~line 804) gives the hook only `job.env`. Export (D1) removes secret-named env values, so a hook such as Jace's `notify-cron` (which reads `NTFY_TOPIC`) would lose them after a move. Change: the hook env = `job.env` plus the values injected for `secret_keys`. The hook is configured by the owner, so it's trusted like the job. Any test that asserts the hook env stays unchanged gets updated.
+
+E3. **Doctor checks run with the scheduler's environment** (lane D).
+- Checks 1 and 2 run `claude` with the unit's PATH and HOME only (plus the job's secrets for a per-job auth check when `CLAUDE_CODE_OAUTH_TOKEN` is among them), not with the shell's env. A token exported in `.bashrc` mustn't make doctor pass.
+- Linger missing = `fail`, not `warn`.
+- Boxed jobs: check that `bwrap` and `socat` are on the unit PATH; warn if not.
+
+E4. **Claude login for unattended runs** (lane D, in `setup` and `doctor`). The stored login can end, and using Claude Code doesn't extend it. `setup` explains the option: run `claude setup-token`, then `kronloopctl secret set CLAUDE_CODE_OAUTH_TOKEN`, then add it to each job with `job update --secrets`.
+- `doctor` lists the enabled jobs that don't have it as `info`, not as a failure.
+- If `claude auth status --json` shows an expiry, doctor prints it.
+- It warns when a job secret is named `ANTHROPIC_API_KEY`: that switches the run to API billing.
+
+E5. **Timezone in the export** (lane X). `source.timezone` (IANA name when available, else the UTC offset). Import and doctor warn when it differs from this machine's zone (`OnCalendar=` follows the system zone).
+
+E6. **Import checklist notes** (lane X). It says that `~/.claude` (settings, MCP servers, skills) and the user's own scripts aren't copied.
+
+E7. **"Done means" uses a real unit start.** `job run-now` inherits the SSH shell's env, so the final check starts the job's systemd unit (`systemctl --user start <unit>`) and reads the run row.
+
+**Later (not this round):** `kronloopctl runs` / `logs`; failure alerts through the notifier (today it's off by default, and plain job failures never notify); a CLI-only package without the webkit and GTK dependencies; a build on an older glibc (0.8.1 needs glibc 2.39, which Debian 13 has); unit repair on upgrade without opening the app; `kronloopctl uninstall`; run-log retention; `RandomizedDelaySec` for catch-up runs at boot; README "First run" and "Server" sections (systemd only, not cron).
+
 ## Tests and checks
 
 - Unit tests for `FileBackend`: roundtrip, missing file, `0600` on create, refusal on `0644`, broken JSON → `Backend`, a concurrent writers test.
@@ -124,8 +150,8 @@ kronloopctl import <FILE> [--dry-run] [--enable]
 ## Lanes
 
 1. **Lane S (secrets): A + B.** It goes first, because C and D use `open_backend` and the secret list.
-2. **Lane D (setup + doctor): C0 + C,** after S is merged.
-3. **Lane X (export/import incl. Kronbots): D0–D2,** after S is merged, alongside lane D.
+2. **Lane D (setup + doctor): C0 + C + E3 + E4,** after S is merged.
+3. **Lane X (export/import incl. Kronbots): D0–D2 + E1 + E2 + E5 + E6,** after S is merged, alongside lane D.
 4. **Release v0.8.2:** version bump like `03cdd4a`, Linux .deb/.rpm built locally, `SHA256SUMS`, GitHub release. Push and release need Jace's word.
 
 ## Done means
@@ -135,6 +161,6 @@ On grndlab, as a new user:
 2. `kronloopctl setup` picks the secrets file and runs `doctor`, which says what's missing.
 3. `secret set` the secrets.
 4. `kronloopctl import jobs.json` (exported on the laptop).
-5. `kronloopctl job run-now <job>` succeeds.
+5. `systemctl --user start <the job's unit>` runs the job, and its run row shows success (E7).
 
 Jace then enables the jobs on grndlab and disables them on the laptop.
