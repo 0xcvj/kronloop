@@ -139,6 +139,29 @@ E7. **"Done means" uses a real unit start.** `job run-now` inherits the SSH shel
 
 **Later (not this round):** `kronloopctl runs` / `logs`; failure alerts through the notifier (today it's off by default, and plain job failures never notify); a CLI-only package without the webkit and GTK dependencies; a build on an older glibc (0.8.1 needs glibc 2.39, which Debian 13 has); unit repair on upgrade without opening the app; `kronloopctl uninstall`; run-log retention; `RandomizedDelaySec` for catch-up runs at boot; README "First run" and "Server" sections (systemd only, not cron).
 
+## F. The "later" lists, built too (Jace 2026-11-29: "tackle that too")
+
+Decisions are mine as coordinator, made so the lanes can run; Jace can change any of them.
+
+**Small follow-ups (lane S, after lane A merges):**
+- S1. `secret set`'s hidden prompt restores the terminal on Ctrl-C (and on any error).
+- S2. `job update --secrets` writes the same `allow_list_change` audit row the app writes. The helper moves into core.
+- S3. `doctor`'s per-job secret reads get the same 3 s limit as the store check.
+- S4. `doctor`'s scheduler check proves the systemd user manager answers (`systemctl --user show-environment` or the existing driver call that talks to it), not only that the unit folder can be read.
+- S5. Export's prompt path pattern drops URLs (`scheme://`), lone `/` words and regex-like `/x/` tokens, and keeps paths with at least two segments or a `~/` start.
+
+**Runner lane (R): runs, logs, retention, alerts, boot catch-up.**
+- R1. `kronloopctl runs [--job NAME] [--limit N] [--json]` (newest first: id, job, trigger, start, duration, exit, status) and `kronloopctl logs <RUN_ID> | --job NAME [--tail N]` (prints the run log; the log is already masked). There's no follow mode.
+- R2. **Log retention.** Setting `runs.log_retention_days`, default `90`; `0` = keep forever. The last 20 runs of each job are always kept. Only log files are deleted; run rows stay with `log removed`. Pruning runs best effort at the end of every run (that job only) and in full with `kronloopctl runs prune [--dry-run]`. It's shown in `doctor` as `info` with the current setting.
+- R3. **Failure alerts.** The notifier (`memory/notifier.rs`, channels `none`, `desktop`) gets a channel `webhook`. The URL is a secret named `KRONLOOP_ALERT_URL` in the store in use, never in settings, because an ntfy topic URL is a secret. A plain-text POST works with ntfy and most chat webhooks. Job failures alert through the notifier: non-zero exit, timeout, deferred for locked secrets, and refused. Success never alerts. Setting it: `kronloopctl alerts set webhook` (URL from stdin or a hidden prompt), `alerts set desktop|none`, `alerts test`. A failed alert POST is logged and never fails the run (10 s limit). `doctor` shows the channel and warns on `none` when no job has a post-run hook.
+- R4. **Boot catch-up.** Persistent timers fire every missed job at once at boot, before the network is up (`network-online.target` does nothing in a user manager). `RandomizedDelaySec` isn't used, because it would also shift every normal run. Instead, when the machine has been up for less than 10 minutes (`/proc/uptime`; on macOS, skip), the runner waits up to 120 s for the network (a TCP connect to `api.anthropic.com:443`, no data sent). Then it adds a random 0–60 s delay, and logs both. Tests use a debug-only uptime override.
+
+**Packaging and lifecycle lane (P).**
+- P1. **CLI-only package for servers:** `scripts/package-cli.sh` builds `kronloopctl` + `kronloop-run` (release) into `kronloop-cli-<version>-x86_64-linux.tar.gz` with an `install.sh`. It installs to `~/.local/bin` by default or `--prefix /usr/local`, keeps both binaries side by side, and runs nothing else. No webkit or GTK. The README gets the server install line.
+- P2. **Older glibc:** the script can build inside a `rust:<pinned toolchain>-bookworm` Docker container (glibc 2.36), with the flag `--container`. That applies to the CLI tarball only. The desktop .deb stays as it is (desktop distros are newer).
+- P3. **Unit drift after upgrade:** `doctor` compares every enabled job's unit on disk with what the current version would render, and says `kronloopctl reconcile` when they differ. The README "Upgrading" note says: after `apt upgrade` or a new tarball, run `kronloopctl doctor`.
+- P4. **`kronloopctl uninstall [--keep-data] [--yes]`** stops and removes every Kronloop unit and timer of this user (through the scheduler driver, never by deleting files by hand). With `--keep-data` it keeps the data folder (default: keep it as well, and print its path and the command to delete it). It never deletes data without `--delete-data` and a second confirmation. It prints the package removal line. Refused inside a run.
+
 ## Tests and checks
 
 - Unit tests for `FileBackend`: roundtrip, missing file, `0600` on create, refusal on `0644`, broken JSON → `Backend`, a concurrent writers test.
