@@ -1,0 +1,121 @@
+# Kronloop on a server: secrets file, `secret`, `doctor`, `export` / `import`
+
+Date: 2026-11-29 · Status: draft, waiting for Jace's approval · Target: v0.8.2 (Linux built locally; Actions minutes are used up)
+
+## Why
+
+Jace is moving his scheduled jobs from his laptop to `grndlab`, a headless Debian 13 box that runs 24/7. He wants that move to be the same path any new user would follow, not a set of hand fixes. Trying it out showed four gaps:
+
+1. **Secrets on a headless Linux box.** Secrets live in the OS keyring (`KeyringBackend`, service `relay-secrets`, keyring crate v3 `linux-native-sync-persistent`). On a box nobody logs into, Secret Service is locked after every reboot. Every job with `secret_keys` is then deferred (`run_locked_secret_detail` in `kronloop-run`). macOS (Keychain) and Windows (Credential Manager) are fine: their jobs run while the user is logged in. Only headless Linux needs another store.
+2. **No way to manage secrets without the window.** `kronloopctl` has no secret commands. A server has no GUI.
+3. **No setup check.** A new user has to know about Claude Code login, systemd linger, the keyring and missing paths before a job runs. `health.rs` already probes some of this for the status bar, but not from the terminal.
+4. **No way to move jobs.** Jobs, their prompt files and their settings can't be carried to another machine.
+
+## Out of scope
+
+Kronbot export (Jace has no Kronbots; a job with `kronbot_id` is exported as a reference only, see D), Windows/WSL2 (paused), the GUI (no new screens; one status-bar label changes, see A4), syncing jobs between machines, rewriting paths on import, and fixing `job get` printing env values (known bug, separate).
+
+## A. Secrets file backend
+
+A1. **`FileBackend`** in `kronloop-core/src/secrets.rs`, implementing `SecretBackend`.
+- One file: `<data dir>/secrets.json`, a JSON object `{ "NAME": "value" }`.
+- Unix: the file is created with mode `0600` before any value is written (open with mode, not chmod after). Every write goes to a temp file in the same folder (also `0600`), then `rename`. If an existing file is readable by group or others, `get` and `set` refuse with `SecretError::Backend("secrets.json is readable by other users: run chmod 600 …")`.
+- A missing file = no secrets (`get` returns `None`). Unreadable or broken JSON = `SecretError::Backend`, never `Unavailable`, so runs don't defer forever on a broken file.
+- Concurrent writers (app, CLI and runner): take an exclusive lock on `secrets.json.lock` around read-modify-write (reuse `lock.rs` if it fits, otherwise `fs2`/`fd-lock`, whichever the workspace already has).
+- Non-Unix: the backend compiles, but choosing it is refused (A2). No ACL work on Windows.
+
+A2. **Choosing the store.** It's a setting, never an automatic switch. Automatic fallback was considered and rejected: a value written while the keyring was unlocked and read while it was locked would come from two stores, and secrets would seem to disappear.
+- `settings` key `secrets_backend`: `keyring` (default when missing) or `file`.
+- One function returns the store everything uses: `secrets::open_backend(repo: &Repo, dirs: &Dirs) -> CoreResult<Box<dyn SecretBackend>>` (or an enum, whichever fits the existing `AuditingBackend` wrapping). It replaces the direct `KeyringBackend::new()` calls in `kronloop-run/src/main.rs` (two places), `kronloop-core/src/health.rs` and `src-tauri/src/state.rs`. Tests keep `InMemoryBackend` / `with_service`.
+- `file` on a non-Unix OS → error "the secrets file is only for Linux and macOS servers; use the system keyring".
+
+A3. **Switching** (`kronloopctl secret backend file|keyring`, see B):
+- It prints what will happen and needs `--yes` (or a y/N prompt on a TTY).
+- `--move`: for every name in `known_secret_keys`, read it from the old store and write it to the new one. Names that can't be read are listed, and the switch still happens. Nothing is deleted from the old store; the command prints how to delete it there.
+- It writes an audit row (CLI context) with the old and new store names, never values.
+
+A4. **Health/status.** The keyring probe probes the store in use. With `file` it checks that the file is `0600` (or missing). The status-bar segment label becomes "Secrets" with the detail "system keyring" or "file (only you can read it)"; same levels as now. That label is the only UI change.
+
+## B. `kronloopctl secret`
+
+```
+kronloopctl secret list [--json]            # names from known_secret_keys + "set" / "missing" / "store locked"; never values
+kronloopctl secret set <NAME>               # value from stdin; on a TTY a hidden prompt; never from argv
+kronloopctl secret delete <NAME> [-y]
+kronloopctl secret backend [keyring|file] [--move] [--yes]   # no argument = print the store in use
+```
+- Use the same write path as the app's Settings → Secrets: the `AuditingBackend` (audit rows, CLI context, `--agent` tag) and `record_known_secret_name` / `forget_known_secret_name`. Read `src-tauri/src/commands/secrets.rs` first and reuse rather than copy; move shared code into core if needed.
+- Name rules: same check as the app (read it there). An empty value is refused.
+- Refuse inside a run, like other CLI writes (`env_mode::in_run()`).
+- Exit codes follow `exit.rs` (usage error 2, etc.).
+
+## C. `kronloopctl doctor`
+
+One command a new user runs after installing. It prints one line per check (`ok` / `warn` / `fail`), each warn/fail with the exact fix command, and exits 0 when there's no `fail` and 1 otherwise. `--json` gives the same data. Read-only: it never fixes anything.
+
+Checks, reusing `health.rs` probes where they exist:
+1. Claude Code found on the PATH the scheduler uses (the unit's `PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/snap/bin`, not only the shell's), with its version. Fix: the install command from the README.
+2. Claude Code logged in (`claude auth status --json`, `loggedIn`). Fix: `claude` then log in.
+3. Scheduler reachable (systemd user manager on Linux, launchd on macOS) through the same adapter `run_probes` gets.
+4. **Linux only: linger.** `loginctl show-user "$USER" -p Linger` → `Linger=yes`. If not: `warn`, "jobs stop when you log out", fix `sudo loginctl enable-linger $USER`. If `loginctl` is missing, skip with a note.
+5. Secrets store reachable. With `keyring` on Linux and the store unavailable: `warn` with both fixes ("log in to a desktop session, or on a server: `kronloopctl secret backend file --move --yes`"). With `file`: the mode check from A1.
+6. Data folder exists and is writable.
+7. Per **enabled** job: the prompt file exists; `cwd` (if set) is a folder; `post_run_hook` (if set) exists and is executable; every `secret_keys` name is set in the store in use; a `kronbot_id` points to an existing Kronbot. One line per problem, naming the job.
+
+## D. `kronloopctl export` / `import`
+
+D1. **Export**
+```
+kronloopctl export -o <FILE> [--job <NAME>]... [--enabled-only]
+```
+- No `--job` = all jobs that aren't deleted.
+- The file is written `0600` and refuses to overwrite without `--force`.
+- Format: JSON, `{"format": "kronloop-export", "version": 1, "kronloop": "<version>", "exported_at": <unix>, "source": {"os": ..., "home": "<$HOME>"}, "jobs": [...]}`.
+- Per job: every `Job` field except `id`, `prompt_path`, `created_at`, `updated_at`, `deleted_at`. Plus:
+  - `prompt`: the prompt file's text inline. A missing prompt file fails the export for that job (listed) and the other jobs still export.
+  - `kronbot`: the Kronbot's slug, or null (replaces `kronbot_id`).
+  - `env`: only keys **not** in the job's `secret_keys` and not in `known_secret_keys`. Every dropped key is listed on stderr ("dropped 3 secret-named env values from metrics-daily; set them with `kronloopctl secret set`"). This also covers the known bug where secret values sit in `jobs.env`.
+  - `references`: absolute paths the job needs (`cwd`, `post_run_hook`, `box_folders`, plus absolute or `~/` paths found in the prompt text by a simple pattern), so import can check them.
+- Secret **values are never in the file.** A test asserts this.
+
+D2. **Import**
+```
+kronloopctl import <FILE> [--dry-run] [--enable]
+```
+- It checks `format`/`version` and refuses anything unknown.
+- Each job gets a new id, its prompt is written to a new prompt file, it's added through the same path `job add` uses (validation, audit row CLI context), and its scheduler unit is installed.
+- **Jobs are imported disabled** unless `--enable`, so nothing runs on two machines at once. The summary says so and gives the enable command.
+- A name that already exists (not deleted) → that job is skipped and listed; the rest import. No overwrite.
+- A job whose `kronbot` slug doesn't exist here → that job is skipped and listed.
+- After import it prints a checklist per job:
+  - missing secrets (`kronloopctl secret set NAME`)
+  - `references` that don't exist on this machine
+  - a note when `source.home` differs from this `$HOME` (paths aren't rewritten)
+- `--dry-run` prints the same checklist and changes nothing.
+- Exit 0 when every job imported, 1 when any was skipped.
+
+## Tests and checks
+
+- Unit tests for `FileBackend`: roundtrip, missing file, `0600` on create, refusal on `0644`, broken JSON → `Backend`, a concurrent writers test.
+- `open_backend` honours the setting; a non-Unix refusal test behind `cfg`.
+- CLI tests in `crates/kronloopctl/tests/` (follow the existing style there, with an isolated `KRONLOOP_DATA_DIR`, the `file` backend for secret tests, and never the real keyring or the real data dir): `secret set/list/delete/backend --move`, `doctor` against a temp data dir (fake job with a missing cwd/hook/secret), `export` → `import` roundtrip into a second temp data dir (fields equal, prompt equal, disabled, secret values absent, name clash skipped).
+- Gate: `cargo test --workspace` (or the capped command in KM-HANDOFF), `cargo clippy --workspace -- -D warnings`, `cargo fmt --check`, `pnpm typecheck`, and `pnpm vitest run` if A4 touches UI code.
+- **Never** run `pnpm tauri dev`, the real `kronloopctl`, or anything else against `~/.local/share/kronloop` (Jace's live data) or the real systemd user units. Tests use temp dirs and the fake scheduler the suite already has.
+
+## Lanes
+
+1. **Lane S (secrets): A + B.** It goes first, because C and D use `open_backend` and the secret list.
+2. **Lane D (doctor): C,** after S is merged.
+3. **Lane X (export/import): D,** after S is merged, alongside lane D.
+4. **Release v0.8.2:** version bump like `03cdd4a`, Linux .deb/.rpm built locally, `SHA256SUMS`, GitHub release. Push and release need Jace's word.
+
+## Done means
+
+On grndlab, as a new user:
+1. Install the 0.8.2 .deb.
+2. `kronloopctl doctor` says what's missing.
+3. `kronloopctl secret backend file --yes` and `secret set` the secrets.
+4. `kronloopctl import jobs.json` (exported on the laptop).
+5. `kronloopctl job run-now <job>` succeeds.
+
+Jace then enables the jobs on grndlab and disables them on the laptop.
