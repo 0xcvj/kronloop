@@ -198,8 +198,7 @@ async fn claude_checks(
 ) {
     let vars = env.vars();
     let Some(claude) = env.find("claude") else {
-        let shell = std::env::var_os("PATH")
-            .and_then(|p| health::find_program_in("claude", &p));
+        let shell = std::env::var_os("PATH").and_then(|p| health::find_program_in("claude", &p));
         let c = check(
             Level::Fail,
             "claude",
@@ -395,7 +394,9 @@ async fn linger_check(env: &UnitEnv) -> Check {
             return check(
                 Level::Warn,
                 "linger",
-                format!("Could not read linger for {user}: if it is off, jobs stop when you log out"),
+                format!(
+                    "Could not read linger for {user}: if it is off, jobs stop when you log out"
+                ),
             )
             .fix(fix)
         }
@@ -560,7 +561,9 @@ fn job_checks(
                 format!("{name}: prompt file {} is missing", prompt.display()),
             )
             .job(name)
-            .fix(format!("kronloopctl job update {name} --prompt-file <FILE>")),
+            .fix(format!(
+                "kronloopctl job update {name} --prompt-file <FILE>"
+            )),
         );
     }
     if let Some(cwd) = job.cwd.as_deref() {
@@ -732,7 +735,9 @@ pub fn print_text(checks: &[Check]) {
     match (fails, warns) {
         (0, 0) => println!("All checks passed."),
         (0, w) => println!("No failures, {w} warning(s)."),
-        (f, w) => println!("{f} problem(s) to fix, {w} warning(s). Jobs may not run until the failures are fixed."),
+        (f, w) => println!(
+            "{f} problem(s) to fix, {w} warning(s). Jobs may not run until the failures are fixed."
+        ),
     }
 }
 

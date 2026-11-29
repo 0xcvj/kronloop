@@ -74,16 +74,20 @@ fn fake_loginctl(td: &TempDir, linger: &str) {
 fn ctl(td: &TempDir) -> Command {
     let mut c = Command::cargo_bin("kronloopctl").unwrap();
     support::fake_env(&mut c, td);
-    c.env("KRONLOOP_TEST_KEYRING_FILE", td.path().join("fake-keyring.json"))
-        .env("KRONLOOP_DATA_DIR", data(td))
-        .env(
-            "KRONLOOP_TEST_UNIT_PATH",
-            format!("%h/.local/bin:{}", unit_bin(td).display()),
-        )
-        .env("USER", "tester")
-        .env_remove("CLAUDE_CODE_OAUTH_TOKEN")
-        .env_remove("KRONLOOP_RUN_ID")
-        .env("KRONLOOP_AGENT", "doctor-test");
+    c.env(
+        "KRONLOOP_TEST_KEYRING_FILE",
+        td.path().join("fake-keyring.json"),
+    )
+    .env("KRONLOOP_DATA_DIR", data(td))
+    .env(
+        "KRONLOOP_TEST_UNIT_PATH",
+        format!("%h/.local/bin:{}", unit_bin(td).display()),
+    )
+    .env("USER", "tester")
+    .env("KRONLOOP_FAKE_TZ_OFFSET_MIN", "60")
+    .env_remove("CLAUDE_CODE_OAUTH_TOKEN")
+    .env_remove("KRONLOOP_RUN_ID")
+    .env("KRONLOOP_AGENT", "doctor-test");
     c
 }
 
@@ -217,15 +221,28 @@ fn doctor_all_ok_exits_0_with_json_shape() {
         assert_eq!(keys, ["check", "fix", "job", "level", "message"], "{c}");
         assert!(["ok", "info", "warn", "fail"].contains(&c["level"].as_str().unwrap()));
     }
-    for id in ["claude", "claude_login", "scheduler", "linger", "secrets", "data"] {
+    for id in [
+        "claude",
+        "claude_login",
+        "scheduler",
+        "linger",
+        "secrets",
+        "data",
+    ] {
         assert_eq!(one(&report, id)["level"], "ok", "{report:#}");
     }
     let claude = one(&report, "claude")["message"].as_str().unwrap();
     assert!(claude.contains("9.9.9"), "{claude}");
     // The expiry from `claude auth status --json`, in device time.
     let login = one(&report, "claude_login")["message"].as_str().unwrap();
-    assert!(login.contains("the login ends 2026-12-0"), "{login}");
-    assert!(!login.contains("example.com"), "no account details: {login}");
+    assert!(
+        login.ends_with("the login ends 2026-12-04T14:13:46+01:00"),
+        "{login}"
+    );
+    assert!(
+        !login.contains("example.com"),
+        "no account details: {login}"
+    );
 }
 
 #[test]

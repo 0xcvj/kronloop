@@ -46,9 +46,7 @@ pub async fn run(rt: &Runtime, args: SetupArgs, json: bool) -> anyhow::Result<()
     println!("           Jobs that need a secret wait while it is locked.");
     println!("  file     A secrets file in the data folder, for servers nobody logs into.");
     println!("           Mode 0600: only your user can read it, like a Docker .env file.");
-    println!(
-        "The file belongs to your user, not root: jobs run as you, so they can read it."
-    );
+    println!("The file belongs to your user, not root: jobs run as you, so they can read it.");
     println!();
     println!("In use now: {}", secret::describe(current, rt));
     println!("Recommended here: {} ({why})", recommended.as_str());
@@ -56,11 +54,9 @@ pub async fn run(rt: &Runtime, args: SetupArgs, json: bool) -> anyhow::Result<()
     let choice = match args.secrets.as_deref() {
         Some(value) => StoreKind::parse(value)?,
         None if tty => ask_store(current, recommended)?,
-        None => {
-            return Err(usage(
-                "no terminal to ask on: pass --secrets keyring|file (and --yes to change the store)",
-            ))
-        }
+        None => return Err(usage(
+            "no terminal to ask on: pass --secrets keyring|file (and --yes to change the store)",
+        )),
     };
     choice.check_supported()?;
     if choice == current {
@@ -122,7 +118,10 @@ pub async fn run(rt: &Runtime, args: SetupArgs, json: bool) -> anyhow::Result<()
 /// `file` on Linux when no unlocked keyring can be reached, else `keyring`.
 async fn recommend(rt: &Runtime) -> (StoreKind, &'static str) {
     if !cfg!(target_os = "linux") {
-        return (StoreKind::Keyring, "the system keychain unlocks when you log in");
+        return (
+            StoreKind::Keyring,
+            "the system keychain unlocks when you log in",
+        );
     }
     let dirs = rt.dirs.clone();
     let probe = tokio::task::spawn_blocking(move || {
