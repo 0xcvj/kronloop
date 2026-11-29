@@ -214,6 +214,31 @@ pub enum SecretCmd {
         #[arg(long, short)]
         yes: bool,
     },
+    /// Move secret values out of a job's environment (`jobs.env`) into the
+    /// store in use; the job then gets them as secrets. Never prints values.
+    #[command(
+        long_about = "Move secret values out of a job's environment into the store in use.\n\n\
+For every env key whose name is a secret (the job's secrets, its Kronbot's \
+default secrets, or a known secret name) and that holds a value: the value \
+is written to the store, the key is removed from the job's environment and \
+added to the job's secrets. When the store already holds a different value \
+for that name, the key is left where it is. A job whose store write fails is \
+left unchanged. Doesn't work from inside a run.",
+        after_help = "Examples:\n  \
+kronloopctl secret adopt metrics-daily\n  \
+kronloopctl secret adopt --all --yes"
+    )]
+    Adopt {
+        /// The job (name or id).
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        job: Option<String>,
+        /// Every job.
+        #[arg(long)]
+        all: bool,
+        /// Don't ask (needed when stdin is not a terminal).
+        #[arg(long, short)]
+        yes: bool,
+    },
     /// Show the store in use, or switch it (`keyring` or `file`).
     Backend {
         /// The store to switch to; none = print the store in use.

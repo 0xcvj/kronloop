@@ -9,6 +9,8 @@ pub mod job_update;
 pub mod reconcile;
 pub mod resolve;
 pub mod secret;
+pub mod secret_adopt;
+pub mod secret_env;
 
 pub mod doctor;
 pub mod export;

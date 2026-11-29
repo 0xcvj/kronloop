@@ -503,3 +503,36 @@ fn a_secrets_file_others_can_read_fails() {
     assert_eq!(c["level"], "fail");
     assert_eq!(c["fix"], format!("chmod 600 {}", file.display()));
 }
+
+#[test]
+fn secret_value_in_job_env_warns_with_adopt_fix() {
+    let td = tempfile::tempdir().unwrap();
+    claude_on_unit_path(&td);
+    fake_loginctl(&td, "yes");
+    add_job(&td, "leaky");
+    add_job(&td, "tidy");
+    set_secret(&td, "GITHUB_TOKEN", "ghp-in-store");
+    let conn = db(&td);
+    conn.execute(
+        "UPDATE jobs SET env = '{\"GITHUB_TOKEN\":\"ghp-plain-value\",\"PLAIN\":\"x\"}' \
+         WHERE name = 'leaky'",
+        [],
+    )
+    .unwrap();
+    // A non-secret env key is no reason to warn.
+    conn.execute(
+        "UPDATE jobs SET env = '{\"PLAIN\":\"x\"}' WHERE name = 'tidy'",
+        [],
+    )
+    .unwrap();
+
+    let (code, report) = doctor_json(&td);
+    assert_eq!(code, 0, "a warning doesn't fail: {report:#}");
+    let warn = one(&report, "job_env_secret");
+    assert_eq!(warn["level"], "warn");
+    assert_eq!(warn["job"], "leaky");
+    assert_eq!(warn["fix"], "kronloopctl secret adopt leaky");
+    assert!(warn["message"].as_str().unwrap().contains("GITHUB_TOKEN"));
+    let raw = report.to_string();
+    assert!(!raw.contains("ghp-plain-value"), "a value was printed");
+}

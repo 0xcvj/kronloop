@@ -5,7 +5,9 @@ use crate::runtime::Runtime;
 pub async fn run(rt: &Runtime, args: JobGet, json: bool) -> anyhow::Result<()> {
     let j = job_by_ident(&rt.repo, &args.ident).await?;
     if json {
-        println!("{}", serde_json::to_string(&j)?);
+        // Secret-named env values never reach the output.
+        let shown = super::secret_env::for_output(rt, &j).await?;
+        println!("{}", serde_json::to_string(&shown)?);
     } else {
         let env_mode = match j.env_mode {
             kronloop_core::job::EnvMode::Inherit => "inherit",
