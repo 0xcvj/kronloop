@@ -11,9 +11,9 @@ pub mod resolve;
 pub mod secret;
 
 pub mod doctor;
-pub mod setup;
 pub mod export;
 pub mod import;
+pub mod setup;
 pub mod transfer;
 
 pub mod kronbot_create;
