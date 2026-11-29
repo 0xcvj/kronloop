@@ -5,7 +5,6 @@ use kronloop_core::db::Repo;
 use kronloop_core::job::{Job, JobPatch, NewJob};
 use kronloop_core::secrets;
 use serde::Serialize;
-use uuid::Uuid;
 
 #[derive(Debug, Serialize, thiserror::Error)]
 #[serde(tag = "kind", rename_all = "snake_case")]
