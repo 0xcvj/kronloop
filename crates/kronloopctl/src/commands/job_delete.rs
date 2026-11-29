@@ -4,7 +4,7 @@ use crate::exit::UsageError;
 use crate::runtime::Runtime;
 use kronloop_core::audit::job_events;
 
-pub async fn run(rt: &Runtime, args: JobDelete) -> anyhow::Result<()> {
+pub async fn run(rt: &Runtime, args: JobDelete, json: bool) -> anyhow::Result<()> {
     if !args.yes {
         return Err(anyhow::Error::new(UsageError::new(
             "refusing to delete without --yes",
@@ -15,6 +15,13 @@ pub async fn run(rt: &Runtime, args: JobDelete) -> anyhow::Result<()> {
     let _ = rt.scheduler.uninstall(&j.id);
     rt.repo.soft_delete_job(&rt.dirs, &j.id).await?;
     job_events::emit_job_delete(&*rt.audit_sink, &j.id, &j.name, &rt.ctx);
-    println!("deleted {}", j.id);
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({ "id": j.id, "name": j.name, "deleted": true })
+        );
+    } else {
+        println!("deleted {}", j.id);
+    }
     Ok(())
 }

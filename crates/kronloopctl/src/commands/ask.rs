@@ -18,7 +18,14 @@ pub async fn run(rt: &Runtime, cmd: AskCmd, json: bool) -> anyhow::Result<()> {
         AskCmd::Allow { id } => decide(rt, &id, AskDecision::Allowed, json).await,
         AskCmd::Deny { id } => decide(rt, &id, AskDecision::Denied, json).await,
         AskCmd::Rules(args) => rules(rt, args, json).await,
-        AskCmd::Again { id } => again(rt, &id).await,
+        AskCmd::Again { id } => {
+            if json {
+                return Err(anyhow::Error::new(UsageError::new(
+                    "`ask again` has no --json output",
+                )));
+            }
+            again(rt, &id).await
+        }
     }
 }
 

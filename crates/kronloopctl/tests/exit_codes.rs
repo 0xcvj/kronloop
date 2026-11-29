@@ -1,3 +1,5 @@
+mod support;
+
 use assert_cmd::Command;
 use tempfile::tempdir;
 
@@ -113,4 +115,60 @@ fn invalid_cron_exits_64() {
         "stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// With the fake scheduler: `disable` and `delete` always uninstall.
+fn ctl(td: &tempfile::TempDir, args: &[&str]) -> std::process::Output {
+    let mut c = Command::cargo_bin("kronloopctl").unwrap();
+    support::fake_env(&mut c, td);
+    c.args(["--data-dir", td.path().to_str().unwrap()])
+        .args(args)
+        .env_remove("KRONLOOP_RUN_ID")
+        .output()
+        .unwrap()
+}
+
+/// Commands with no JSON output refuse `--json` with a usage error and do
+/// nothing.
+#[test]
+fn json_on_a_command_without_json_output_exits_64() {
+    let td = data_dir();
+    let file = td.path().join("out.json");
+    for args in [
+        vec!["--json", "job", "run-now", "ec-1"],
+        vec!["--json", "export", "-o", file.to_str().unwrap()],
+        vec!["--json", "import", file.to_str().unwrap()],
+        vec!["--json", "ask", "again", "nope"],
+    ] {
+        let out = ctl(&td, &args);
+        assert_eq!(out.status.code(), Some(64), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("has no --json output"),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert!(!file.exists(), "export wrote nothing");
+}
+
+/// enable/disable/delete print one JSON object with `--json`.
+#[test]
+fn toggle_and_delete_print_json() {
+    let td = data_dir();
+    let json = |args: &[&str]| -> serde_json::Value {
+        let out = ctl(&td, args);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    // Already disabled: no scheduler call, `changed` false.
+    let v = json(&["--json", "job", "disable", "ec-1"]);
+    assert_eq!(v["name"], "ec-1");
+    assert_eq!(v["enabled"], false);
+    let v = json(&["--json", "job", "delete", "ec-1", "--yes"]);
+    assert_eq!(v["name"], "ec-1");
+    assert_eq!(v["deleted"], true);
 }

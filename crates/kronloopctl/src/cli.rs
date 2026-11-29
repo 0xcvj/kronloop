@@ -9,7 +9,14 @@ use std::path::PathBuf;
     long_about = "Kronloop CLI: manage scheduled agent CLI jobs and Kronbots.\n\n\
 Works on the same database and OS scheduler as the Kronloop app, so anything \
 you change here shows up in the app and fires on schedule without opening it.",
-    after_help = "Run `kronloopctl <command> --help` for details and examples, e.g. `kronloopctl kronbot --help`."
+    after_help = "Run `kronloopctl <command> --help` for details and examples, e.g. `kronloopctl kronbot --help`.\n\n\
+Exit codes:\n  \
+0   success\n  \
+1   doctor/setup: a check failed; import: something was skipped; export: something was left out; memory health: a bot at level Warn\n  \
+2   runtime error (database, file, scheduler, job not found, `job run-now` when the runner fails); also arguments the parser rejects (unknown flag, missing argument)\n  \
+3   memory health: a bot at level Error\n  \
+64  usage error (a bad value such as a cron line, a missing --yes, a change refused inside a run, no --json output)\n\
+The runner (kronloop-run) exits 5 when a run of the same job is still going."
 )]
 pub struct Cli {
     /// Audit-log agent name (default: cli). Recorded in AuditContext::Cli.
