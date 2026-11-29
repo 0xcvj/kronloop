@@ -211,7 +211,7 @@ Moving jobs to another machine, so they never run on both at once:
 
 1. On the old machine: `kronloopctl export -o jobs.json`, then `kronloopctl job disable <job>` for each job.
 2. On the new machine: `kronloopctl import jobs.json --enable`, set the secrets it lists, run `kronloopctl doctor`.
-3. Start each job once: `systemctl --user start kronloop-<name>-<id>.service` (see `systemctl --user list-timers 'kronloop-*'`).
+3. Start each job once: `systemctl --user start kronloop-<job-name-slug>-<job-id>.service` (see `systemctl --user list-timers 'kronloop-*'`).
 4. Check the run: `systemctl --user status` on that service, and the run in the app's History or its log in the data folder's `logs/`.
 
 Exit codes (also in `kronloopctl --help`):
