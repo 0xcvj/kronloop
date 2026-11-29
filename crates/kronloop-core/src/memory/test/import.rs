@@ -790,16 +790,19 @@ pub(crate) mod tests {
         assert!(big.is_file(), "nothing moved");
         assert_eq!(count(&fx).await, 0, "nothing imported");
         // A link to a good file is not a regular file: refused too.
-        let good = draft_file(&fx, "good.md");
-        let link = dir.join("link.md");
-        std::os::unix::fs::symlink(&good, &link).unwrap();
-        assert!(matches!(
-            fx.repo
-                .import_questions(&fx.dirs, &fx.bot, &link, false)
-                .await,
-            Err(CoreError::Validation { .. })
-        ));
-        assert!(good.is_file() && link.exists());
-        assert_eq!(count(&fx).await, 0);
+        #[cfg(unix)]
+        {
+            let good = draft_file(&fx, "good.md");
+            let link = dir.join("link.md");
+            std::os::unix::fs::symlink(&good, &link).unwrap();
+            assert!(matches!(
+                fx.repo
+                    .import_questions(&fx.dirs, &fx.bot, &link, false)
+                    .await,
+                Err(CoreError::Validation { .. })
+            ));
+            assert!(good.is_file() && link.exists());
+            assert_eq!(count(&fx).await, 0);
+        }
     }
 }

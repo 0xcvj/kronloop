@@ -1,4 +1,6 @@
-use crate::driver::{RealCommandRunner, SchedulerDriver};
+#[cfg(target_os = "linux")]
+use crate::driver::RealCommandRunner;
+use crate::driver::SchedulerDriver;
 use anyhow::Result;
 
 pub fn default_driver() -> Result<Box<dyn SchedulerDriver>> {

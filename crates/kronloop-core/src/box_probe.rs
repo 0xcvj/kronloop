@@ -6,6 +6,7 @@
 pub const PROBE_ENV: &str = "KRONLOOP_BOX_PROBE";
 
 /// How long the Linux probe may take.
+#[cfg(target_os = "linux")]
 const PROBE_CAP: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// `Ok` when the box can start here; `Err` says why not.

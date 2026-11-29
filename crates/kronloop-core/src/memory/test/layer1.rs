@@ -311,6 +311,7 @@ impl Repo {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::super::import::tests::{fixture_text, memory};
+    #[cfg(unix)]
     use super::super::questions::entity_text;
     use super::*;
     use crate::memory::index::test_support::{fm, ms, Fixture};
@@ -425,6 +426,7 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(results, 2);
     }
+    #[cfg(unix)]
     #[tokio::test]
     async fn entity_text_refuses_symlinked_file() {
         let fx = with_owner_questions().await;
@@ -474,6 +476,7 @@ pub(crate) mod tests {
         assert_eq!(entity_text(&fx.memory_dir(), &ci), None);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn layer1_ignores_symlinked_index() {
         let fx = with_owner_questions().await;

@@ -169,12 +169,13 @@ mod tests {
     #[test]
     fn detached_other_drivers_spawn_without_the_runner() {
         let fake = Fake::default();
+        // `/bin/sh` exists on Linux and macOS; `/bin/true` is missing on macOS.
         start_detached(
             &fake,
             DriverKind::Cron,
-            Path::new("/bin/true"),
+            Path::new("/bin/sh"),
             "unused",
-            &[],
+            &["-c", "exit 0"],
         )
         .unwrap();
         assert!(fake.calls.lock().unwrap().is_empty());
