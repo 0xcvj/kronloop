@@ -366,6 +366,32 @@ fn adopt_moves_secret_values_out_of_the_job_env() {
         detail["extra"]["fields"],
         serde_json::json!(["env", "secret_keys"])
     );
+    // And the app's `allow_list_change` row for the added name (after the
+    // one `job add --secrets` wrote).
+    let rows: i64 = db(&td)
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE action = 'allow_list_change'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 2);
+    let (ctx, detail): (String, String) = db(&td)
+        .query_row(
+            "SELECT context_kind, detail FROM audit_log WHERE action = 'allow_list_change' \
+             ORDER BY id DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(ctx, "cli");
+    let detail: serde_json::Value = serde_json::from_str(&detail).unwrap();
+    assert_eq!(detail["old"], serde_json::json!(["NTFY_TOPIC"]));
+    assert_eq!(
+        detail["new"],
+        serde_json::json!(["NTFY_TOPIC", "GITHUB_TOKEN"])
+    );
+    assert_eq!(detail["cli_agent"], "secret-test");
 
     // Again: nothing left to move.
     ctl(&td)
@@ -426,4 +452,80 @@ fn adopt_keeps_a_value_that_differs_and_a_failed_write_changes_nothing() {
     let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
     assert!(text.contains("second: unchanged"), "{text}");
     assert_eq!(job_row(&td, "second"), before);
+}
+
+/// A pseudo-terminal: (master, slave). The slave is a real terminal, so the
+/// hidden prompt runs as it does for a person, without one on the test.
+fn pty() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
+    use std::os::fd::FromRawFd;
+    // SAFETY: plain libc pty calls; every result is checked, and each fd is
+    // owned exactly once.
+    unsafe {
+        let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        assert!(master >= 0, "posix_openpt");
+        assert_eq!(libc::grantpt(master), 0);
+        assert_eq!(libc::unlockpt(master), 0);
+        let name = libc::ptsname(master);
+        assert!(!name.is_null());
+        let slave = libc::open(name, libc::O_RDWR | libc::O_NOCTTY);
+        assert!(slave >= 0, "open slave");
+        (
+            std::os::fd::OwnedFd::from_raw_fd(master),
+            std::os::fd::OwnedFd::from_raw_fd(slave),
+        )
+    }
+}
+
+fn echo_on(fd: &std::os::fd::OwnedFd) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut term: libc::termios = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { libc::tcgetattr(fd.as_raw_fd(), &mut term) }, 0);
+    term.c_lflag & libc::ECHO != 0
+}
+
+#[test]
+fn ctrl_c_in_the_hidden_prompt_restores_echo_and_exits_130() {
+    use std::io::Read;
+    let td = tempfile::tempdir().unwrap();
+    ctl(&td)
+        .args(["secret", "backend", "file", "--yes"])
+        .assert()
+        .success();
+
+    let (_master, slave) = pty();
+    assert!(echo_on(&slave));
+    let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("kronloopctl"));
+    cmd.env("PATH", support::fake_systemd(&td))
+        .env("XDG_CONFIG_HOME", td.path().join("config"))
+        .env("HOME", td.path().join("home"))
+        .env("KRONLOOP_TEST_KEYRING_FILE", stand_in(&td))
+        .env("KRONLOOP_DATA_DIR", data(&td))
+        .env_remove("KRONLOOP_RUN_ID")
+        .env_remove("FAKE_SYSTEMD_FAIL")
+        .env("KRONLOOP_AGENT", "secret-test")
+        .args(["secret", "set", "API_KEY"])
+        .stdin(std::process::Stdio::from(slave.try_clone().unwrap()))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+
+    // The prompt is printed once the handler is armed and echo is off.
+    let mut stderr = child.stderr.take().unwrap();
+    let mut seen = Vec::new();
+    let mut buf = [0u8; 256];
+    while !String::from_utf8_lossy(&seen).contains("Value for API_KEY: ") {
+        let n = stderr.read(&mut buf).unwrap();
+        assert!(n > 0, "no prompt: {}", String::from_utf8_lossy(&seen));
+        seen.extend_from_slice(&buf[..n]);
+    }
+    assert!(
+        !echo_on(&slave),
+        "echo should be off while the prompt is open"
+    );
+
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(130), "status {status:?}");
+    assert!(echo_on(&slave), "echo must be back on after Ctrl-C");
+    assert_eq!(list_json(&td)["secrets"].as_array().map(Vec::len), Some(0));
 }

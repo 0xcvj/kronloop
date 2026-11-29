@@ -255,30 +255,233 @@ pub(crate) fn confirm(question: &str) -> anyhow::Result<bool> {
     ))
 }
 
-/// Reads one line from the terminal with echo off.
+/// Reads one line from the terminal with echo off. The terminal settings
+/// come back on every path: a normal return, an error or a panic (the
+/// [`hidden::HiddenInput`] guard), and Ctrl-C (a SIGINT handler that restores them and
+/// exits 130).
 #[cfg(unix)]
 fn prompt_hidden(prompt: &str) -> anyhow::Result<String> {
+    let _hidden = hidden::HiddenInput::new(libc::STDIN_FILENO)?;
     eprint!("{prompt}");
     std::io::stderr().flush()?;
-    let fd = libc::STDIN_FILENO;
-    // SAFETY: termios is plain data; tcgetattr fills it for a valid fd.
-    let mut term: libc::termios = unsafe { std::mem::zeroed() };
-    if unsafe { libc::tcgetattr(fd, &mut term) } != 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    let original = term;
-    term.c_lflag &= !libc::ECHO;
-    term.c_lflag |= libc::ECHONL;
-    // SAFETY: valid fd and a termios read from it.
-    if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &term) } != 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
     let mut line = String::new();
-    let read = std::io::stdin().lock().read_line(&mut line);
-    // SAFETY: restores the settings read above.
-    unsafe { libc::tcsetattr(fd, libc::TCSANOW, &original) };
-    read?;
+    std::io::stdin().lock().read_line(&mut line)?;
     Ok(line.trim_end_matches(['\n', '\r']).to_string())
+}
+
+#[cfg(unix)]
+pub(crate) mod hidden {
+    use std::cell::UnsafeCell;
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+
+    /// The terminal settings of `fd` now.
+    fn read_termios(fd: libc::c_int) -> std::io::Result<libc::termios> {
+        // SAFETY: termios is plain data; tcgetattr fills it for a valid fd.
+        let mut term: libc::termios = unsafe { std::mem::zeroed() };
+        if unsafe { libc::tcgetattr(fd, &mut term) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(term)
+    }
+
+    /// The hidden prompt's state: the SIGINT handler is armed before echo
+    /// goes off, and on drop echo comes back before the handler is removed
+    /// (fields drop in order), so Ctrl-C finds echo on or a handler that
+    /// turns it on.
+    pub(crate) struct HiddenInput {
+        _echo: EchoOff,
+        _sigint: RestoreOnSigint,
+    }
+
+    impl HiddenInput {
+        pub(crate) fn new(fd: libc::c_int) -> std::io::Result<Self> {
+            let original = read_termios(fd)?;
+            let sigint = RestoreOnSigint::arm(fd, original)?;
+            let echo = EchoOff::new(fd, original)?;
+            Ok(Self {
+                _echo: echo,
+                _sigint: sigint,
+            })
+        }
+    }
+
+    /// Echo off on `fd` until dropped; drop puts `original` back, also when
+    /// the prompt fails or panics.
+    pub(crate) struct EchoOff {
+        fd: libc::c_int,
+        original: libc::termios,
+    }
+
+    impl EchoOff {
+        pub(crate) fn new(fd: libc::c_int, original: libc::termios) -> std::io::Result<Self> {
+            let mut term = original;
+            term.c_lflag &= !libc::ECHO;
+            term.c_lflag |= libc::ECHONL;
+            // SAFETY: valid fd and a termios read from it.
+            if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &term) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(Self { fd, original })
+        }
+    }
+
+    impl Drop for EchoOff {
+        fn drop(&mut self) {
+            // SAFETY: restores the settings read before echo went off.
+            unsafe { libc::tcsetattr(self.fd, libc::TCSANOW, &self.original) };
+        }
+    }
+
+    /// The settings the SIGINT handler restores. Written only while the
+    /// handler is not armed; the handler reads it only after `ARMED`.
+    struct Saved(UnsafeCell<std::mem::MaybeUninit<libc::termios>>);
+    // SAFETY: see the access rule on `Saved`.
+    unsafe impl Sync for Saved {}
+
+    static SAVED: Saved = Saved(UnsafeCell::new(std::mem::MaybeUninit::uninit()));
+    static SAVED_FD: AtomicI32 = AtomicI32::new(-1);
+    static ARMED: AtomicBool = AtomicBool::new(false);
+
+    /// Only async-signal-safe calls: tcsetattr, write, _exit.
+    extern "C" fn on_sigint(_sig: libc::c_int) {
+        if ARMED.load(Ordering::SeqCst) {
+            let fd = SAVED_FD.load(Ordering::SeqCst);
+            // SAFETY: SAVED was written before ARMED was set.
+            unsafe {
+                libc::tcsetattr(fd, libc::TCSANOW, (*SAVED.0.get()).as_ptr());
+                libc::write(libc::STDERR_FILENO, b"\n".as_ptr().cast(), 1);
+            }
+        }
+        // SAFETY: _exit is async-signal-safe.
+        unsafe { libc::_exit(130) };
+    }
+
+    /// While alive, Ctrl-C restores `original` on `fd` and exits 130. Drop
+    /// puts the previous SIGINT action back.
+    pub(crate) struct RestoreOnSigint {
+        previous: libc::sigaction,
+    }
+
+    impl RestoreOnSigint {
+        pub(crate) fn arm(fd: libc::c_int, original: libc::termios) -> std::io::Result<Self> {
+            // SAFETY: the handler is not armed, so nothing reads SAVED now.
+            unsafe { (*SAVED.0.get()).write(original) };
+            SAVED_FD.store(fd, Ordering::SeqCst);
+            ARMED.store(true, Ordering::SeqCst);
+            // SAFETY: sigaction is plain data; a valid handler and signal.
+            let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+            action.sa_sigaction = on_sigint as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            unsafe { libc::sigemptyset(&mut action.sa_mask) };
+            let mut previous: libc::sigaction = unsafe { std::mem::zeroed() };
+            if unsafe { libc::sigaction(libc::SIGINT, &action, &mut previous) } != 0 {
+                ARMED.store(false, Ordering::SeqCst);
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(Self { previous })
+        }
+    }
+
+    impl Drop for RestoreOnSigint {
+        fn drop(&mut self) {
+            // SAFETY: puts back the action saved in `arm`.
+            unsafe { libc::sigaction(libc::SIGINT, &self.previous, std::ptr::null_mut()) };
+            ARMED.store(false, Ordering::SeqCst);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::sync::Mutex;
+
+        /// The SIGINT action is process-wide: one test at a time.
+        static SERIAL: Mutex<()> = Mutex::new(());
+
+        fn sigint_handler() -> libc::sighandler_t {
+            let mut now: libc::sigaction = unsafe { std::mem::zeroed() };
+            assert_eq!(
+                unsafe { libc::sigaction(libc::SIGINT, std::ptr::null(), &mut now) },
+                0
+            );
+            now.sa_sigaction
+        }
+
+        /// A pseudo-terminal: (master, slave). The slave is a real terminal,
+        /// so tcgetattr/tcsetattr work without one attached to the test.
+        fn pty() -> (libc::c_int, libc::c_int) {
+            // SAFETY: plain libc pty calls; every result is checked.
+            unsafe {
+                let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+                assert!(master >= 0, "posix_openpt");
+                assert_eq!(libc::grantpt(master), 0);
+                assert_eq!(libc::unlockpt(master), 0);
+                let name = libc::ptsname(master);
+                assert!(!name.is_null());
+                let slave = libc::open(name, libc::O_RDWR | libc::O_NOCTTY);
+                assert!(slave >= 0, "open slave");
+                (master, slave)
+            }
+        }
+
+        fn lflag(fd: libc::c_int) -> libc::tcflag_t {
+            let mut term: libc::termios = unsafe { std::mem::zeroed() };
+            assert_eq!(unsafe { libc::tcgetattr(fd, &mut term) }, 0);
+            term.c_lflag
+        }
+
+        #[test]
+        fn echo_and_sigint_action_come_back_on_drop() {
+            let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+            let (master, slave) = pty();
+            let before = sigint_handler();
+            assert_ne!(lflag(slave) & libc::ECHO, 0);
+            {
+                let _guard = HiddenInput::new(slave).unwrap();
+                assert_eq!(lflag(slave) & libc::ECHO, 0);
+                assert_eq!(
+                    sigint_handler(),
+                    on_sigint as extern "C" fn(libc::c_int) as libc::sighandler_t
+                );
+            }
+            assert_ne!(lflag(slave) & libc::ECHO, 0);
+            assert_eq!(sigint_handler(), before);
+            assert!(!ARMED.load(Ordering::SeqCst));
+            unsafe {
+                libc::close(slave);
+                libc::close(master);
+            }
+        }
+
+        #[test]
+        fn echo_comes_back_on_a_panic() {
+            let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+            let (master, slave) = pty();
+            let result = std::panic::catch_unwind(|| {
+                let _guard = HiddenInput::new(slave).unwrap();
+                panic!("prompt failed");
+            });
+            assert!(result.is_err());
+            assert_ne!(lflag(slave) & libc::ECHO, 0);
+            unsafe {
+                libc::close(slave);
+                libc::close(master);
+            }
+        }
+
+        #[test]
+        fn not_a_terminal_is_an_error_and_changes_nothing() {
+            let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+            let before = sigint_handler();
+            let mut fds = [0; 2];
+            assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+            assert!(HiddenInput::new(fds[0]).is_err());
+            assert_eq!(sigint_handler(), before);
+            unsafe {
+                libc::close(fds[0]);
+                libc::close(fds[1]);
+            }
+        }
+    }
 }
 
 #[cfg(not(unix))]

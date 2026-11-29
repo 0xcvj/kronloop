@@ -192,5 +192,12 @@ async fn adopt_one(
     }
     let updated = rt.repo.update_job(&rt.dirs, &job.id, patch).await?;
     job_events::emit_job_update(&*rt.audit_sink, &updated.id, &fields, &rt.ctx);
+    job_events::emit_allow_list_change_if_changed(
+        &*rt.audit_sink,
+        &updated.id,
+        &job.secret_keys,
+        &updated.secret_keys,
+        &rt.ctx,
+    );
     Ok(out)
 }

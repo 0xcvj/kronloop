@@ -155,19 +155,32 @@ pub fn home() -> String {
 }
 
 /// Absolute or `~/` paths in a prompt, by a simple pattern: a word that
-/// starts with `/` or `~/` (not `//`), with quotes, brackets and trailing
-/// punctuation trimmed.
+/// starts with `~/`, or with `/` (not `//`) and has at least two segments
+/// (`/a/b`). Quotes, brackets and trailing punctuation are trimmed. URLs
+/// (`scheme://`), a lone `/`, one-segment words (`/x`, `/x/`, slash
+/// commands) and regex-like words (`\`, `^`, `$`) are not paths.
 pub fn prompt_paths(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for word in text.split(|c: char| c.is_whitespace() || "\"'`()<>[]{},;|".contains(c)) {
         let word = word.trim_end_matches(['.', ':', '!', '?']);
-        let is_path = (word.starts_with('/') && word.len() > 1 && !word.starts_with("//"))
-            || (word.starts_with("~/") && word.len() > 2);
-        if is_path && !out.iter().any(|p| p == word) {
+        if is_prompt_path(word) && !out.iter().any(|p| p == word) {
             out.push(word.to_string());
         }
     }
     out
+}
+
+fn is_prompt_path(word: &str) -> bool {
+    if word.contains("://") || word.contains(['\\', '^', '$']) {
+        return false;
+    }
+    if let Some(rest) = word.strip_prefix("~/") {
+        return !rest.is_empty();
+    }
+    if !word.starts_with('/') || word.starts_with("//") {
+        return false;
+    }
+    word.split('/').filter(|s| !s.is_empty()).count() >= 2
 }
 
 /// A reference as a path on this machine (`~/` against this `$HOME`).
@@ -229,5 +242,45 @@ mod tests {
             prompt_paths(text),
             vec!["/home/a/notes.md", "~/scripts/run.sh", "/etc/x"]
         );
+    }
+
+    #[test]
+    fn prompt_paths_on_real_looking_prompt_lines() {
+        let cases: &[(&str, &[&str])] = &[
+            // A space ends the word: the pattern cannot see a path with
+            // spaces whole (a known limit, unchanged).
+            (
+                "Read ~/Obsidian/obsidian-brain/2 - Live Logs/ACTIONS_LOG.md first.",
+                &["~/Obsidian/obsidian-brain/2"],
+            ),
+            (
+                "Write the summary to /home/jace/notes/daily.md.",
+                &["/home/jace/notes/daily.md"],
+            ),
+            (
+                "Post it to https://ntfy.sh/my-topic/x and see http://localhost:8080/api/v1.",
+                &[],
+            ),
+            ("Fetch file:///home/jace/report.html for the layout.", &[]),
+            ("Use the docs at <https://docs.example.com/a/b>.", &[]),
+            ("Split the path on / and keep the last part.", &[]),
+            ("Run /compact when the context is long, or /help.", &[]),
+            ("Match lines with /error/ or /^WARN.*$/ and /\\d+/.", &[]),
+            (
+                "Logs live in /var/log/kronloop/, backups in /data/backups.",
+                &["/var/log/kronloop/", "/data/backups"],
+            ),
+            (
+                "Check (/etc/ssh/sshd_config) and \"~/.config/app/settings.json\"!",
+                &["/etc/ssh/sshd_config", "~/.config/app/settings.json"],
+            ),
+            ("Is /srv/www/index.html there?", &["/srv/www/index.html"]),
+            ("Only ~/ itself, nothing after it.", &[]),
+            ("Same file twice: /a/b.md and /a/b.md: once.", &["/a/b.md"]),
+            ("A share: //server/share/x is not a local path.", &[]),
+        ];
+        for (line, want) in cases {
+            assert_eq!(&prompt_paths(line), want, "line: {line}");
+        }
     }
 }
