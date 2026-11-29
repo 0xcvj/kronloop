@@ -7,14 +7,18 @@
 //! the unit's `PATH` and `HOME`, not this shell's environment, so a login or
 //! token exported in `.bashrc` can't make the check pass.
 use crate::runtime::Runtime;
-use kronloop_core::audit::AuditingBackend;
+use kronloop_core::audit::{AuditContext, AuditingBackend};
 use kronloop_core::health::{self, ProbeResult};
 use kronloop_core::job::Job;
 use kronloop_core::kronbot::Kronbot;
 use kronloop_core::secrets::{self, SecretState, StoreKind};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
+
+/// The longest doctor waits for the secret store or the scheduler to answer.
+const ANSWER_LIMIT: Duration = Duration::from_secs(3);
 
 /// The secret that gives unattended runs their own Claude login.
 pub const TOKEN_SECRET: &str = "CLAUDE_CODE_OAUTH_TOKEN";
@@ -166,14 +170,15 @@ pub async fn collect(rt: &Runtime) -> anyhow::Result<Vec<Check>> {
 
     let mut out = Vec::new();
     let store = secrets::store_kind(&rt.repo).await?;
-    let backend = AuditingBackend::new(
+    let backend = Arc::new(AuditingBackend::new(
         secrets::open_backend(&rt.repo, &rt.dirs).await?,
         rt.audit_sink.clone(),
         secrets::known_name_lookup(rt.repo.pool.clone()),
-    );
+    ));
 
-    claude_checks(&env, &enabled, &backend, rt, &mut out).await;
-    out.push(scheduler_check(rt, enabled.len()));
+    claude_checks(&env, &enabled, &*backend, rt, &mut out).await;
+    out.push(scheduler_check(rt, enabled.len()).await);
+    out.extend(unit_drift_checks(rt, &jobs));
     if cfg!(target_os = "linux") {
         out.push(linger_check(&env).await);
     }
@@ -183,8 +188,23 @@ pub async fn collect(rt: &Runtime) -> anyhow::Result<Vec<Check>> {
         out.extend(box_tool_checks(&env, &enabled));
     }
     let known = rt.repo.list_known_secret_names().await?;
+    // After one read gets no answer, the store is stuck: later jobs don't
+    // wait again.
+    let mut store_stuck = false;
     for view in &enabled {
-        out.extend(job_checks(view, &backend, rt, &known));
+        let states = if store_stuck {
+            None
+        } else {
+            secret_states_within(
+                backend.clone(),
+                view.secrets.clone(),
+                rt.ctx.clone(),
+                ANSWER_LIMIT,
+            )
+            .await
+        };
+        store_stuck = states.is_none();
+        out.extend(job_checks(view, states, &known));
     }
     out.extend(token_info(&enabled));
     Ok(out)
@@ -325,12 +345,27 @@ fn local_time(text: &str) -> Option<String> {
     kronloop_core::memory::localtime::rfc3339_local(t.timestamp_millis())
 }
 
-fn scheduler_check(rt: &Runtime, enabled: usize) -> Check {
+async fn scheduler_check(rt: &Runtime, enabled: usize) -> Check {
     let name = if cfg!(target_os = "macos") {
         "launchd"
     } else {
         "systemd user timers"
     };
+    // Reading the unit folder works even when no user manager runs; a real
+    // call proves timers can fire.
+    if cfg!(target_os = "linux") {
+        if let Err(problem) = systemd_user_manager_answers().await {
+            return check(
+                Level::Fail,
+                "scheduler",
+                format!("The systemd user manager doesn't answer ({problem}): timers can't fire"),
+            )
+            .fix(format!(
+                "systemctl --user status   (on a server, also: sudo loginctl enable-linger {})",
+                user_name()
+            ));
+        }
+    }
     match tokio::task::block_in_place(|| rt.scheduler.list()) {
         Ok(units) => check(
             Level::Ok,
@@ -350,6 +385,108 @@ fn scheduler_check(rt: &Runtime, enabled: usize) -> Check {
         } else {
             "systemctl --user status"
         }),
+    }
+}
+
+/// `systemctl --user show-environment`, the same `systemctl` the scheduler
+/// driver calls (this process's PATH), within [`ANSWER_LIMIT`]. Its output
+/// is the manager's environment, which can hold secrets: never read.
+async fn systemd_user_manager_answers() -> Result<(), String> {
+    let run = tokio::process::Command::new("systemctl")
+        .args(["--user", "show-environment"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(ANSWER_LIMIT, run).await {
+        Ok(Ok(out)) if out.status.success() => Ok(()),
+        Ok(Ok(out)) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            Err(stderr
+                .lines()
+                .next()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("systemctl exited with {}", out.status)))
+        }
+        Ok(Err(e)) => Err(format!("can't run systemctl: {e}")),
+        Err(_) => Err("no answer in 3 seconds".into()),
+    }
+}
+
+/// P3: units on disk that differ from what this version writes (after an
+/// upgrade, or when the runner moved). `reconcile` rewrites them.
+fn unit_drift_checks(rt: &Runtime, jobs: &[Job]) -> Vec<Check> {
+    let drift = match tokio::task::block_in_place(|| rt.scheduler.unit_drift(jobs, &rt.runner_path))
+    {
+        Ok(Some(drift)) => drift,
+        // This scheduler has no drift check (launchd).
+        Ok(None) => return Vec::new(),
+        Err(e) => {
+            return vec![check(
+                Level::Warn,
+                "job_unit",
+                format!("Couldn't compare the scheduler units with this version: {e:#}"),
+            )
+            .fix("kronloopctl reconcile")]
+        }
+    };
+    if drift.is_empty() {
+        let any = jobs.iter().any(|j| j.enabled && j.deleted_at.is_none());
+        return if any {
+            vec![check(
+                Level::Ok,
+                "job_unit",
+                "Scheduler units match this version of Kronloop",
+            )]
+        } else {
+            Vec::new()
+        };
+    }
+    drift
+        .into_iter()
+        .map(|d| {
+            let what = if d.missing {
+                "is missing"
+            } else {
+                "differs from what this version writes"
+            };
+            let c = match d.name.as_deref() {
+                Some(name) => check(
+                    Level::Warn,
+                    "job_unit",
+                    format!("{name}: its scheduler unit {what}"),
+                )
+                .job(name),
+                None => check(
+                    Level::Warn,
+                    "job_unit",
+                    format!("The shared failure recorder ({}) {what}", d.unit),
+                ),
+            };
+            c.fix("kronloopctl reconcile")
+        })
+        .collect()
+}
+
+/// S3: a job's secret reads, within `limit` like the store check. `None`
+/// when the store gave no answer in time.
+async fn secret_states_within(
+    backend: Arc<dyn secrets::SecretBackend>,
+    names: Vec<String>,
+    ctx: AuditContext,
+    limit: Duration,
+) -> Option<Vec<(String, SecretState)>> {
+    if names.is_empty() {
+        return Some(Vec::new());
+    }
+    let read = tokio::task::spawn_blocking(move || secrets::secret_states(&*backend, &names, &ctx));
+    match tokio::time::timeout(limit, read).await {
+        Ok(Ok(states)) => Some(states),
+        // The read panicked: report it like a store without an answer.
+        Ok(Err(_)) | Err(_) => None,
     }
 }
 
@@ -547,8 +684,7 @@ fn box_tool_checks(env: &UnitEnv, jobs: &[JobView<'_>]) -> Vec<Check> {
 
 fn job_checks(
     view: &JobView<'_>,
-    backend: &dyn secrets::SecretBackend,
-    rt: &Runtime,
+    secret_states: Option<Vec<(String, SecretState)>>,
     known: &[String],
 ) -> Vec<Check> {
     let job = view.job;
@@ -622,7 +758,20 @@ fn job_checks(
             )),
         );
     }
-    for (secret, state) in secrets::secret_states(backend, &view.secrets, &rt.ctx) {
+    if secret_states.is_none() {
+        out.push(
+            check(
+                Level::Warn,
+                "job_secret",
+                format!(
+                    "{name}: can't check secret {}: the store gave no answer in 3 seconds",
+                    view.secrets.join(", ")
+                ),
+            )
+            .job(name),
+        );
+    }
+    for (secret, state) in secret_states.unwrap_or_default() {
         let line = match state {
             SecretState::Set => continue,
             SecretState::Missing => check(
@@ -797,4 +946,61 @@ pub fn exit_for(checks: &[Check]) -> anyhow::Result<()> {
         std::process::exit(1);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kronloop_core::secrets::{SecretBackend, SecretResult};
+    use std::sync::mpsc;
+    use std::sync::Mutex;
+
+    /// A store whose reads wait until the test lets them go.
+    struct Stuck(Mutex<mpsc::Receiver<()>>);
+
+    impl SecretBackend for Stuck {
+        fn set_with_context(&self, _: &str, _: &str, _: &AuditContext) -> SecretResult<()> {
+            Ok(())
+        }
+        fn get_with_context(&self, _: &str, _: &AuditContext) -> SecretResult<Option<String>> {
+            let _ = self.0.lock().unwrap().recv();
+            Ok(None)
+        }
+        fn delete_with_context(&self, _: &str, _: &AuditContext) -> SecretResult<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn secret_reads_give_up_when_the_store_does_not_answer() {
+        let (release, wait) = mpsc::channel();
+        let backend: Arc<dyn SecretBackend> = Arc::new(Stuck(Mutex::new(wait)));
+        let states = secret_states_within(
+            backend,
+            vec!["NTFY_TOPIC".into()],
+            AuditContext::Unknown,
+            Duration::from_millis(50),
+        )
+        .await;
+        assert!(states.is_none());
+        // Let the stuck read end so the runtime can shut down.
+        release.send(()).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn secret_reads_that_answer_are_returned() {
+        let backend: Arc<dyn SecretBackend> =
+            Arc::new(kronloop_core::secrets::InMemoryBackend::new());
+        backend.set("SET", "x").unwrap();
+        let states = secret_states_within(
+            backend,
+            vec!["SET".into(), "MISSING".into()],
+            AuditContext::Unknown,
+            ANSWER_LIMIT,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(states[0], (ref n, SecretState::Set) if n == "SET"));
+        assert!(matches!(states[1], (ref n, SecretState::Missing) if n == "MISSING"));
+    }
 }
