@@ -15,7 +15,13 @@
 //   --target=<t>    Target triple to build for (default: host triple).
 //                   `universal-apple-darwin` builds aarch64 + x86_64 and merges
 //                   each sidecar with `lipo` (macOS only), as Tauri's universal
-//                   bundle expects `<name>-universal-apple-darwin`.
+//                   bundle expects `<name>-universal-apple-darwin`. It also
+//                   copies each per-arch binary to `<name>-aarch64-apple-darwin`
+//                   and `<name>-x86_64-apple-darwin`: `tauri build --target
+//                   universal-apple-darwin` compiles the app crate once per
+//                   arch, and both src-tauri/build.rs and tauri-build look for
+//                   `binaries/<name>-$TARGET` with TARGET set to that arch.
+//                   All three files are kept; only other triples are removed.
 //
 // Environment variables:
 //   TAURI_ENV_TARGET_TRIPLE   If set (as Tauri sets it for hooks), used as the
@@ -43,72 +49,95 @@ function capture(cmd, args) {
   return (res.stdout || '').trim();
 }
 
-const args = process.argv.slice(2);
-const release = args.includes('--release');
-const targetArg = args.find((a) => a.startsWith('--target='));
-const target =
-  (targetArg && targetArg.split('=')[1]) ||
-  process.env.TAURI_ENV_TARGET_TRIPLE ||
-  capture('rustc', ['--print', 'host-tuple']) ||
-  // Fallback for rustc < 1.84 that lacks --print host-tuple
-  (capture('rustc', ['-vV']).split('\n').find((l) => l.startsWith('host:')) || '')
-    .split(/\s+/)[1];
-
-if (!target) {
-  console.error('[stage-sidecar] could not determine target triple');
-  process.exit(1);
-}
-
-const isWindows = target.includes('windows');
-const exe = isWindows ? '.exe' : '';
-const profile = release ? 'release' : 'debug';
+const UNIVERSAL = 'universal-apple-darwin';
+const MAC_ARCHES = ['aarch64-apple-darwin', 'x86_64-apple-darwin'];
 
 // Every binary bundled next to the app. kronloopctl must sit beside
 // kronloop-run: it resolves the runner as its own sibling (release builds
 // have no other fallback), so both ship in the same bin dir.
-const SIDECARS = ['kronloop-run', 'kronloopctl'];
+export const SIDECARS = ['kronloop-run', 'kronloopctl'];
 
-const destDir = join(repoRoot, 'src-tauri', 'binaries');
-mkdirSync(destDir, { recursive: true });
-
-const UNIVERSAL = 'universal-apple-darwin';
-const MAC_ARCHES = ['aarch64-apple-darwin', 'x86_64-apple-darwin'];
-
-function buildOne(name, triple) {
-  console.log(`[stage-sidecar] building ${name} (${profile}) for ${triple}`);
-  const cargoArgs = ['build', '-p', name, '--target', triple];
-  if (release) cargoArgs.push('--release');
-  run('cargo', cargoArgs, { cwd: repoRoot });
-  const bin = join(repoRoot, 'target', triple, profile, `${name}${exe}`);
-  if (!existsSync(bin)) {
-    console.error(`[stage-sidecar] expected binary missing: ${bin}`);
-    process.exit(1);
+// The file names staged for one sidecar. Tauri's naming is
+// `<name>-<triple>[.exe]`, the extension goes AFTER the triple. The universal
+// target stages the lipo'd file plus one copy per arch (see header).
+export function stagedNames(name, target) {
+  if (target === UNIVERSAL) {
+    return [UNIVERSAL, ...MAC_ARCHES].map((t) => `${name}-${t}`);
   }
-  return bin;
+  const exe = target.includes('windows') ? '.exe' : '';
+  return [`${name}-${target}${exe}`];
 }
 
-for (const name of SIDECARS) {
-  // Tauri's naming: `<name>-<triple>[.exe]` — extension goes AFTER the triple.
-  const destName = `${name}-${target}${exe}`;
-  const destBin = join(destDir, destName);
+// Files in src-tauri/binaries left over from other target triples. Without this
+// cleanup, a developer who builds for several triples locally would ship every
+// staged sidecar in the bundle.
+export function staleNames(existing, name, target) {
+  const keep = stagedNames(name, target);
+  return existing.filter((f) => f.startsWith(`${name}-`) && !keep.includes(f));
+}
 
-  // Remove stale sidecars from other target triples so the bundler only picks
-  // up the current target's binary. Without this, a developer who builds for
-  // multiple triples locally would ship every staged sidecar in the bundle.
-  for (const f of readdirSync(destDir)) {
-    if (f.startsWith(`${name}-`) && f !== destName) {
+function main() {
+  const args = process.argv.slice(2);
+  const release = args.includes('--release');
+  const targetArg = args.find((a) => a.startsWith('--target='));
+  const target =
+    (targetArg && targetArg.split('=')[1]) ||
+    process.env.TAURI_ENV_TARGET_TRIPLE ||
+    capture('rustc', ['--print', 'host-tuple']) ||
+    // Fallback for rustc < 1.84 that lacks --print host-tuple
+    (capture('rustc', ['-vV']).split('\n').find((l) => l.startsWith('host:')) || '')
+      .split(/\s+/)[1];
+
+  if (!target) {
+    console.error('[stage-sidecar] could not determine target triple');
+    process.exit(1);
+  }
+
+  const exe = target.includes('windows') ? '.exe' : '';
+  const profile = release ? 'release' : 'debug';
+
+  const destDir = join(repoRoot, 'src-tauri', 'binaries');
+  mkdirSync(destDir, { recursive: true });
+
+  function buildOne(name, triple) {
+    console.log(`[stage-sidecar] building ${name} (${profile}) for ${triple}`);
+    const cargoArgs = ['build', '-p', name, '--target', triple];
+    if (release) cargoArgs.push('--release');
+    run('cargo', cargoArgs, { cwd: repoRoot });
+    const bin = join(repoRoot, 'target', triple, profile, `${name}${exe}`);
+    if (!existsSync(bin)) {
+      console.error(`[stage-sidecar] expected binary missing: ${bin}`);
+      process.exit(1);
+    }
+    return bin;
+  }
+
+  for (const name of SIDECARS) {
+    for (const f of staleNames(readdirSync(destDir), name, target)) {
       unlinkSync(join(destDir, f));
       console.log(`[stage-sidecar] removed stale sidecar ${f}`);
     }
-  }
 
-  if (target === UNIVERSAL) {
-    const parts = MAC_ARCHES.map((t) => buildOne(name, t));
-    run('lipo', ['-create', '-output', destBin, ...parts]);
-    console.log(`[stage-sidecar] lipo ${parts.join(' + ')} -> ${destBin}`);
-  } else {
-    const srcBin = buildOne(name, target);
-    copyFileSync(srcBin, destBin);
-    console.log(`[stage-sidecar] staged ${srcBin} -> ${destBin}`);
+    if (target === UNIVERSAL) {
+      const parts = MAC_ARCHES.map((t) => buildOne(name, t));
+      const destBin = join(destDir, `${name}-${UNIVERSAL}`);
+      run('lipo', ['-create', '-output', destBin, ...parts]);
+      console.log(`[stage-sidecar] lipo ${parts.join(' + ')} -> ${destBin}`);
+      MAC_ARCHES.forEach((t, i) => {
+        const archBin = join(destDir, `${name}-${t}`);
+        copyFileSync(parts[i], archBin);
+        console.log(`[stage-sidecar] staged ${parts[i]} -> ${archBin}`);
+      });
+    } else {
+      const srcBin = buildOne(name, target);
+      const destBin = join(destDir, stagedNames(name, target)[0]);
+      copyFileSync(srcBin, destBin);
+      console.log(`[stage-sidecar] staged ${srcBin} -> ${destBin}`);
+    }
   }
+}
+
+// Run only when executed as a script, not when imported (by the unit test).
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
 }
