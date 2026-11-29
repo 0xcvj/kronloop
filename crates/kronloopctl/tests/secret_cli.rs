@@ -248,3 +248,182 @@ fn a_shared_secrets_file_is_refused() {
         .stderr(predicates::str::contains("run chmod 600"));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
 }
+
+/// `job add` (disabled) with `--secrets`, then `env` set straight in the db.
+fn job_with_env(td: &TempDir, name: &str, secrets: &str, env: serde_json::Value) {
+    let prompt = td.path().join(format!("{name}.md"));
+    std::fs::write(&prompt, "body").unwrap();
+    ctl(td)
+        .args(["job", "add", "--name", name, "--cron", "0 * * * *"])
+        .arg("--prompt-file")
+        .arg(&prompt)
+        .args(["--enabled", "false", "--secrets", secrets])
+        .assert()
+        .success();
+    db(td)
+        .execute(
+            "UPDATE jobs SET env = ?1 WHERE name = ?2",
+            [env.to_string(), name.to_string()],
+        )
+        .unwrap();
+}
+
+/// `(env, secret_keys)` of a job, as stored.
+fn job_row(td: &TempDir, name: &str) -> (serde_json::Value, serde_json::Value) {
+    let (env, keys): (Option<String>, String) = db(td)
+        .query_row(
+            "SELECT env, secret_keys FROM jobs WHERE name = ?1",
+            [name],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    (
+        env.map(|e| serde_json::from_str(&e).unwrap())
+            .unwrap_or(serde_json::Value::Null),
+        serde_json::from_str(&keys).unwrap(),
+    )
+}
+
+#[test]
+fn adopt_moves_secret_values_out_of_the_job_env() {
+    let td = tempfile::tempdir().unwrap();
+    ctl(&td)
+        .args(["secret", "backend", "file", "--yes"])
+        .assert()
+        .success();
+    db(&td)
+        .execute(
+            "INSERT INTO known_secret_keys(name, created_at) VALUES('GITHUB_TOKEN', 0)",
+            [],
+        )
+        .unwrap();
+    job_with_env(
+        &td,
+        "metrics-daily",
+        "NTFY_TOPIC",
+        serde_json::json!({
+            "GITHUB_TOKEN": "ghp-adopt-value",
+            "NTFY_TOPIC": "topic-adopt-value",
+            "PLAIN": "keep-me",
+        }),
+    );
+    let before = job_row(&td, "metrics-daily");
+
+    // No terminal and no --yes: refused, nothing moves.
+    ctl(&td)
+        .args(["secret", "adopt", "metrics-daily"])
+        .assert()
+        .code(64);
+    // Refused inside a run, even with --yes.
+    ctl(&td)
+        .args(["secret", "adopt", "metrics-daily", "--yes"])
+        .env("KRONLOOP_RUN_ID", "run-1")
+        .assert()
+        .code(64)
+        .stderr(predicates::str::contains("refused inside a run"));
+    assert_eq!(job_row(&td, "metrics-daily"), before);
+    assert!(!data(&td).join("secrets.json").exists());
+
+    let out = ctl(&td)
+        .args(["secret", "adopt", "metrics-daily", "--yes"])
+        .assert()
+        .success();
+    let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    let err = String::from_utf8(out.get_output().stderr.clone()).unwrap();
+    assert!(
+        text.contains("moved GITHUB_TOKEN from metrics-daily"),
+        "{text}"
+    );
+    assert!(
+        text.contains("moved NTFY_TOPIC from metrics-daily"),
+        "{text}"
+    );
+    for value in ["ghp-adopt-value", "topic-adopt-value"] {
+        assert!(
+            !text.contains(value) && !err.contains(value),
+            "a value was printed"
+        );
+    }
+
+    let store = read_json(&data(&td).join("secrets.json"));
+    assert_eq!(store["GITHUB_TOKEN"], "ghp-adopt-value");
+    assert_eq!(store["NTFY_TOPIC"], "topic-adopt-value");
+    let (env, keys) = job_row(&td, "metrics-daily");
+    assert_eq!(env, serde_json::json!({ "PLAIN": "keep-me" }));
+    assert_eq!(keys, serde_json::json!(["NTFY_TOPIC", "GITHUB_TOKEN"]));
+
+    // One job_update audit row, CLI context.
+    let (ctx, detail): (String, String) = db(&td)
+        .query_row(
+            "SELECT context_kind, detail FROM audit_log WHERE action = 'job_update'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(ctx, "cli");
+    let detail: serde_json::Value = serde_json::from_str(&detail).unwrap();
+    assert_eq!(
+        detail["extra"]["fields"],
+        serde_json::json!(["env", "secret_keys"])
+    );
+
+    // Again: nothing left to move.
+    ctl(&td)
+        .args(["secret", "adopt", "--all", "--yes"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("nothing to move"));
+}
+
+#[test]
+fn adopt_keeps_a_value_that_differs_and_a_failed_write_changes_nothing() {
+    let td = tempfile::tempdir().unwrap();
+    ctl(&td)
+        .args(["secret", "backend", "file", "--yes"])
+        .assert()
+        .success();
+    ctl(&td)
+        .args(["secret", "set", "SHARED"])
+        .write_stdin("in-the-store")
+        .assert()
+        .success();
+    job_with_env(
+        &td,
+        "first",
+        "SHARED,OWN",
+        serde_json::json!({ "SHARED": "different", "OWN": "own-value" }),
+    );
+
+    let out = ctl(&td)
+        .args(["--json", "secret", "adopt", "first", "--yes"])
+        .assert()
+        .success();
+    let v: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["store"], "file");
+    assert_eq!(v["jobs"][0]["moved"], serde_json::json!(["OWN"]));
+    assert_eq!(v["jobs"][0]["kept"][0]["name"], "SHARED");
+    let store = read_json(&data(&td).join("secrets.json"));
+    assert_eq!(store["SHARED"], "in-the-store", "never overwritten");
+    assert_eq!(
+        job_row(&td, "first").0,
+        serde_json::json!({ "SHARED": "different" })
+    );
+
+    // A store that can't be written: the job stays as it was.
+    job_with_env(
+        &td,
+        "second",
+        "NEW_ONE",
+        serde_json::json!({ "NEW_ONE": "new-value" }),
+    );
+    let before = job_row(&td, "second");
+    let file = data(&td).join("secrets.json");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let out = ctl(&td)
+        .args(["secret", "adopt", "second", "--yes"])
+        .assert()
+        .code(2);
+    let text = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert!(text.contains("second: unchanged"), "{text}");
+    assert_eq!(job_row(&td, "second"), before);
+}

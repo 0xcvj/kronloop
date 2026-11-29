@@ -322,6 +322,27 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
         Some(l) => l,
         None => return Ok(EXIT_ALREADY_RUNNING as i32),
     };
+    // We hold the job lock, so no other run of this job is live: an open
+    // run row of it is one whose runner stopped before recording an end
+    // (killed by a suspend or a shutdown). Close it, so the job stops
+    // showing as running. Best effort: it never stops this run.
+    match repo
+        .close_stale_job_runs(
+            &job.id,
+            &format!(
+                "{}; closed by the next run of this job.",
+                kronloop_core::run::STALE_RUN_REASON
+            ),
+        )
+        .await
+    {
+        Ok(closed) => {
+            for run in &closed {
+                tracing::info!(run_id = %run.id, "closed a stale run row of this job");
+            }
+        }
+        Err(error) => tracing::warn!(%error, "closing stale run rows failed"),
+    }
 
     let trigger = match std::env::var("KRONLOOP_RUN_TRIGGER").as_deref() {
         Ok("manual") => Trigger::Manual,

@@ -80,7 +80,8 @@ pub async fn run(rt: &Runtime, args: JobUpdate, json: bool) -> anyhow::Result<()
     job_events::emit_job_update(&*rt.audit_sink, &updated.id, &fields, &rt.ctx);
 
     if json {
-        println!("{}", serde_json::to_string(&updated)?);
+        let shown = super::secret_env::for_output(rt, &updated).await?;
+        println!("{}", serde_json::to_string(&shown)?);
     } else {
         println!("updated {} (fields: {})", updated.id, fields.join(","));
     }

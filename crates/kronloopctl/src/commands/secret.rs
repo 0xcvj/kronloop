@@ -12,6 +12,9 @@ pub async fn run(rt: &Runtime, cmd: SecretCmd, json: bool) -> anyhow::Result<()>
         SecretCmd::List => list(rt, json).await,
         SecretCmd::Set { name } => set(rt, &name, json).await,
         SecretCmd::Delete { name, yes } => delete(rt, &name, yes, json).await,
+        SecretCmd::Adopt { job, all, yes } => {
+            super::secret_adopt::run(rt, job.as_deref(), all, yes, json).await
+        }
         SecretCmd::Backend {
             store: None,
             move_secrets,
@@ -36,7 +39,9 @@ fn usage(message: impl Into<String>) -> anyhow::Error {
 
 /// The store in use, wrapped so every read and write gets its audit row
 /// (CLI context, `--agent`).
-async fn audited(rt: &Runtime) -> anyhow::Result<AuditingBackend<Box<dyn SecretBackend>>> {
+pub(crate) async fn audited(
+    rt: &Runtime,
+) -> anyhow::Result<AuditingBackend<Box<dyn SecretBackend>>> {
     Ok(AuditingBackend::new(
         secrets::open_backend(&rt.repo, &rt.dirs).await?,
         rt.audit_sink.clone(),

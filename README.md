@@ -96,7 +96,9 @@ kronloopctl job get       <id|name> [--json]
 kronloopctl job add       --name <NAME> --cron <CRON> --prompt-file <PATH|->
                           [--enabled true|false] [--once] [--model <MODEL>]
                           [--cwd <DIR>] [--allowed-tool <TOOL>]... [--timeout-sec <N>]
+                          [--secrets <NAME,NAME>]
 kronloopctl job update    <id|name> [--name] [--cron] [--prompt-file] [--model] [--cwd] [--timeout-sec]
+                          [--secrets <NAME,NAME|none>]
 kronloopctl job enable    <id|name>
 kronloopctl job disable   <id|name>
 kronloopctl job run-now   <id|name>
@@ -188,7 +190,45 @@ Kronbot notes:
 - Job settings win over the bot's defaults (model, tools); `--cwd` on a bot is for chats, jobs keep their own cwd.
 - Kronbot create/update/delete and memory edits are not yet written to the audit log (scheduled runs that change memory are).
 
-> **Secrets:** `job add` does not yet expose the per-job secret allow-list — a CLI-created job starts with no keyring secrets attached. To grant a job keyring-backed secrets, open it in the GUI Editor and tick them under the allow-list. (Secrets your prompt's downstream command reads from the ambient shell environment are unaffected.)
+### Server setup
+
+Kronloop runs on a headless Linux server too (no desktop, nobody logged in). On the server:
+
+```
+kronloopctl setup                          # choose where secrets are kept, then run doctor
+kronloopctl setup --secrets file --yes     # the same without a terminal
+kronloopctl doctor [--json]                # check Claude Code, the scheduler, linger, secrets and every enabled job
+kronloopctl secret list                    # secret names and whether each is set (never values)
+kronloopctl secret set <NAME> < value.txt  # value from stdin, or a hidden prompt on a terminal
+kronloopctl secret delete <NAME> --yes
+kronloopctl secret backend [keyring|file] [--move] [--yes]   # show or switch the store
+kronloopctl secret adopt <job>|--all [--yes]   # move secret values out of a job's environment into the store
+kronloopctl export -o jobs.json [--job <NAME>]... [--enabled-only]
+kronloopctl import jobs.json [--dry-run] [--enable]
+```
+
+The secrets file (`secrets.json` in the data folder, mode 0600) is for servers where no keyring is unlocked. `export` never writes secret values: set them again on the new machine with `secret set`.
+
+Moving jobs to another machine, so they never run on both at once:
+
+1. On the old machine: `kronloopctl export -o jobs.json`, then `kronloopctl job disable <job>` for each job.
+2. On the new machine: `kronloopctl import jobs.json --enable`, set the secrets it lists, run `kronloopctl doctor`.
+3. Start each job once: `systemctl --user start kronloop-<job-name-slug>-<job-id>.service` (see `systemctl --user list-timers 'kronloop-*'`).
+4. Check the run: `systemctl --user status` on that service, and the run in the app's History or its log in the data folder's `logs/`.
+
+Exit codes (also in `kronloopctl --help`):
+
+| Code | Meaning |
+|------|---------|
+| 0 | success |
+| 1 | `doctor`/`setup`: a check failed; `import`: something was skipped; `export`: something was left out; `memory health`: a bot at level Warn |
+| 2 | runtime error (database, file, scheduler, job not found, `job run-now` when the runner fails) |
+| 3 | `memory health`: a bot at level Error |
+| 64 | usage error: an unknown flag or missing argument, a bad value, a missing `--yes`, a change refused inside a run, `--json` on a command without JSON output |
+
+The runner (`kronloop-run`) exits 5 when a run of the same job is still going.
+
+> **Secrets:** `job add` and `job update` take `--secrets NAME,NAME` (names only, `none` clears the list); the job gets those secrets from the store as environment variables. Set the values with `kronloopctl secret set NAME`, or tick them in the GUI Editor.
 
 ## Development
 

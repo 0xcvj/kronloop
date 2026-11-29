@@ -185,7 +185,7 @@ fn permissions_full_clears_boxed() {
     add_ok(&td, &work, "a", &["--ask-first", "on"]);
     assert_eq!(flags(&td, "a"), (true, false, false));
 
-    // --permissions and --ask-first together: clap refuses (its own exit 2).
+    // --permissions and --ask-first together: the parser refuses (usage, 64).
     let out = run(
         &td,
         &[
@@ -198,7 +198,7 @@ fn permissions_full_clears_boxed() {
             "on",
         ],
     );
-    assert_eq!(out.status.code(), Some(2), "{:?}", text(&out));
+    assert_eq!(out.status.code(), Some(64), "{:?}", text(&out));
     assert!(
         text(&out).1.contains("cannot be used with"),
         "{:?}",

@@ -9,6 +9,8 @@ pub mod job_update;
 pub mod reconcile;
 pub mod resolve;
 pub mod secret;
+pub mod secret_adopt;
+pub mod secret_env;
 
 pub mod doctor;
 pub mod export;
@@ -57,7 +59,7 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
             } => kronbot_show::run(&rt, &slug, identity_revisions, json).await,
             KronbotCmd::Create(args) => kronbot_create::run(&rt, args, json).await,
             KronbotCmd::Update(args) => kronbot_update::run(&rt, args, json).await,
-            KronbotCmd::Delete { slug } => kronbot_delete::run(&rt, &slug).await,
+            KronbotCmd::Delete { slug } => kronbot_delete::run(&rt, &slug, json).await,
         },
         Cmd::Job { action } => match action {
             JobCmd::Add(a) => job_add::run(&rt, a, json).await,
@@ -65,10 +67,13 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
             JobCmd::Get(a) => job_get::run(&rt, a, json).await,
             JobCmd::Update(a) if a.kronbot.is_some() => kronbot_job_update::run(&rt, a, json).await,
             JobCmd::Update(a) => job_update::run(&rt, a, json).await,
-            JobCmd::Delete(a) => job_delete::run(&rt, a).await,
-            JobCmd::Enable(a) => job_toggle::enable(&rt, a).await,
-            JobCmd::Disable(a) => job_toggle::disable(&rt, a).await,
-            JobCmd::RunNow(a) => job_run_now::run(&rt, a).await,
+            JobCmd::Delete(a) => job_delete::run(&rt, a, json).await,
+            JobCmd::Enable(a) => job_toggle::enable(&rt, a, json).await,
+            JobCmd::Disable(a) => job_toggle::disable(&rt, a, json).await,
+            JobCmd::RunNow(a) => {
+                no_json(json, "job run-now")?;
+                job_run_now::run(&rt, a).await
+            }
         },
         Cmd::Memory { cmd } => match cmd {
             MemoryCmd::Show(a) => memory_show::run(&rt, a, json).await,
@@ -106,7 +111,23 @@ pub async fn dispatch(cli: Cli) -> anyhow::Result<()> {
         Cmd::Doctor => doctor::run(&rt, json).await,
         Cmd::Ask { cmd } => ask::run(&rt, cmd, json).await,
         Cmd::Secret { cmd } => secret::run(&rt, cmd, json).await,
-        Cmd::Export(a) => export::run(&rt, a).await,
-        Cmd::Import(a) => import::run(&rt, a).await,
+        Cmd::Export(a) => {
+            no_json(json, "export")?;
+            export::run(&rt, a).await
+        }
+        Cmd::Import(a) => {
+            no_json(json, "import")?;
+            import::run(&rt, a).await
+        }
     }
+}
+
+/// The usage error for a command that has no `--json` output (exit 64).
+fn no_json(json: bool, command: &str) -> anyhow::Result<()> {
+    if json {
+        return Err(anyhow::Error::new(crate::exit::UsageError::new(format!(
+            "`{command}` has no --json output"
+        ))));
+    }
+    Ok(())
 }

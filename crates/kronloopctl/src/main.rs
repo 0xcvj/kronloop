@@ -15,7 +15,20 @@ async fn main() -> std::process::ExitCode {
         .compact()
         .init();
 
-    let cli = Cli::parse();
+    // The parser's own errors exit 64 like every other usage error; `--help`
+    // and `--version` stay 0.
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(e) => {
+            let _ = e.print();
+            return match e.kind() {
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion => {
+                    std::process::ExitCode::SUCCESS
+                }
+                _ => std::process::ExitCode::from(exit::EX_USAGE as u8),
+            };
+        }
+    };
     match commands::dispatch(cli).await {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {

@@ -906,6 +906,41 @@ impl Repo {
         Ok(closed)
     }
 
+    /// Close every open plain run row of `job_id` (a `scheduled` or `manual`
+    /// run the runner started under the job lock) as interrupted, like
+    /// [`Self::reap_interrupted_runs`], and append `reason` to each log.
+    ///
+    /// Only call it while holding the job lock (`Dirs::lock_path`): then no
+    /// runner of this job can be live, so an open row is one whose runner
+    /// stopped before recording an end. Sleep, test and other origin rows
+    /// are left alone; they are not covered by the job lock.
+    pub async fn close_stale_job_runs(&self, job_id: &str, reason: &str) -> CoreResult<Vec<Run>> {
+        let mut closed = Vec::new();
+        for run in self.list_open_runs().await? {
+            if run.job_id.as_deref() != Some(job_id)
+                || !matches!(run.trigger, Trigger::Scheduled | Trigger::Manual)
+                || run.consolidation_id.is_some()
+                || run.intention_id.is_some()
+            {
+                continue;
+            }
+            let now = chrono::Utc::now().timestamp_millis();
+            self.finish_run_at(
+                &run.id,
+                crate::run::INTERRUPTED_EXIT_CODE,
+                (now - run.started_at).max(0),
+                false,
+                None,
+                None,
+                now,
+            )
+            .await?;
+            append_log_line(&run.log_path, reason);
+            closed.push(self.get_run(&run.id).await?);
+        }
+        Ok(closed)
+    }
+
     pub async fn reap_orphan_runs(&self, older_than_ms: i64) -> CoreResult<u64> {
         let cutoff = chrono::Utc::now().timestamp_millis() - older_than_ms;
         let res = sqlx::query(

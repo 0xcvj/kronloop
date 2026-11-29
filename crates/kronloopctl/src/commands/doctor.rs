@@ -182,8 +182,9 @@ pub async fn collect(rt: &Runtime) -> anyhow::Result<Vec<Check>> {
     if cfg!(target_os = "linux") {
         out.extend(box_tool_checks(&env, &enabled));
     }
+    let known = rt.repo.list_known_secret_names().await?;
     for view in &enabled {
-        out.extend(job_checks(view, &backend, rt));
+        out.extend(job_checks(view, &backend, rt, &known));
     }
     out.extend(token_info(&enabled));
     Ok(out)
@@ -548,6 +549,7 @@ fn job_checks(
     view: &JobView<'_>,
     backend: &dyn secrets::SecretBackend,
     rt: &Runtime,
+    known: &[String],
 ) -> Vec<Check> {
     let job = view.job;
     let name = job.name.as_str();
@@ -642,6 +644,26 @@ fn job_checks(
             .fix(format!("kronloopctl secret set {secret}")),
         };
         out.push(line.job(name));
+    }
+    let names = super::secret_env::names_for(job, view.bot, known);
+    let plain: Vec<&str> = super::secret_env::plain_values(job, &names)
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
+    if !plain.is_empty() {
+        out.push(
+            check(
+                Level::Warn,
+                "job_env_secret",
+                format!(
+                    "{name}: secret {} {} a plain value in the job's environment (jobs.env)",
+                    plain.join(", "),
+                    if plain.len() == 1 { "holds" } else { "hold" },
+                ),
+            )
+            .job(name)
+            .fix(format!("kronloopctl secret adopt {name}")),
+        );
     }
     let api_key_in_env = job
         .env

@@ -6,6 +6,12 @@ use serde::{Deserialize, Serialize};
 /// from a clean success — the UI renders it as a failed run, never `ok`.
 pub const INTERRUPTED_EXIT_CODE: i32 = -1;
 
+/// The log line for a run row closed because its runner stopped before
+/// recording an end (see `Repo::close_stale_job_runs`); the closer adds who
+/// closed it.
+pub const STALE_RUN_REASON: &str = "run interrupted: the runner stopped before recording an end \
+     (killed by a suspend, a shutdown or a crash)";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[sqlx(type_name = "TEXT", rename_all = "snake_case")]
 pub enum Trigger {

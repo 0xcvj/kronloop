@@ -9,7 +9,14 @@ use std::path::PathBuf;
     long_about = "Kronloop CLI: manage scheduled agent CLI jobs and Kronbots.\n\n\
 Works on the same database and OS scheduler as the Kronloop app, so anything \
 you change here shows up in the app and fires on schedule without opening it.",
-    after_help = "Run `kronloopctl <command> --help` for details and examples, e.g. `kronloopctl kronbot --help`."
+    after_help = "Run `kronloopctl <command> --help` for details and examples, e.g. `kronloopctl kronbot --help`.\n\n\
+Exit codes:\n  \
+0   success\n  \
+1   doctor/setup: a check failed; import: something was skipped; export: something was left out; memory health: a bot at level Warn\n  \
+2   runtime error (database, file, scheduler, job not found, `job run-now` when the runner fails)\n  \
+3   memory health: a bot at level Error\n  \
+64  usage error (an unknown flag or missing argument, a bad value such as a cron line, a missing --yes, a change refused inside a run, no --json output)\n\
+The runner (kronloop-run) exits 5 when a run of the same job is still going."
 )]
 pub struct Cli {
     /// Audit-log agent name (default: cli). Recorded in AuditContext::Cli.
@@ -210,6 +217,31 @@ pub enum SecretCmd {
     Delete {
         /// Secret name.
         name: String,
+        /// Don't ask (needed when stdin is not a terminal).
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Move secret values out of a job's environment (`jobs.env`) into the
+    /// store in use; the job then gets them as secrets. Never prints values.
+    #[command(
+        long_about = "Move secret values out of a job's environment into the store in use.\n\n\
+For every env key whose name is a secret (the job's secrets, its Kronbot's \
+default secrets, or a known secret name) and that holds a value: the value \
+is written to the store, the key is removed from the job's environment and \
+added to the job's secrets. When the store already holds a different value \
+for that name, the key is left where it is. A job whose store write fails is \
+left unchanged. Doesn't work from inside a run.",
+        after_help = "Examples:\n  \
+kronloopctl secret adopt metrics-daily\n  \
+kronloopctl secret adopt --all --yes"
+    )]
+    Adopt {
+        /// The job (name or id).
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        job: Option<String>,
+        /// Every job.
+        #[arg(long)]
+        all: bool,
         /// Don't ask (needed when stdin is not a terminal).
         #[arg(long, short)]
         yes: bool,
