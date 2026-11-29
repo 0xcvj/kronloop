@@ -1,6 +1,8 @@
 use crate::state::AppState;
 use kronloop_core::audit::{AuditContext, AuditEvent, AuditSink};
+use kronloop_core::db::Repo;
 use kronloop_core::job::{Job, JobPatch, NewJob};
+use kronloop_core::secrets;
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -65,14 +67,30 @@ impl From<kronloop_core::CoreError> for ApiError {
     }
 }
 
+/// `job` as the UI sees it: secret-named env values masked
+/// (`kronloop_core::secrets::ENV_MASK`), like `kronloopctl job get`.
+pub(crate) async fn shown(repo: &Repo, job: Job) -> Result<Job, ApiError> {
+    Ok(secrets::masked_job(repo, &job).await?)
+}
+
+/// Every job the UI lists, masked.
+pub(crate) async fn list_shown(repo: &Repo) -> Result<Vec<Job>, ApiError> {
+    let mut out = Vec::new();
+    for job in repo.list_jobs(false).await? {
+        out.push(shown(repo, job).await?);
+    }
+    Ok(out)
+}
+
 #[tauri::command]
 pub async fn list_jobs(state: tauri::State<'_, AppState>) -> Result<Vec<Job>, ApiError> {
-    Ok(state.repo.list_jobs(false).await?)
+    list_shown(&state.repo).await
 }
 
 #[tauri::command]
 pub async fn get_job(state: tauri::State<'_, AppState>, id: String) -> Result<Job, ApiError> {
-    Ok(state.repo.get_job(&id).await?)
+    let job = state.repo.get_job(&id).await?;
+    shown(&state.repo, job).await
 }
 
 #[tauri::command]
@@ -90,7 +108,14 @@ pub async fn get_prompt(state: tauri::State<'_, AppState>, id: String) -> Result
 }
 
 #[tauri::command]
-pub async fn create_job(state: tauri::State<'_, AppState>, new: NewJob) -> Result<Job, ApiError> {
+pub async fn create_job(
+    state: tauri::State<'_, AppState>,
+    mut new: NewJob,
+) -> Result<Job, ApiError> {
+    // A new job has no stored env, so a masked value can't be kept.
+    if let Some(env) = new.env.as_mut() {
+        secrets::unmask_env(env, None)?;
+    }
     let installer = crate::state::SchedulerInstaller(state.scheduler.as_ref());
     let job = kronloop_core::job_install::create_job_with_schedule(
         &state.repo,
@@ -100,7 +125,7 @@ pub async fn create_job(state: tauri::State<'_, AppState>, new: NewJob) -> Resul
         &state.runner_path,
     )
     .await?;
-    Ok(job)
+    shown(&state.repo, job).await
 }
 
 #[tauri::command]
@@ -109,9 +134,8 @@ pub async fn update_job(
     id: String,
     patch: JobPatch,
 ) -> Result<Job, ApiError> {
-    let before = state.repo.get_job(&id).await?;
+    let (before, updated) = save_patch(&state.repo, &state.dirs, &id, patch).await?;
     let old_keys = before.secret_keys.clone();
-    let updated = state.repo.update_job(&state.dirs, &id, patch).await?;
     let was_enabled = before.enabled;
     let now_enabled = updated.enabled;
     if was_enabled {
@@ -132,7 +156,24 @@ pub async fn update_job(
         &old_keys,
         &updated.secret_keys,
     );
-    Ok(updated)
+    shown(&state.repo, updated).await
+}
+
+/// Writes `patch` to job `id` and returns the job before and after (real
+/// values, never masked). An env value the UI sends back masked keeps the
+/// stored value; a masked value for a key with no stored value is refused.
+pub(crate) async fn save_patch(
+    repo: &Repo,
+    dirs: &kronloop_core::paths::Dirs,
+    id: &str,
+    mut patch: JobPatch,
+) -> Result<(Job, Job), ApiError> {
+    let before = repo.get_job(id).await?;
+    if let Some(Some(env)) = patch.env.as_mut() {
+        secrets::unmask_env(env, before.env.as_ref())?;
+    }
+    let updated = repo.update_job(dirs, id, patch).await?;
+    Ok((before, updated))
 }
 
 #[tauri::command]
@@ -284,6 +325,91 @@ mod tests {
             assert_eq!(sent["boxed"], true);
             assert_eq!(sent["box_folders"], serde_json::json!([]));
         }
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A job whose env holds a secret-named value (`TOKEN`, in `secret_keys`)
+    /// and a plain one, in a throwaway data dir and in-memory database.
+    async fn job_with_secret_env() -> (
+        std::path::PathBuf,
+        kronloop_core::paths::Dirs,
+        kronloop_core::db::Repo,
+        Job,
+    ) {
+        let root = std::env::temp_dir().join(format!("kl-tauri-mask-{}", Uuid::new_v4()));
+        let data = root.join("data");
+        let dirs = kronloop_core::paths::Dirs {
+            prompts: data.join("prompts"),
+            logs: data.join("logs"),
+            runs: data.join("runs"),
+            backups: data.join("backups"),
+            kronbots: data.join("kronbots"),
+            data: data.clone(),
+        };
+        dirs.ensure().unwrap();
+        let repo = kronloop_core::db::Repo::open_in_memory().await.unwrap();
+        let new: NewJob = serde_json::from_value(serde_json::json!({
+            "env_mode": null, "name": "m", "cron": "0 * * * *", "prompt_body": "hi",
+            "enabled": false, "model": null, "cwd": null, "allowed_tools": null,
+            "mcp": null, "env": {"TOKEN": "real-token", "PLAIN": "plain"},
+            "timeout_sec": null, "post_run_hook": null, "secret_keys": ["TOKEN"],
+        }))
+        .unwrap();
+        let job = repo.create_job(&dirs, new).await.unwrap();
+        (root, dirs, repo, job)
+    }
+
+    #[tokio::test]
+    async fn returned_job_masks_secret_env_values() {
+        let (root, _dirs, repo, job) = job_with_secret_env().await;
+        let one = shown(&repo, job.clone()).await.unwrap();
+        let env = one.env.unwrap();
+        assert_eq!(env["TOKEN"], secrets::ENV_MASK);
+        assert_eq!(env["PLAIN"], "plain");
+        let all = list_shown(&repo).await.unwrap();
+        assert_eq!(all[0].env.as_ref().unwrap()["TOKEN"], secrets::ENV_MASK);
+        // The stored row keeps the real value.
+        let stored = repo.get_job(&job.id).await.unwrap();
+        assert_eq!(stored.env.unwrap()["TOKEN"], "real-token");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn unchanged_save_of_a_masked_job_keeps_the_stored_value() {
+        let (root, dirs, repo, job) = job_with_secret_env().await;
+        // What the editor sends back: the env it was shown, one plain edit.
+        let mut env = shown(&repo, job.clone()).await.unwrap().env.unwrap();
+        env.insert("PLAIN".into(), "edited".into());
+        let patch = super::super::kronbots::job_patch(serde_json::json!({ "env": env })).unwrap();
+        let (_, updated) = save_patch(&repo, &dirs, &job.id, patch).await.unwrap();
+        let stored = updated.env.unwrap();
+        assert_eq!(stored["TOKEN"], "real-token");
+        assert_eq!(stored["PLAIN"], "edited");
+        let again = repo.get_job(&job.id).await.unwrap().env.unwrap();
+        assert_eq!(again["TOKEN"], "real-token");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn masked_value_for_a_new_key_is_refused() {
+        let (root, dirs, repo, job) = job_with_secret_env().await;
+        let patch = super::super::kronbots::job_patch(serde_json::json!({
+            "env": {"TOKEN": secrets::ENV_MASK, "NEW_KEY": secrets::ENV_MASK},
+        }))
+        .unwrap();
+        let err = save_patch(&repo, &dirs, &job.id, patch).await.unwrap_err();
+        match err {
+            ApiError::Validation { field, message } => {
+                assert_eq!(field, "env");
+                assert!(message.contains("NEW_KEY"), "{message}");
+                assert!(message.contains("Settings → Secrets"), "{message}");
+            }
+            other => panic!("expected a validation error, got {other:?}"),
+        }
+        // Nothing was written.
+        let stored = repo.get_job(&job.id).await.unwrap().env.unwrap();
+        assert_eq!(stored["TOKEN"], "real-token");
+        assert!(!stored.contains_key("NEW_KEY"));
         std::fs::remove_dir_all(&root).ok();
     }
 

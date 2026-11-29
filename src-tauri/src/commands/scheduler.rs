@@ -39,19 +39,24 @@ pub async fn repair_entries(state: tauri::State<'_, AppState>) -> Result<u64, Ap
 /// on-disk content differs (covers both rows-without-units and the
 /// renamed-runner-binary incident where stale `ExecStart=` lines failed every
 /// fire with 203/EXEC). Also backfills failed run rows for exec-layer
-/// failures the runner never recorded. Returns the number of repaired units.
-/// Used by both the Settings → Repair button and the startup self-heal in `lib.rs`.
+/// failures the runner never recorded, and closes stale run rows of any job
+/// whose job lock is free (disabled jobs included). Returns the number of
+/// repaired units. Used by both the Settings → Repair button and the startup self-heal in `lib.rs`.
 pub async fn reconcile_all(state: &AppState) -> Result<u64, ApiError> {
     let jobs = state.repo.list_jobs(false).await?;
-    let report = state
-        .scheduler
-        .reconcile(&jobs, &state.runner_path)
-        .map_err(|e| ApiError::Internal {
-            message: e.to_string(),
-        })?;
-
     let ctx = kronloop_core::audit::AuditContext::UiEdit {
         session_id: state.session_id,
+    };
+    let report = match state.scheduler.reconcile(&jobs, &state.runner_path) {
+        Ok(report) => report,
+        Err(e) => {
+            // The lock-based close needs no scheduler, so a broken unit scan
+            // (no user session on a server) still repairs stale rows.
+            close_lock_free_stale_runs(&state.repo, &state.dirs, &*state.audit_sink, &ctx).await;
+            return Err(ApiError::Internal {
+                message: e.to_string(),
+            });
+        }
     };
     for r in &report.repaired {
         kronloop_core::audit::job_events::emit_job_reconcile_repair(
@@ -159,5 +164,32 @@ pub async fn reconcile_all(state: &AppState) -> Result<u64, ApiError> {
         }
     }
 
+    close_lock_free_stale_runs(&state.repo, &state.dirs, &*state.audit_sink, &ctx).await;
+
     Ok(report.repaired.len() as u64)
+}
+
+/// Open run rows the unit scan can't see (a disabled job has no unit; a
+/// manual run never had one): closed when the job lock is free, like
+/// `kronloopctl reconcile`. Best effort: a failure is logged only.
+pub(crate) async fn close_lock_free_stale_runs(
+    repo: &kronloop_core::db::Repo,
+    dirs: &kronloop_core::paths::Dirs,
+    sink: &dyn kronloop_core::audit::AuditSink,
+    ctx: &kronloop_core::audit::AuditContext,
+) -> usize {
+    match kronloop_core::run::close_stale_runs_unlocked(repo, dirs, sink, ctx, "the Kronloop app")
+        .await
+    {
+        Ok(closed) => {
+            for run in &closed {
+                tracing::info!(run_id = %run.id, "closed a stale run row (job lock was free)");
+            }
+            closed.len()
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "closing stale run rows failed");
+            0
+        }
+    }
 }

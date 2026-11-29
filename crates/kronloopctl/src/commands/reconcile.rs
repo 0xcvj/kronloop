@@ -110,16 +110,18 @@ pub async fn run(rt: &Runtime, json: bool) -> anyhow::Result<()> {
     // Open run rows the unit scan can't see (a disabled job has no unit; a
     // manual run never had one): close them when the job lock is free, which
     // proves no runner of that job is live. A held lock leaves the row alone.
-    match lock_free_stale_runs(rt).await {
+    match kronloop_core::run::close_stale_runs_unlocked(
+        &rt.repo,
+        &rt.dirs,
+        &*rt.audit_sink,
+        &rt.ctx,
+        "`kronloopctl reconcile`",
+    )
+    .await
+    {
         Ok(closed) => {
-            for (job_id, run_id) in closed {
-                job_events::emit_run_reap_interrupted(
-                    &*rt.audit_sink,
-                    &job_id,
-                    &run_id,
-                    "none (job lock was free)",
-                    &rt.ctx,
-                );
+            for run in closed {
+                let job_id = run.job_id.unwrap_or_default();
                 let name = jobs
                     .iter()
                     .find(|j| j.id == job_id)
@@ -127,7 +129,7 @@ pub async fn run(rt: &Runtime, json: bool) -> anyhow::Result<()> {
                     .unwrap_or("?");
                 interrupted.push(serde_json::json!({
                     "job": name,
-                    "run_id": run_id,
+                    "run_id": run.id,
                     "unit": serde_json::Value::Null,
                 }));
             }
@@ -189,39 +191,4 @@ pub async fn run(rt: &Runtime, json: bool) -> anyhow::Result<()> {
         eprintln!("warning: {} ({}): {}", e.name, e.job_uuid, e.message);
     }
     Ok(())
-}
-
-/// `(job_id, run_id)` of every open plain run row closed because its job's
-/// lock could be taken without waiting. The lock is held only while closing.
-async fn lock_free_stale_runs(rt: &Runtime) -> anyhow::Result<Vec<(String, String)>> {
-    let mut job_ids: Vec<String> = Vec::new();
-    for run in rt.repo.list_open_runs().await? {
-        if let Some(id) = run.job_id {
-            if !job_ids.contains(&id) {
-                job_ids.push(id);
-            }
-        }
-    }
-    let reason = format!(
-        "{}; closed by `kronloopctl reconcile` (no runner held the job lock).",
-        kronloop_core::run::STALE_RUN_REASON
-    );
-    let mut closed = Vec::new();
-    for job_id in job_ids {
-        let lock = match kronloop_run::lock::JobLock::try_acquire(&rt.dirs.lock_path(&job_id)) {
-            Ok(Some(lock)) => lock,
-            // Held: a runner may be live. Or the lock can't be opened: unsure.
-            Ok(None) => continue,
-            Err(e) => {
-                tracing::warn!(job = %job_id, error = %e, "job lock check failed");
-                continue;
-            }
-        };
-        let runs = rt.repo.close_stale_job_runs(&job_id, &reason).await;
-        drop(lock);
-        for run in runs? {
-            closed.push((job_id.clone(), run.id));
-        }
-    }
-    Ok(closed)
 }

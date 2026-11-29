@@ -557,6 +557,100 @@ pub fn secret_states(
         .collect()
 }
 
+/// What the CLI and the app show instead of a secret-named value in a job's
+/// `env` (`jobs.env`).
+pub const ENV_MASK: &str = "<secret>";
+
+/// The env names that count as secrets for `job`: its `secret_keys`, its
+/// Kronbot's `default_secret_keys` and every known secret name.
+pub fn env_secret_names(
+    job: &crate::job::Job,
+    bot: Option<&crate::kronbot::Kronbot>,
+    known: &[String],
+) -> std::collections::BTreeSet<String> {
+    let mut names: std::collections::BTreeSet<String> = known.iter().cloned().collect();
+    names.extend(job.secret_keys.iter().cloned());
+    if let Some(bot) = bot {
+        names.extend(bot.default_secret_keys.iter().cloned());
+    }
+    names
+}
+
+/// [`env_secret_names`], reading the Kronbot and the known names.
+pub async fn job_env_secret_names(
+    repo: &Repo,
+    job: &crate::job::Job,
+) -> CoreResult<std::collections::BTreeSet<String>> {
+    let known = repo.list_known_secret_names().await?;
+    let bot = match job.kronbot_id.as_deref() {
+        Some(id) => repo.get_kronbot(id).await.ok(),
+        None => None,
+    };
+    Ok(env_secret_names(job, bot.as_ref(), &known))
+}
+
+/// `job` with every secret-named env value replaced by [`ENV_MASK`].
+pub fn mask_job_env(
+    job: &crate::job::Job,
+    names: &std::collections::BTreeSet<String>,
+) -> crate::job::Job {
+    let mut out = job.clone();
+    if let Some(env) = out.env.as_mut() {
+        for (key, value) in env.iter_mut() {
+            if names.contains(key) {
+                *value = ENV_MASK.to_string();
+            }
+        }
+    }
+    out
+}
+
+/// [`mask_job_env`] for anything shown outside the database (CLI output, the
+/// app's UI): reads the names first.
+pub async fn masked_job(repo: &Repo, job: &crate::job::Job) -> CoreResult<crate::job::Job> {
+    Ok(mask_job_env(job, &job_env_secret_names(repo, job).await?))
+}
+
+/// The secret-named env keys that hold a plain (non-empty) value.
+pub fn plain_env_values<'a>(
+    job: &'a crate::job::Job,
+    names: &std::collections::BTreeSet<String>,
+) -> Vec<(&'a str, &'a str)> {
+    job.env
+        .iter()
+        .flatten()
+        .filter(|(k, v)| names.contains(k.as_str()) && !v.is_empty())
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect()
+}
+
+/// Puts the stored value back for every env entry of `sent` that is
+/// [`ENV_MASK`], so a save of a masked job never writes the mask over a real
+/// value. A masked entry with no stored value is refused: secret values are
+/// set in Settings → Secrets, not in the job.
+pub fn unmask_env(
+    sent: &mut BTreeMap<String, String>,
+    stored: Option<&BTreeMap<String, String>>,
+) -> CoreResult<()> {
+    for (key, value) in sent.iter_mut() {
+        if value != ENV_MASK {
+            continue;
+        }
+        match stored.and_then(|s| s.get(key)) {
+            Some(real) => *value = real.clone(),
+            None => {
+                return Err(CoreError::Validation {
+                    field: "env".into(),
+                    message: format!(
+                        "`{key}` has no stored value; set secret values in Settings → Secrets"
+                    ),
+                })
+            }
+        }
+    }
+    Ok(())
+}
+
 /// What [`switch_store`] did.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SwitchReport {
@@ -663,6 +757,31 @@ mod tests {
         let backend = InMemoryBackend::new();
         backend.set("KEY", "value").unwrap();
         assert_eq!(backend.get("KEY").unwrap().as_deref(), Some("value"));
+    }
+
+    #[test]
+    fn unmask_env_keeps_stored_values_and_refuses_new_masked_keys() {
+        let stored: BTreeMap<String, String> = [
+            ("TOKEN".to_string(), "real".to_string()),
+            ("PLAIN".to_string(), "old".to_string()),
+        ]
+        .into();
+        let mut sent: BTreeMap<String, String> = [
+            ("TOKEN".to_string(), ENV_MASK.to_string()),
+            ("PLAIN".to_string(), "new".to_string()),
+        ]
+        .into();
+        unmask_env(&mut sent, Some(&stored)).unwrap();
+        assert_eq!(sent["TOKEN"], "real");
+        assert_eq!(sent["PLAIN"], "new");
+
+        let mut sent: BTreeMap<String, String> =
+            [("NEW_KEY".to_string(), ENV_MASK.to_string())].into();
+        let err = unmask_env(&mut sent, Some(&stored))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Settings → Secrets"), "{err}");
+        assert!(unmask_env(&mut sent, None).is_err());
     }
 
     #[test]
