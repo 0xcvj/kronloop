@@ -1666,9 +1666,12 @@ mod tests {
         assert_eq!(settings["sandbox"], sandbox);
         assert_eq!(settings["sandbox"]["enabled"], true);
         assert_eq!(settings["sandbox"]["failIfUnavailable"], true);
+        // Resolved as the box resolves it (on macOS `/home` is
+        // `/System/Volumes/Data/home`).
+        let work = crate::ask::boxing::real(Path::new("/home/o/work"));
         assert_eq!(
             settings["sandbox"]["filesystem"]["allowWrite"][0],
-            "/home/o/work"
+            work.to_str().unwrap()
         );
         // Layout 2 too.
         let mut lj = l2_job();

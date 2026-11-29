@@ -49,7 +49,7 @@ jobs:
         if: runner.os == 'Linux'
         run: ./scripts/check-no-unknown-context.sh
       - name: Test (core + scheduler)
-        run: cargo nextest run -p kronloop-core -p kronloop-scheduler
+        run: cargo nextest run -p kronloop-core -p kronloop-scheduler --no-fail-fast
       - name: Test (run — Linux only)
         if: runner.os == 'Linux'
         run: cargo nextest run -p kronloop-run
