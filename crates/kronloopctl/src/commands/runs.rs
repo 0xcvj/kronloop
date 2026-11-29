@@ -186,7 +186,9 @@ async fn list(rt: &Runtime, job: Option<&str>, limit: i64, json: bool) -> anyhow
             ]
         })
         .collect();
-    let header = ["ID", "JOB", "TRIGGER", "START", "DURATION", "EXIT", "STATUS"];
+    let header = [
+        "ID", "JOB", "TRIGGER", "START", "DURATION", "EXIT", "STATUS",
+    ];
     let mut widths = header.map(str::len);
     for row in &rows {
         for (w, cell) in widths.iter_mut().zip(row) {
@@ -247,10 +249,7 @@ pub async fn logs(rt: &Runtime, args: LogsArgs) -> anyhow::Result<()> {
         Some(n) => {
             let lines: Vec<&str> = text.lines().collect();
             let start = lines.len().saturating_sub(n);
-            lines[start..]
-                .iter()
-                .map(|l| format!("{l}\n"))
-                .collect()
+            lines[start..].iter().map(|l| format!("{l}\n")).collect()
         }
         None => text,
     };
@@ -308,7 +307,9 @@ async fn retention(rt: &Runtime, days: Option<&str>, json: bool) -> anyhow::Resu
     if let Some(value) = days {
         crate::memory_ops::refuse_here("changing the log retention")?;
         let days = run_logs::parse_retention(value)?;
-        rt.repo.settings_set(RETENTION_KEY, &days.to_string()).await?;
+        rt.repo
+            .settings_set(RETENTION_KEY, &days.to_string())
+            .await?;
     }
     let days = run_logs::retention_days(&rt.repo).await?;
     if json {

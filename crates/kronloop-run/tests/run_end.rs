@@ -75,12 +75,7 @@ fn setup(name: &str) -> (tempfile::TempDir, String) {
     conn.execute(
         "INSERT INTO jobs(id,name,cron,prompt_path,enabled,timeout_sec,created_at,updated_at) \
          VALUES(?1,?2,'* * * * *',?3,1,60,?4,?4)",
-        rusqlite::params![
-            format!("{name}-id"),
-            name,
-            prompt.to_string_lossy(),
-            now
-        ],
+        rusqlite::params![format!("{name}-id"), name, prompt.to_string_lossy(), now],
     )
     .unwrap();
     let path = test_path(dir);
@@ -237,9 +232,7 @@ fn failing_job_posts_an_alert_and_a_succeeding_one_does_not() {
         "success never alerts"
     );
     let (_, log_path) = newest_run(tmp.path());
-    assert!(!std::fs::read_to_string(log_path)
-        .unwrap()
-        .contains("alert"));
+    assert!(!std::fs::read_to_string(log_path).unwrap().contains("alert"));
 }
 
 #[test]
@@ -274,7 +267,12 @@ fn deferred_for_locked_secrets_alerts() {
 fn alert_post_failure_does_not_fail_the_run() {
     let (tmp, path) = setup("broken-hook");
     use_webhook(tmp.path(), &closed_url());
-    let out = run(tmp.path(), "broken-hook", &path, &[("FAKE_CLAUDE_EXIT", "4")]);
+    let out = run(
+        tmp.path(),
+        "broken-hook",
+        &path,
+        &[("FAKE_CLAUDE_EXIT", "4")],
+    );
     assert_eq!(out.status.code(), Some(4), "the job's own exit code");
     let (_, log_path) = newest_run(tmp.path());
     let log = std::fs::read_to_string(&log_path).unwrap();
@@ -288,7 +286,12 @@ fn alert_post_failure_does_not_fail_the_run() {
 
     // Webhook chosen but no URL stored: still the job's exit code.
     std::fs::write(tmp.path().join("secrets.json"), "{}").unwrap();
-    let out = run(tmp.path(), "broken-hook", &path, &[("FAKE_CLAUDE_EXIT", "2")]);
+    let out = run(
+        tmp.path(),
+        "broken-hook",
+        &path,
+        &[("FAKE_CLAUDE_EXIT", "2")],
+    );
     assert_eq!(out.status.code(), Some(2));
     let (_, log_path) = newest_run(tmp.path());
     assert!(std::fs::read_to_string(log_path)

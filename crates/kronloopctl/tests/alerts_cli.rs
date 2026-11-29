@@ -36,7 +36,10 @@ fn ctl(td: &TempDir) -> Command {
         curl_dir(td).display()
     );
     c.env("PATH", path)
-        .env("KRONLOOP_TEST_KEYRING_FILE", td.path().join("fake-keyring.json"))
+        .env(
+            "KRONLOOP_TEST_KEYRING_FILE",
+            td.path().join("fake-keyring.json"),
+        )
         .env("KRONLOOP_TEST_UNIT_PATH", curl_dir(td))
         .env("KRONLOOP_DATA_DIR", data(td))
         .env_remove("KRONLOOP_RUN_ID");
@@ -100,7 +103,10 @@ fn doctor_alerts(td: &TempDir) -> serde_json::Value {
         .expect("a log_retention line");
     assert_eq!(retention["level"], "info", "{retention}");
     assert!(
-        retention["message"].as_str().unwrap().contains("kept 90 days"),
+        retention["message"]
+            .as_str()
+            .unwrap()
+            .contains("kept 90 days"),
         "{retention}"
     );
     checks

@@ -408,15 +408,16 @@ pub async fn read_alert_url(
         std::sync::Arc::new(SqliteAuditSink::new(repo.pool.clone()));
     let backend = AuditingBackend::new(store, sink, Box::new(|_| true));
     let ctx = ctx.clone();
-    let read = tokio::task::spawn_blocking(move || {
-        backend.get_with_context(ALERT_URL_SECRET, &ctx)
-    });
+    let read =
+        tokio::task::spawn_blocking(move || backend.get_with_context(ALERT_URL_SECRET, &ctx));
     let fix = "run `kronloopctl alerts set webhook`";
     match tokio::time::timeout(Duration::from_secs(5), read).await {
         Err(_) => Err(CoreError::Config(format!(
             "the secret store did not answer within 5 s for {ALERT_URL_SECRET}"
         ))),
-        Ok(Err(e)) => Err(CoreError::Internal(format!("reading {ALERT_URL_SECRET}: {e}"))),
+        Ok(Err(e)) => Err(CoreError::Internal(format!(
+            "reading {ALERT_URL_SECRET}: {e}"
+        ))),
         Ok(Ok(Ok(Some(url)))) if !url.trim().is_empty() => Ok(url.trim().to_string()),
         Ok(Ok(Ok(_))) => Err(CoreError::Config(format!(
             "the webhook channel has no URL (secret {ALERT_URL_SECRET} is missing): {fix}"

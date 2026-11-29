@@ -83,9 +83,18 @@ fn runs_lists_newest_first_as_text_and_json() {
     let lines: Vec<&str> = text.lines().collect();
     assert!(lines[0].starts_with("ID"), "{text}");
     assert!(lines[0].contains("STATUS"), "{text}");
-    assert!(lines[1].starts_with(&new) && lines[1].contains("beta"), "{text}");
-    assert!(lines[1].ends_with("failed") && lines[1].contains("1.5s"), "{text}");
-    assert!(lines[2].starts_with(&old) && lines[2].ends_with("ok"), "{text}");
+    assert!(
+        lines[1].starts_with(&new) && lines[1].contains("beta"),
+        "{text}"
+    );
+    assert!(
+        lines[1].ends_with("failed") && lines[1].contains("1.5s"),
+        "{text}"
+    );
+    assert!(
+        lines[2].starts_with(&old) && lines[2].ends_with("ok"),
+        "{text}"
+    );
 
     let out = ctl(&td)
         .args(["--json", "runs", "--job", "alpha"])
@@ -133,7 +142,10 @@ fn logs_prints_by_id_or_job_with_tail() {
     );
     assert_eq!(text, "line two\nline three\n");
     let text = stdout(&ctl(&td).args(["logs", "--job", "alpha"]).assert().success());
-    assert!(text.starts_with("line one of 2\n"), "the newest run: {text}");
+    assert!(
+        text.starts_with("line one of 2\n"),
+        "the newest run: {text}"
+    );
     // No id and no --job: usage error; --json is refused.
     ctl(&td).arg("logs").assert().failure().code(64);
     ctl(&td)
@@ -151,12 +163,20 @@ fn prune_keeps_the_last_20_dry_run_deletes_nothing_and_logs_says_removed() {
     let ids: Vec<String> = (0..25).map(|n| add_run(&td, &a, n, 200, 0)).collect();
     let log = |id: &str| data(&td).join("logs").join(format!("{id}.log"));
 
-    let text = stdout(&ctl(&td).args(["runs", "prune", "--dry-run"]).assert().success());
+    let text = stdout(
+        &ctl(&td)
+            .args(["runs", "prune", "--dry-run"])
+            .assert()
+            .success(),
+    );
     assert!(
         text.contains("would remove 5 run log(s)") && text.contains("older than 90 days"),
         "{text}"
     );
-    assert!(ids.iter().all(|id| log(id).exists()), "dry run deletes nothing");
+    assert!(
+        ids.iter().all(|id| log(id).exists()),
+        "dry run deletes nothing"
+    );
 
     let out = ctl(&td)
         .args(["--json", "runs", "prune"])

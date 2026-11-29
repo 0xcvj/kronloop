@@ -522,8 +522,7 @@ async fn run(selector: &JobSelector, preallow: Option<&str>) -> Result<i32> {
                 .await;
             match refused {
                 Ok(refused) => {
-                    memory_run::write_lines(std::path::Path::new(&refused.log_path), &[text])
-                        .await;
+                    memory_run::write_lines(std::path::Path::new(&refused.log_path), &[text]).await;
                     run_end::finish_row(
                         &repo,
                         &dirs,

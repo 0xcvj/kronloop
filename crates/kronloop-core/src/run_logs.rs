@@ -250,7 +250,10 @@ mod tests {
             .unwrap();
         assert_eq!(dry.removed.len(), 10);
         assert!(dry.dry_run);
-        assert!(ids.iter().all(|id| exists(&dirs, id)), "dry run deletes nothing");
+        assert!(
+            ids.iter().all(|id| exists(&dirs, id)),
+            "dry run deletes nothing"
+        );
 
         let report = prune_logs(&repo, &dirs, PruneScope::All, now, false)
             .await

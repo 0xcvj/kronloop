@@ -152,7 +152,10 @@ async fn test(rt: &Runtime, json: bool) -> anyhow::Result<()> {
     };
     tokio::task::spawn_blocking(move || sender.notify(&event)).await??;
     if json {
-        println!("{}", serde_json::json!({ "sent": true, "channel": channel }));
+        println!(
+            "{}",
+            serde_json::json!({ "sent": true, "channel": channel })
+        );
     } else {
         println!("Test alert sent ({channel}).");
     }
