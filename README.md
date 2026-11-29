@@ -21,12 +21,41 @@ Download the latest release from [GitHub Releases](https://github.com/0xcvj/kron
 
 - **Linux (.deb)** — `sudo apt install ./Kronloop_*_amd64.deb` (Debian, Ubuntu, Pop!_OS; the `./` prefix is required).
 - **Linux (.rpm)** — `sudo dnf install ./Kronloop-*.x86_64.rpm` (Fedora).
+- **Linux server (no desktop)** — the CLI-only tarball, see [Server install](#server-install-no-desktop).
 - **macOS (.dmg)** — the 0.8 build follows soon. Open the `.dmg`, drag Kronloop.app to Applications. First launch: right-click the icon → Open → Open.
 - **Windows** — not in 0.8. It comes back with WSL2 support.
 
 Check a download with `sha256sum -c SHA256SUMS --ignore-missing` in the download folder.
 
 Updating from an older version: Kronloop updates its database on first start. Back up `~/.local/share/kronloop` first if you want a way back.
+
+### Server install (no desktop)
+
+For a headless Linux server: `kronloopctl` and `kronloop-run` only, without the app's webkit and GTK libraries. The tarball is built on Debian 12 (glibc 2.36), so it runs on Debian 12 and newer. Install it as the user who runs the jobs, not root:
+
+```
+tar -xzf kronloop-cli-<version>-x86_64-linux.tar.gz
+cd kronloop-cli-<version>-x86_64-linux
+./install.sh                          # into ~/.local/bin, or: sudo ./install.sh --prefix /usr/local
+kronloopctl setup                     # choose where secrets are kept, then run doctor
+sudo loginctl enable-linger $USER     # jobs keep running while you are logged out
+```
+
+`install.sh` copies the two files side by side (kronloopctl uses the `kronloop-run` next to it) and runs nothing else. Then follow [Server setup](#server-setup). To build the tarball yourself: `scripts/package-cli.sh --container` (needs Docker; glibc 2.36) or `scripts/package-cli.sh` (this machine's glibc); the tarball and `SHA256SUMS` land in `target/dist/`.
+
+### Upgrading
+
+Install the new version the way you installed the old one: `sudo apt install ./Kronloop_<version>_amd64.deb` (or `apt upgrade`), or the new tarball's `./install.sh` with the same `--prefix`. Then run `kronloopctl doctor`: when a job's scheduler unit was written by the older version, it says so, and `kronloopctl reconcile` rewrites it.
+
+### Uninstall
+
+```
+kronloopctl uninstall                  # stop and remove every Kronloop timer and service; the data folder stays
+kronloopctl uninstall --delete-data    # also delete the data folder (type `delete` to confirm)
+kronloopctl uninstall --yes [--delete-data]   # the same without a terminal
+```
+
+Enabled jobs are switched off in the database (with their settings and history), so a reinstall starts with nothing scheduled: `kronloopctl job enable <NAME>` turns a job back on. `uninstall` ends with the line that removes the program: `sudo apt remove kronloop` for the .deb, or deleting `kronloopctl` and `kronloop-run` for the tarball. Secrets in the system keyring are not deleted: remove them first with `kronloopctl secret delete <NAME>`. With the secrets file, they go with the data folder.
 
 ## Prerequisites
 

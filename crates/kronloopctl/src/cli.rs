@@ -108,6 +108,21 @@ kronloopctl doctor\n  \
 kronloopctl doctor --json"
     )]
     Doctor,
+    /// Remove Kronloop's scheduler units and timers; the data folder stays unless --delete-data.
+    #[command(
+        long_about = "Remove Kronloop's scheduler units and timers for your user.\n\n\
+Every Kronloop timer and service is stopped and removed through the scheduler. \
+Enabled jobs are switched off in the database, so nothing claims to be \
+scheduled; their settings and history stay. The data folder is kept unless \
+--delete-data, which asks you to type `delete` on a terminal (without one it \
+needs --yes). It prints the command that removes the program itself. Refused \
+inside a run.",
+        after_help = "Examples:\n  \
+kronloopctl uninstall\n  \
+kronloopctl uninstall --yes\n  \
+kronloopctl uninstall --delete-data --yes"
+    )]
+    Uninstall(UninstallArgs),
     /// "Full access, ask first": answer held actions and manage the rules.
     #[command(
         long_about = "Full access, ask first.\n\n\
@@ -270,6 +285,16 @@ pub struct SetupArgs {
     #[arg(long = "move")]
     pub move_secrets: bool,
     /// Don't ask before changing the store (needed without a terminal).
+    #[arg(long, short)]
+    pub yes: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct UninstallArgs {
+    /// Also delete the data folder (jobs, prompts, run logs, Kronbots, the secrets file).
+    #[arg(long)]
+    pub delete_data: bool,
+    /// Don't ask before removing the units (needed without a terminal).
     #[arg(long, short)]
     pub yes: bool,
 }
