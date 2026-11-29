@@ -415,14 +415,26 @@ pub fn open_store(kind: StoreKind, dirs: &Dirs) -> CoreResult<Box<dyn SecretBack
     kind.check_supported()?;
     Ok(match kind {
         StoreKind::Keyring => {
-            #[cfg(debug_assertions)]
-            if let Some(path) = std::env::var_os("KRONLOOP_TEST_KEYRING_FILE") {
-                return Ok(Box::new(FileBackend::new(path)));
+            match keyring_stand_in(std::env::var_os("KRONLOOP_TEST_KEYRING_FILE")) {
+                Some(path) => Box::new(FileBackend::new(path)),
+                None => Box::new(KeyringBackend::new()),
             }
-            Box::new(KeyringBackend::new())
         }
         StoreKind::File => Box::new(FileBackend::new(dirs.secrets_path())),
     })
+}
+
+/// The test hook's path: always `None` in release builds, whatever is set.
+fn keyring_stand_in(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    {
+        value.filter(|v| !v.is_empty()).map(PathBuf::from)
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = value;
+        None
+    }
 }
 
 /// The raw (not audited) backend of the store in use. Callers that read or
@@ -992,6 +1004,15 @@ mod tests {
         let events = sink.events();
         assert_eq!(events.last().unwrap().action, "secrets_backend");
         assert!(events.iter().all(|e| e.context.kind_str() == "cli"));
+    }
+
+    #[test]
+    fn keyring_stand_in_is_debug_only() {
+        let set = keyring_stand_in(Some("/tmp/x.json".into()));
+        // Release builds ignore the hook: the real keyring is always used.
+        assert_eq!(set.is_some(), cfg!(debug_assertions));
+        assert!(keyring_stand_in(None).is_none());
+        assert!(keyring_stand_in(Some("".into())).is_none());
     }
 
     /// Round-trip through the real OS keyring. Skipped in CI / when no keyring
